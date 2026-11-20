@@ -20,7 +20,7 @@ const EnvPrefix = "LAMBE_"
 // Defaults for every tunable the supervisor reads. The heartbeat default is
 // one third of the assumed 450s heartbeat TTL.
 const (
-	defaultTickSeconds        = 10
+	defaultTickSeconds        = 7
 	defaultAttemptCap         = 8
 	defaultSilenceTimeout     = 10 * time.Minute
 	defaultTurnTimeout        = 1 * time.Hour
