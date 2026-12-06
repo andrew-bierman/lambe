@@ -1,5 +1,5 @@
-// Package httpstate exposes the Symphony spec §13.7 optional read-only HTTP
-// state surface. See dto.go for the package overview.
+// Package httpstate exposes the Symphony spec §13.7 optional HTTP state
+// surface and Lambe operator actions. See dto.go for the package overview.
 package httpstate
 
 import (
@@ -257,6 +257,8 @@ func New(source StateSource, ln net.Listener) *Server {
 	mux.HandleFunc("GET /api/v1/{issue}", s.handleIssue)
 	mux.HandleFunc("POST /api/v1/refresh", s.handleRefresh)
 	mux.HandleFunc("GET /api/v1/refresh", s.methodNotAllowed)
+	mux.HandleFunc("POST /api/v1/enqueue", s.handleEnqueue)
+	mux.HandleFunc("GET /api/v1/enqueue", s.methodNotAllowed)
 	mux.HandleFunc("POST /api/v1/state", s.methodNotAllowed)
 	mux.HandleFunc("POST /api/v1/queue", s.methodNotAllowed)
 	mux.HandleFunc("POST /api/v1/history", s.methodNotAllowed)
@@ -313,7 +315,10 @@ func (s *Server) Start() error {
 // Shutdown gracefully stops the server, waiting for in-flight requests or
 // the context to complete, whichever happens first.
 func (s *Server) Shutdown(ctx context.Context) error {
-	return s.http.Shutdown(ctx)
+	err := s.http.Shutdown(ctx)
+	// Serve may not have registered the bound listener when startup fails.
+	_ = s.ln.Close()
+	return err
 }
 
 func (s *Server) handleState(w http.ResponseWriter, _ *http.Request) {

@@ -1,18 +1,16 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/andrew-bierman/lambe/internal/config"
+	"github.com/andrew-bierman/lambe/internal/enqueue"
 	"github.com/andrew-bierman/lambe/internal/tracker"
 )
 
@@ -46,17 +44,6 @@ func runEnqueue(args []string, out io.Writer) error {
 	if err := requireLocalTracker(cfg); err != nil {
 		return err
 	}
-	routeLabels := map[string]bool{}
-	var chosen config.NamedWorkflow
-	for _, route := range cfg.Workflows {
-		routeLabels[route.Label] = true
-		if route.Name == *name {
-			chosen = route
-		}
-	}
-	if chosen.Name == "" {
-		return fmt.Errorf("no configured workflow named %q", *name)
-	}
 	dir := cfg.Trackers[0].Path
 	_, actor := hostIdentity(cfg)
 	local, err := tracker.NewLocal("", dir, actor)
@@ -64,29 +51,18 @@ func runEnqueue(args []string, out io.Writer) error {
 		return err
 	}
 	ctx := context.Background()
-	issues, err := local.Dispatchable(ctx, tracker.DispatchQuery{IDs: []string{id}, Statuses: []tracker.Status{tracker.StatusOpen}})
+	plan, err := enqueue.Prepare(ctx, cfg, local, id, *name)
 	if err != nil {
 		return err
 	}
-	if len(issues) != 1 || issues[0].Status != tracker.StatusOpen || issues[0].Assignee != "" || len(issues[0].BlockedBy) != 0 {
-		return fmt.Errorf("task %s must be open, unassigned, and unblocked", id)
-	}
-	for _, label := range issues[0].Labels {
-		if routeLabels[label] && label != chosen.Label {
-			return fmt.Errorf("task %s already has a different workflow label %q", id, label)
-		}
-	}
-	gateDir := cmp.Or(chosen.GateDir, filepath.Join(dir, ".beads", "formulas"))
-	if err := requireGateDir(gateDir); err != nil {
-		return err
-	}
+	chosen := plan.Workflow
 	if *asJSON {
 		result := enqueueResult{
 			SchemaVersion: 1,
 			Issue:         id,
 			Workflow:      chosen.Name,
 			Applied:       false,
-			WouldAddLabel: !slices.Contains(issues[0].Labels, chosen.Label),
+			WouldAddLabel: plan.WouldAdd,
 		}
 		if *apply {
 			if err := local.AddWorkflowLabel(ctx, id, chosen.Label); err != nil {
@@ -96,7 +72,7 @@ func runEnqueue(args []string, out io.Writer) error {
 		}
 		return json.NewEncoder(out).Encode(result)
 	}
-	if _, err := fmt.Fprintf(out, "%s  %s\nWorkflow: %s\nInstructions: %s\nHarness: %s\nGates: %s\n", id, terminalText(issues[0].Title), chosen.Name, chosen.Path, cfg.Harness, gateDir); err != nil {
+	if _, err := fmt.Fprintf(out, "%s  %s\nWorkflow: %s\nInstructions: %s\nHarness: %s\nGates: %s\n", id, terminalText(plan.Issue.Title), chosen.Name, chosen.Path, cfg.Harness, plan.GateDir); err != nil {
 		return err
 	}
 	if !*apply {

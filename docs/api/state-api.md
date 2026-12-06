@@ -186,6 +186,7 @@ re-derive the default or guess at an override:
 | GET | `/api/v1/history` | `HistoryResponse` | 200 |
 | GET | `/api/v1/{issue}` | `IssueResponse` | 200 |
 | POST | `/api/v1/refresh` | `RefreshResponse` | 202 |
+| POST | `/api/v1/enqueue` | `EnqueueResponse` | 200 |
 
 ### Route precedence
 
@@ -420,6 +421,27 @@ and `updated_at` (strings, optional, same meaning as on the row).
 | `accepted` | boolean | always | `true` — the request was accepted for processing. |
 | `queued` | boolean | always | This request scheduled a refresh cycle. |
 | `coalesced` | boolean | always | An existing refresh covers this request. |
+
+### `POST /api/v1/enqueue`
+
+Preview assignment of an existing open, unassigned, unblocked Bead to a
+configured named workflow. Supply `{"issue":"proj-42","workflow":"Repo tasks"}`
+with the state API bearer token. The response includes `schema_version`,
+`issue`, `workflow`, `applied`, and `would_add_label`. Preview is the default.
+
+To apply, include `"dry_run": false` and a single `Idempotency-Key` header
+unique to the event. Lambe records a local receipt before changing the
+tracker, verifies the workflow's completion gates, and uses the existing
+dispatch cycle after adding the workflow label. The response includes
+`receipt_id` and means the assignment was accepted. Worker start and
+completion are reported through the state API.
+
+Replaying the same key with the same issue and workflow on the same daemon
+instance returns its original receipt, including after restart. Reusing the
+key for a different assignment returns 409. Invalid requests return 400,
+ineligible issues or workflows return 422, and an unavailable tracker or
+ambiguous outcome returns 503. Retry an ambiguous response with the same key.
+Receipts live under the daemon state directory and are retained for replay.
 
 ### `ErrorResponse` — every non-2xx response
 

@@ -58,13 +58,40 @@ func (l *Local) CreateTask(ctx context.Context, title string, labels []string) (
 
 // AddWorkflowLabel adds a routing label without replacing existing labels.
 func (l *Local) AddWorkflowLabel(ctx context.Context, id, label string) error {
+	return l.addWorkflowLabel(ctx, id, label, "")
+}
+
+// AddWorkflowLabelWithReceipt updates the route and its request witness together.
+func (l *Local) AddWorkflowLabelWithReceipt(ctx context.Context, id, label, receipt string) error {
+	return l.addWorkflowLabel(ctx, id, label, receipt)
+}
+
+func (l *Local) addWorkflowLabel(ctx context.Context, id, label, receipt string) error {
 	if id == "" || strings.HasPrefix(id, "-") {
 		return fmt.Errorf("invalid task ID %q", id)
 	}
-	_, err := l.shell.run(ctx, LaneWrite, []string{
-		"update", id, "--add-label", label, "--json",
-	})
+	args := []string{"update", id, "--add-label", label, "--json"}
+	if receipt != "" {
+		args = append(args, "--if-assignee", "", "--if-status", "open", "--set-metadata", "lambe.enqueue."+receipt+"=applied")
+	}
+	_, err := l.shell.run(ctx, LaneWrite, args)
+	if classified := classifyExit(err); classified != nil {
+		return classified
+	}
 	return err
+}
+
+// HasEnqueueReceipt reads the tracker-side witness even after work starts.
+func (l *Local) HasEnqueueReceipt(ctx context.Context, id, receipt string) (bool, error) {
+	if id == "" || strings.HasPrefix(id, "-") {
+		return false, fmt.Errorf("invalid task ID %q", id)
+	}
+	res, err := l.shell.Show(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	issue, err := decodeOneIssue(res.Data)
+	return issue.Metadata["lambe.enqueue."+receipt] == "applied", err
 }
 
 // Init creates the tracker's .beads/ storage if the directory has none.
