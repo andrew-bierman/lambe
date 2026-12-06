@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -414,44 +413,12 @@ func writeProjectionFile(t *testing.T, snap LiveSnapshot) string {
 	return path
 }
 
-func TestStateSourceRefreshPokesWithoutBlocking(t *testing.T) {
+func TestStateSourceRefreshReportsPokeResult(t *testing.T) {
 	t.Parallel()
-	var pokes atomic.Int32
-	release := make(chan struct{})
-	src := NewStateSource(NewRunRegistry(nil, nil), &ReportCache{}, func() {
-		pokes.Add(1)
-		<-release
-	})
-
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		src.Refresh()
-	}()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("Refresh must not block on the poke completing")
+	src := NewStateSource(NewRunRegistry(nil, nil), &ReportCache{}, func() bool { return true })
+	if !src.Refresh() {
+		t.Fatal("Refresh did not report the queued cycle")
 	}
-	deadline := time.Now().Add(time.Second)
-	for pokes.Load() == 0 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	// An overlapping refresh collapses to nothing while a poke is running.
-	src.Refresh()
-	deadline = time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		if got := pokes.Load(); got == 1 {
-			break
-		} else if got > 1 {
-			t.Fatalf("pokes = %d, want 1", got)
-		}
-		time.Sleep(time.Millisecond)
-	}
-	if got := pokes.Load(); got != 1 {
-		t.Errorf("pokes = %d, want 1", got)
-	}
-	close(release)
 }
 
 func TestReportCacheRoundTrip(t *testing.T) {

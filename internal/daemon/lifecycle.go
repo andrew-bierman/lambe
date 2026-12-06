@@ -745,14 +745,15 @@ func (d *Daemon) refreshReport(ctx context.Context) {
 // poke is the advisory refresh behind the HTTP state surface: it runs one
 // immediate pull → tick → flush → push → report-refresh cycle in the
 // background. Overlapping pokes collapse; a poke never blocks its caller.
-func (d *Daemon) poke() {
+func (d *Daemon) poke() bool {
 	if !d.poking.CompareAndSwap(false, true) {
-		return
+		return false
 	}
 	go func() {
 		defer d.poking.Store(false)
 		d.cycle(d.runCtx, "poke", true)
 	}()
+	return true
 }
 
 // execCommand runs one command and returns its stdout, exit code, and

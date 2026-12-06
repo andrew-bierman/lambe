@@ -13,7 +13,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/andrew-bierman/lambe/internal/config"
@@ -56,8 +55,7 @@ func (c *ReportCache) Load() (Report, time.Time) {
 type StateSourceAdapter struct {
 	registry *RunRegistry
 	reports  *ReportCache
-	poke     func()
-	inflight atomic.Bool
+	poke     func() bool
 
 	// info is the daemon identity block served with every response; zero
 	// until Identify wires it.
@@ -76,7 +74,7 @@ var _ httpstate.StateSource = (*StateSourceAdapter)(nil)
 
 // NewStateSource builds the adapter. poke, when non-nil, is the advisory
 // refresh hook the daemon wires to an immediate background tick.
-func NewStateSource(registry *RunRegistry, reports *ReportCache, poke func()) *StateSourceAdapter {
+func NewStateSource(registry *RunRegistry, reports *ReportCache, poke func() bool) *StateSourceAdapter {
 	return &StateSourceAdapter{registry: registry, reports: reports, poke: poke}
 }
 
@@ -409,16 +407,9 @@ func (a *StateSourceAdapter) Issue(id string) (httpstate.IssueState, bool) {
 	return httpstate.IssueState{}, false
 }
 
-// Refresh advises the daemon to re-evaluate promptly. It returns
-// immediately; overlapping refreshes collapse into one in-flight poke.
-func (a *StateSourceAdapter) Refresh() {
-	if a.poke == nil || !a.inflight.CompareAndSwap(false, true) {
-		return
-	}
-	go func() {
-		defer a.inflight.Store(false)
-		a.poke()
-	}()
+// Refresh requests a background cycle and reports whether it queued a new one.
+func (a *StateSourceAdapter) Refresh() bool {
+	return a.poke != nil && a.poke()
 }
 
 // StateAPIDescriptorSchemaVersion is the version of the descriptor

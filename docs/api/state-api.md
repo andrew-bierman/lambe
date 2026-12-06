@@ -218,8 +218,8 @@ Guidance:
   GET-only (manual or on a poll cadence); the daemon refreshes its own
   projections on its tick.
 - Overlapping refresh requests collapse into one in-flight cycle, and the
-  response returns immediately (202 `{"accepted":true}`); it does not wait
-  for the cycle.
+  response returns immediately with HTTP 202, `accepted: true`, and
+  either `queued: true` or `coalesced: true`. Regular polling continues.
 - Any future client that treats refresh as an operator action needs an
   explicit human decision to ship it — it is a write path, not a read
   optimization.
@@ -418,6 +418,8 @@ and `updated_at` (strings, optional, same meaning as on the row).
 | `schema_version` | number | always | Wire schema version (1). |
 | `daemon` | object | always | `DaemonDTO`. |
 | `accepted` | boolean | always | `true` — the request was accepted for processing. |
+| `queued` | boolean | always | This request scheduled a refresh cycle. |
+| `coalesced` | boolean | always | An existing refresh covers this request. |
 
 ### `ErrorResponse` — every non-2xx response
 

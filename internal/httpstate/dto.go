@@ -296,6 +296,10 @@ type RefreshResponse struct {
 	Daemon DaemonDTO `json:"daemon"`
 	// Accepted reports that the refresh request was accepted for processing.
 	Accepted bool `json:"accepted"`
+	// Queued reports that this request scheduled a background cycle.
+	Queued bool `json:"queued"`
+	// Coalesced reports that an existing refresh covers this request.
+	Coalesced bool `json:"coalesced"`
 }
 
 // ErrorResponse is the DTO for all non-2xx responses.
