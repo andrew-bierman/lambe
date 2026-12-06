@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-06
+
+### Added
+
+- The state API reports whether a refresh request queued a new supervision cycle or was coalesced with an existing refresh. The regular polling schedule continues.
+
+### Changed
+
+- The README points desktop users to Abacus for viewing Lambe queues.
+
 ## [0.13.0] - 2026-11-25
 
 ### Added
@@ -324,7 +334,8 @@ Thanks to @harryhawwy69 (#97, #99, #100, #128, #129) and @avaldivieso-meraki for
   exposed via the `lambe` binary (`run`, `status`, `version`).
 - Documentation and CI.
 
-[Unreleased]: https://github.com/andrew-bierman/lambe/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/andrew-bierman/lambe/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/andrew-bierman/lambe/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/andrew-bierman/lambe/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/andrew-bierman/lambe/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/andrew-bierman/lambe/compare/v0.11.0...v0.11.1
