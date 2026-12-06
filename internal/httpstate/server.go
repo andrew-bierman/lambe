@@ -231,9 +231,8 @@ type StateSource interface {
 	History() History
 	// Identity returns the serving daemon's identity facts.
 	Identity() Daemon
-	// Refresh asks the supervisor to re-evaluate its state promptly. It is
-	// advisory and must not block on the re-evaluation completing.
-	Refresh()
+	// Refresh requests a background cycle and reports whether it queued a new one.
+	Refresh() bool
 }
 
 // Server serves the read-only state HTTP surface on a listener the caller
@@ -482,11 +481,13 @@ func (s *Server) handleIssue(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRefresh(w http.ResponseWriter, _ *http.Request) {
-	s.source.Refresh()
+	queued := s.source.Refresh()
 	writeJSON(w, http.StatusAccepted, RefreshResponse{
 		SchemaVersion: SchemaVersion,
 		Daemon:        daemonDTO(s.source.Identity()),
 		Accepted:      true,
+		Queued:        queued,
+		Coalesced:     !queued,
 	})
 }
 

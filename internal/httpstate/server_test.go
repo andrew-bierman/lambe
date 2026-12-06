@@ -58,7 +58,7 @@ func (f *fakeSource) Identity() Daemon {
 	return f.identity
 }
 
-func (f *fakeSource) Refresh() { f.refreshes.Add(1) }
+func (f *fakeSource) Refresh() bool { return f.refreshes.Add(1) == 1 }
 
 func testSnapshot() Snapshot {
 	now := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
@@ -167,11 +167,18 @@ func TestRoutes(t *testing.T) {
 		if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
 			t.Fatal(err)
 		}
-		if !got.Accepted || got.SchemaVersion != 1 {
+		if !got.Accepted || !got.Queued || got.Coalesced || got.SchemaVersion != 1 {
 			t.Errorf("unexpected refresh DTO: %+v", got)
 		}
-		if n := src.refreshes.Load(); n != 1 {
-			t.Errorf("refresh called %d times, want 1", n)
+		var second RefreshResponse
+		if err := postJSON(t, base+"/api/v1/refresh", &second); err != nil {
+			t.Fatal(err)
+		}
+		if !second.Accepted || second.Queued || !second.Coalesced {
+			t.Errorf("unexpected coalesced refresh DTO: %+v", second)
+		}
+		if n := src.refreshes.Load(); n != 2 {
+			t.Errorf("refresh called %d times, want 2", n)
 		}
 	})
 

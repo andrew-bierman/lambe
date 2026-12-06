@@ -333,8 +333,20 @@ func TestPokeDoesNotImposeRefreshDeadlineOnAgent(t *testing.T) {
 	}
 	t.Cleanup(d.cancel)
 	deadline := make(chan bool, 1)
-	d.loop = contextTicker(func(ctx context.Context) error { _, ok := ctx.Deadline(); deadline <- ok; return nil })
-	d.poke()
+	release := make(chan struct{})
+	defer close(release)
+	d.loop = contextTicker(func(ctx context.Context) error {
+		_, ok := ctx.Deadline()
+		deadline <- ok
+		<-release
+		return nil
+	})
+	if !d.poke() {
+		t.Fatal("first refresh was not queued")
+	}
+	if d.poke() {
+		t.Fatal("overlapping refresh queued another cycle")
+	}
 	select {
 	case limited := <-deadline:
 		if limited {
