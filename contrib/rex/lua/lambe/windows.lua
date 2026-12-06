@@ -1,5 +1,5 @@
 -- Rex windows and panes for Lambe output. The window label
--- `Lambe · <issue>` is the lookup key shared with the LambeDash app, so it
+-- `Lambe · <issue>` is the lookup key shared with clients, so it
 -- never changes; the pane label carries the readable title
 -- `ISSUE · Workflow · state`. last_titles remembers what this script last
 -- set per block, so a pane the user renamed is left alone. It lives as long

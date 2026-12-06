@@ -40,7 +40,5 @@ LAMBE_TEST_BD=1 mise exec go -- go test ./test/dashsmoke/
 ```
 
 Skip (never fail) without `LAMBE_TEST_BD=1` and a `bd` binary on PATH,
-and under `-short`. The assembled daemon + `.app` pass — launching the
-built `apps/dashboard` app against this same smoke instance via the
-`.dev` wrapper — is recorded in the dashboard plan's PR, not automated
-here.
+and under `-short`. This test checks the daemon-side state API used by desktop
+clients such as Abacus.

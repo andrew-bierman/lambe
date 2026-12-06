@@ -249,8 +249,8 @@ The palette follows the terminal background. `LAMBE_THEME=light|dark|auto` overr
 ### Local state API (opt-in)
 
 A daemon can serve its supervised state as JSON on loopback for apps that
-render it — the bundled SwiftUI dashboard (`apps/dashboard`) is the first
-client. The surface is off until you ask for it, and binding is loopback-only:
+render it, including [Abacus](https://github.com/andrew-bierman/abacus).
+The surface is opt-in and binds only to loopback:
 
 ```yaml
 # lambe.yaml

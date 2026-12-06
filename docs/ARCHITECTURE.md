@@ -55,7 +55,6 @@ lambe run
 | `internal/surface/tui`, `internal/surface/rex` | Terminal dashboard and Rex integration. Read-only views over the same snapshots. |
 | `internal/testchild`, `internal/testdolt` | Test helpers: a re-exec fake agent and an isolated Dolt server for multi-host tests. |
 | `test/faultsuite`, `test/dashsmoke` | The fault-injection suite (the definition of done for the loop) and dashboard smoke tests. |
-| `apps/dashboard` | LambeDash, the read-only SwiftUI app over the state API. |
 | `contrib/rex` | Rex palette actions installed by `lambe setup rex`. |
 
 ## Key design decisions

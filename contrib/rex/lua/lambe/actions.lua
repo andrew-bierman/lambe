@@ -1,5 +1,5 @@
 -- The Rex actions. Action names are a public contract (key bindings,
--- `rex do`, the LambeDash app); do not rename them.
+-- `rex do`, and other clients); do not rename them.
 local host = require("lambe.host")
 local exec = require("lambe.exec")
 local errors = require("lambe.errors")
@@ -29,8 +29,8 @@ local function placement_for(arg)
   return value
 end
 
--- The window label `Lambe · <issue>` is a contract: the LambeDash app
--- focuses an existing window with this label before opening a new one.
+-- The window label `Lambe · <issue>` is a contract clients can use
+-- to find an existing run window before opening a new one.
 -- `snapshot` (optional) supplies the workflow and state for the title; with
 -- none, one is read if possible (best effort), else the title is the issue id.
 -- Returns a message when the run was already open in another session.
