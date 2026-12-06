@@ -100,6 +100,28 @@ func TestEnqueueJSON(t *testing.T) {
 			}
 		})
 	}
+	t.Run("receipt is written with the workflow label", func(t *testing.T) {
+		const receipt = "abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd"
+		issue, err := local.CreateTask(t.Context(), "receipt", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := local.AddWorkflowLabelWithReceipt(t.Context(), issue.ID, "lambe:repo", receipt); err != nil {
+			t.Fatal(err)
+		}
+		if found, err := local.HasEnqueueReceipt(t.Context(), issue.ID, receipt); err != nil || !found {
+			t.Fatalf("receipt found = %v, err = %v", found, err)
+		}
+		out, err := run(issue.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got result
+		if err := json.Unmarshal([]byte(out), &got); err != nil || got.WouldAddLabel {
+			t.Fatalf("label missing from receipt update: %q (%v)", out, err)
+		}
+	})
+
 	t.Run("missing issue", func(t *testing.T) {
 		out, err := run("enq-nope")
 		if readExitCode(err) != exitFailure {

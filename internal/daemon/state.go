@@ -56,6 +56,7 @@ type StateSourceAdapter struct {
 	registry *RunRegistry
 	reports  *ReportCache
 	poke     func() bool
+	enqueue  func(context.Context, httpstate.EnqueueRequest, string) (httpstate.EnqueueResponse, error)
 
 	// info is the daemon identity block served with every response; zero
 	// until Identify wires it.
@@ -410,6 +411,14 @@ func (a *StateSourceAdapter) Issue(id string) (httpstate.IssueState, bool) {
 // Refresh requests a background cycle and reports whether it queued a new one.
 func (a *StateSourceAdapter) Refresh() bool {
 	return a.poke != nil && a.poke()
+}
+
+// Enqueue previews or applies a workflow assignment through the daemon.
+func (a *StateSourceAdapter) Enqueue(ctx context.Context, req httpstate.EnqueueRequest, key string) (httpstate.EnqueueResponse, error) {
+	if a.enqueue == nil {
+		return httpstate.EnqueueResponse{}, httpstate.ErrEnqueueUnavailable
+	}
+	return a.enqueue(ctx, req, key)
 }
 
 // StateAPIDescriptorSchemaVersion is the version of the descriptor

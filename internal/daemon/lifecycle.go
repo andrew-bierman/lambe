@@ -190,6 +190,7 @@ func OpenControl(ctx context.Context, opts Options) (mcp.Control, func(), error)
 // history the registry alone does not carry.
 func (d *Daemon) StateSource() httpstate.StateSource {
 	src := NewStateSource(d.asm.Registry, d.asm.Reports, d.poke)
+	src.enqueue = d.enqueue
 	src.Identify(d.opts.Machine, d.opts.Version, d.opts.ConfigPath)
 	src.SetActor(d.opts.Actor)
 	src.SetStallAfter(func() time.Duration { return d.config().Supervisor.StallAfter })
@@ -355,6 +356,8 @@ func (d *Daemon) Run(ctx context.Context) error {
 	// trackers are open: its descriptor advertises a listener only this
 	// instance owns. A failure here is logged and the daemon continues —
 	// a viewer surface never kills the daemon.
+	// Operator requests can arrive before startup finishes wiring the tick loop.
+	d.cycleMu.Lock()
 	d.stateapi = d.startStateAPI()
 	if d.stateapi != nil {
 		// The teardown must cover every later startup failure: the
@@ -371,6 +374,13 @@ func (d *Daemon) Run(ctx context.Context) error {
 		}()
 	}
 
+	starting := true
+	defer func() {
+		if starting {
+			d.cancel()
+			d.cycleMu.Unlock()
+		}
+	}()
 	d.recoverOrphans(runCtx, primary)
 
 	var orphans *symphony.OrphanRegistry
@@ -380,6 +390,8 @@ func (d *Daemon) Run(ctx context.Context) error {
 		}
 	}
 
+	starting = false
+	d.cycleMu.Unlock()
 	d.startBackground(runCtx, primary, orphans)
 	d.logRunning(len(trackers))
 	ticksDone := d.startTicks(runCtx)
@@ -663,6 +675,9 @@ func (d *Daemon) tickCycle(ctx context.Context) {
 func (d *Daemon) cycle(ctx context.Context, prefix string, immediate bool) {
 	d.cycleMu.Lock()
 	defer d.cycleMu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
 	if d.live != nil {
 		d.live.tick()
 		defer d.live.tick()

@@ -429,6 +429,12 @@ func TestContractErrorEnvelopes(t *testing.T) {
 			wantCode:   "method_not_allowed", wantMsg: "wrong method for this endpoint",
 		},
 		{
+			name:   "GET enqueue is a 405 envelope",
+			method: http.MethodGet, url: base + "/api/v1/enqueue", token: token,
+			wantStatus: http.StatusMethodNotAllowed,
+			wantCode:   "method_not_allowed", wantMsg: "wrong method for this endpoint",
+		},
+		{
 			name:   "POST state is a 405 envelope",
 			method: http.MethodPost, url: base + "/api/v1/state", token: token,
 			wantStatus: http.StatusMethodNotAllowed,
