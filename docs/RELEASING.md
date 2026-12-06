@@ -7,7 +7,6 @@ single source of truth for a version. Everything else is derived from it:
 | --- | --- |
 | `lambe` binaries, archives, `checksums.txt` | goreleaser (`.goreleaser.yaml` ldflags `main.version/commit/date`) |
 | `lambe version` / `--json` | the same ldflags; `go install ...@vX.Y.Z` reads the tag from build info |
-| `LambeDash.app` (`CFBundleShortVersionString`, `CFBundleVersion`) | `scripts/package-dashboard.sh` (tag at `HEAD`, or `X.Y.Z` argument) |
 | GitHub release notes | the matching `CHANGELOG.md` section |
 
 Development builds (a checkout, `go build`) report `vX.Y.Z-dev+<shortsha>`
@@ -80,52 +79,15 @@ remove in a later minor release and list it under "Removed".
    write deploy key on `andrew-bierman/homebrew-tap`; rotate by generating a new
    ed25519 pair, replacing the deploy key and the secret). Third-party actions
    are pinned to commit SHAs with the tag in a comment.
-4. **Mac app.** On a Mac with Xcode, from the tagged commit:
-   ```sh
-   git checkout vX.Y.Z
-   scripts/package-dashboard.sh              # reads the version from the tag
-   ```
-   The script stamps `CFBundleShortVersionString` and `CFBundleVersion` with
-   `X.Y.Z`, checks the app icon, builds a universal (arm64 + x86_64) app,
-   signs it, verifies the signature, and writes `LambeDash.zip` and
-   `LambeDash.zip.sha256` under `apps/dashboard/.build/package/`.
-
-   - **Without a Developer ID** (the default today) the app is signed ad hoc
-     with the hardened runtime and is not notarized. Gatekeeper blocks a
-     downloaded copy until the user right-clicks it and chooses Open, or
-     removes the quarantine flag; the release notes must say so (copy the
-     "Signing, and opening it the first time" section of
-     `apps/dashboard/README.md`). Never sign a release with a personal or
-     self-signed local identity.
-   - **With a Developer ID** set `APPLE_SIGNING_IDENTITY` to the
-     "Developer ID Application: ..." identity, plus either
-     `APPLE_NOTARY_PROFILE` (a `notarytool store-credentials` profile) or
-     `APPLE_ID`, `APPLE_TEAM_ID` and `APPLE_APP_SPECIFIC_PASSWORD`. The same
-     command then signs, submits to Apple, waits, staples the ticket, and
-     re-packs; the result opens with no Gatekeeper prompt.
-
-   Then attach both files to the same release:
-   ```sh
-   gh release upload vX.Y.Z apps/dashboard/.build/package/LambeDash.zip \
-     apps/dashboard/.build/package/LambeDash.zip.sha256
-   ```
-   This stays manual because signing and notarization need credentials that
-   are not in CI.
-
-   Note for release notes: the app's run controls are navigation only (Rex,
-   Terminal, copy, Finder) and read-only by design until the state API gets
-   mutating actions.
-5. **Verify.**
+4. **Verify.**
    ```sh
    gh release download vX.Y.Z --dir /tmp/lambe-verify   # use a scratch dir
    cd /tmp/lambe-verify && shasum -a 256 -c checksums.txt --ignore-missing
-   shasum -a 256 -c LambeDash.zip.sha256
    ```
    See [Verifying a release](#verifying-a-release) for signatures and attestations.
-6. **Install check.** Unpack the archive for your platform and confirm
+5. **Install check.** Unpack the archive for your platform and confirm
    `./lambe version --json` reports `"version": "vX.Y.Z"` and the expected
-   `api_version`; open `LambeDash.app` (right-click Open for an ad-hoc build) and confirm About
-   shows `X.Y.Z`.
+   `api_version`.
 
 ## Verifying a release
 
@@ -195,14 +157,7 @@ formatting of goreleaser's generated `depends_on` block.
 resolving `lambe` to the old, stale formula. Users who installed the formula
 run `brew uninstall lambe && brew install --cask andrew-bierman/tap/lambe`.
 
-**No LambeDash cask.** `LambeDash.app` is ad-hoc signed and not notarized.
-Homebrew rejects casks that fail Gatekeeper, so a cask would be broken or need
-a quarantine workaround. Revisit once a Developer ID and notarization are in
-place (`scripts/package-dashboard.sh` already supports them); until then the
-Mac app stays a manual release asset.
-
 ## Legacy
 
-Before this policy the Mac app shipped under its own `dashboard-v1.0` tag and
-release. That tag and release are kept for history and are no longer used: the
-app now ships as an extra asset on the matching `vX.Y.Z` release.
+LambeDash releases are retained for history. For a macOS interface to Lambe
+queues, use [Abacus](https://github.com/andrew-bierman/abacus).

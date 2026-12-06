@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/lambe-mascot.png" alt="Lambe, a friendly lambeosaurus" width="140">
+<img src="docs/assets/lambe-mascot.png" alt="Lambe, a friendly Lambeosaurus" width="140">
 
 # Lambe
 
@@ -18,6 +18,8 @@ Lambe is a supervisor for coding agents. It takes work from your
 [Beads](https://github.com/gastownhall/beads) queue, runs an agent on each
 task, restarts the ones that stall, and marks a task done only when your
 checks pass.
+
+The name and mascot come from [Lambeosaurus](https://mhpl.shortgrass.ca/blog/dino-fossil-exhibit-now-on-display-at-medicine-hat-public-library), a crested duck-billed dinosaur named for paleontologist Lawrence Lambe.
 
 <p align="center">
   <img src="docs/assets/dashboard.png" alt="The Lambe terminal dashboard in a Rex window, showing a queue of runs with live agent output" width="900">

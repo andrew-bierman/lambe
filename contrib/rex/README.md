@@ -144,7 +144,7 @@ you close the tab.
 
 ## Tab titles
 
-The window label `Lambe · ID` is how the LambeDash app and the palette find an
+The window label `Lambe · ID` lets the palette and other clients find an
 existing run tab, so it never changes. The pane inside is titled
 `ID · Workflow · state`. When you pick a run whose tab is already open, the
 title is refreshed to the run's current state, but only if the pane still has
@@ -166,14 +166,6 @@ rex hosts
 rex -S my-host do lambe_dashboard
 rex -S my-host do lambe_open_run issue=ac-123
 ```
-
-## From the LambeDash app
-
-The native LambeDash app's **Open in Rex** button uses the same window label
-(`Lambe · <issue>`): it focuses that window when it exists and otherwise opens
-one that follows the run's logs. The button appears only when the `rex` CLI is
-installed; without Rex the app offers Terminal and copy-command fallbacks. The
-app does not need `lambe.lua` installed.
 
 ## Daemon status
 

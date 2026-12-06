@@ -229,15 +229,11 @@ the repo or the tracker item itself), then resetting the item's attempts in
 the tracker. lambe picks it up on the next tick; there is no resume command to
 run.
 
-## Dashboard (read-only)
+## Desktop client
 
-The native macOS dashboard (`apps/dashboard/`) is another read path: it polls
-the daemon's loopback HTTP state API and shows the same Queue, Attention,
-History, and run detail views, changing nothing. It only sees daemons running
-with `stateapi.enable: true`; daemon start, stop, and restart stay with
-`lambe run` or your launchd/systemd unit, and needs-human items are still
-resolved in the tracker with `bd`. Setup, demo mode, and the API contract:
-[apps/dashboard/README.md](../apps/dashboard/README.md).
+[Abacus](https://github.com/andrew-bierman/abacus) can show Lambe queues and run
+status. Lambe runs independently through `lambe run` or its launchd/systemd unit.
+See the [state API contract](api/state-api.md) for client setup and controls.
 
 ## Log lines to watch
 
