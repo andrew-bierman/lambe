@@ -26,7 +26,7 @@ func scopeEnv(t *testing.T) (home, project, userCfg string) {
 	t.Setenv("LAMBE_CONFIG", "")
 	t.Setenv("LAMBE_STATE_DIR", t.TempDir())
 	project = filepath.Join(home, "work", "proj")
-	if err := os.MkdirAll(filepath.Join(project, "sub"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(project, "sub"), 0o750); err != nil {
 		t.Fatal(err)
 	}
 	t.Chdir(filepath.Join(project, "sub"))
@@ -141,7 +141,7 @@ func TestProjectConfigRefusedWhenWritableByOthers(t *testing.T) {
 func TestInitProjectWritesProjectFileAndUserFileStaysUntouched(t *testing.T) {
 	_, project, userCfg := scopeEnv(t)
 	t.Chdir(project)
-	if err := os.Mkdir(filepath.Join(project, ".beads"), 0o755); err != nil {
+	if err := os.Mkdir(filepath.Join(project, ".beads"), 0o750); err != nil {
 		t.Fatal(err)
 	}
 	var out, errb bytes.Buffer
@@ -170,7 +170,7 @@ func TestGlobalReportsProjectDirAndProjectFilter(t *testing.T) {
 	stateDir := t.TempDir()
 	const secret = "fixture-only-bearer"
 	for name, cfg := range map[string]string{"in-project": projFile, "user-level": filepath.Join(t.TempDir(), "config.yaml")} {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_ = json.NewEncoder(w).Encode(httpstate.QueueResponse{SchemaVersion: 1, Rows: []httpstate.QueueRowDTO{{ID: name}}})
 		}))
 		t.Cleanup(server.Close)

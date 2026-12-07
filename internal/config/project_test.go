@@ -25,7 +25,7 @@ func TestFindProjectWalksUpButStopsAtHome(t *testing.T) {
 	home := t.TempDir()
 	proj := filepath.Join(home, "work", "p")
 	deep := filepath.Join(proj, "a", "b")
-	if err := os.MkdirAll(deep, 0o755); err != nil {
+	if err := os.MkdirAll(deep, 0o750); err != nil {
 		t.Fatal(err)
 	}
 	want, _ := filepath.EvalSymlinks(writeProject(t, proj, 0o600))
@@ -34,7 +34,7 @@ func TestFindProjectWalksUpButStopsAtHome(t *testing.T) {
 	}
 	writeProject(t, home, 0o600) // at home itself: never read
 	other := filepath.Join(home, "elsewhere")
-	if err := os.MkdirAll(other, 0o755); err != nil {
+	if err := os.MkdirAll(other, 0o750); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := FindProject(other, home); err != nil || got != "" {
@@ -43,7 +43,7 @@ func TestFindProjectWalksUpButStopsAtHome(t *testing.T) {
 	out := t.TempDir() // outside home: only the start folder
 	writeProject(t, out, 0o600)
 	sub := filepath.Join(out, "sub")
-	if err := os.MkdirAll(sub, 0o755); err != nil {
+	if err := os.MkdirAll(sub, 0o750); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := FindProject(sub, home); got != "" {
@@ -62,11 +62,11 @@ func TestFindProjectRefusesUnsafeFiles(t *testing.T) {
 		t.Fatalf("world-writable must be refused: %q %v", got, err)
 	}
 	proj2 := filepath.Join(home, "q")
-	real := writeProject(t, filepath.Join(home, "real"), 0o600)
+	target := writeProject(t, filepath.Join(home, "real"), 0o600)
 	if err := os.MkdirAll(filepath.Join(proj2, ".lambe"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(real, filepath.Join(proj2, ProjectConfigRel)); err != nil {
+	if err := os.Symlink(target, filepath.Join(proj2, ProjectConfigRel)); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := FindProject(proj2, home); err == nil || got != "" {
