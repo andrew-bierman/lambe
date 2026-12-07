@@ -1,24 +1,24 @@
- lambe   ● running  demo  ⚠1  2▶ 1↻
+ lambe  ● running  demo  ⚠1  2▶ 1↻
  1 Queue 7 │ 2 Attn 4 │ 3 Hist 5
-━━━━━━━━━━━─────────────────────────────
-   ID      TITLE                     AGE
-▌▶ demo-42 Verify the release bu…     8s
- ⚠ demo-43 Recheck the artifact …     6m
- ↻ demo-44 Retry the install smo…  in 1m
- ✘ demo-45 Validate the migration     2m
- ✔ demo-46 Check upgrade instruc…     5m
- ◇ demo-47 Document the recovery…
- ! demo-48 Publish migration not…
+╭──────────────────────────────────────╮
+│     ID       TASK                AGE │
+│ ▌ ▶ demo-42  Verify the rel…      8s │
+│   ⚠ demo-43  Recheck the ar…      6m │
+│   ↻ demo-44  Retry the inst…   in 1m │
+│   ✘ demo-45  Validate the m…      2m │
+│   ✔ demo-46  Check upgrade …      5m │
+│   ◇ demo-47  Document the r…         │
+│   ! demo-48  Publish migrat…         │
+│                                      │
+│                                      │
+╰──────────────────────────────────────╯
 
-
-
-
- demo-42  ▶ running  output 8s ago
- Build event 29: verifying release
- artifacts
- Build event 30: verifying release
- artifacts
- ✓ Linux amd64 and arm64 checks passed
- ✓ Release archives match the manifest
- … Waiting for the macOS smoke test
+╭──────────────────────────────────────╮
+│ demo-42  ▶ running  output 8s ago    │
+│ Verify the release build             │
+│ passed                               │
+│ ✓ Release archives match the         │
+│ manifest                             │
+│ … Waiting for the macOS smoke test   │
+╰──────────────────────────────────────╯
  enter open  : cmd  ?  q quit       1/7

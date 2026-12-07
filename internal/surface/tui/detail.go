@@ -14,18 +14,18 @@ import (
 func (m *Model) refreshDetail(follow bool) {
 	run, ok := m.selectedRun()
 	if !ok {
-		text := "No active run. Output appears here when a run starts."
+		text := "Agent output appears here when a run starts."
 		if m.snapshotOnly {
 			text = "Select a run to inspect its captured output."
 		}
-		m.detail.SetContent(dimStyle.Render(text))
+		m.detail.SetContent(wrapDetail(dimStyle.Render(text), max(1, m.detail.Width)))
 		return
 	}
 	content := detailBody(run, m.alive, m.detail.Width, m.pins)
 	if m.showHistory {
 		for _, g := range m.historyGroups() {
 			if g[0].IssueID == run.IssueID && len(g) > 1 {
-				content = attemptList(g, m.clock()) + "\n\n" + content
+				content = attemptList(g, m.clock(), m.detail.Width) + "\n\n" + content
 			}
 		}
 	}
@@ -34,7 +34,7 @@ func (m *Model) refreshDetail(follow bool) {
 		if m.agentSession.err != nil {
 			info = "Agent session · " + cleanTaskText(m.agentSession.err.Error())
 		}
-		content = ansi.Wrap(info, max(1, m.detail.Width), "") + "\n\n" + content
+		content = wrapDetail(cleanTaskText(info), max(1, m.detail.Width)) + "\n\n" + content
 	}
 	m.detail.SetContent(content)
 	if follow {
@@ -56,97 +56,123 @@ func detailBody(run daemon.LiveRun, live bool, width, pins int) string {
 		width = 80
 	}
 	if run.Phase == "ready" || run.Phase == "blocked" {
-		text := cleanTaskText(run.Tail)
-		if pins == 0 {
-			text = cleanTaskText(run.Title) + "\n\n" + text
+		text := strings.TrimSpace(cleanTaskText(run.Tail))
+		if text == "" {
+			text = "Waiting for an agent."
+			if run.Phase == "blocked" {
+				text = "No blocker details from the task store."
+			}
+			text = dimStyle.Render(text)
 		}
-		return ansi.Wrap(strings.TrimSpace(text), width, "")
+		if pins == 0 {
+			return detailTitle(run.Title, width) + "\n\n" + wrapDetail(text, width)
+		}
+		return wrapDetail(text, width)
 	}
 	var sections []string
 
 	if pins == 0 {
-		title := run.Title
-		if title == "" {
-			title = "(untitled)"
-		}
-		sections = append(sections, lipgloss.NewStyle().Bold(true).Foreground(lipgloss.AdaptiveColor{Light: "#21182B", Dark: "#FAFAFA"}).
-			Render(ansi.Truncate(title, width, "…")))
+		sections = append(sections, detailTitle(run.Title, width))
 	}
 
-	if gate := strings.TrimSpace(ansi.Strip(run.LastGate)); gate != "" {
-		sections = append(sections, retryStyle.Bold(true).Render("Last gate rejection")+"\n"+gate)
+	if gate := strings.TrimSpace(cleanTaskText(run.LastGate)); gate != "" {
+		sections = append(sections, retryStyle.Bold(true).Render(truncate("Last gate rejection", width))+"\n"+wrapDetail(gate, width))
 	}
 
-	row := func(k, v string) string {
-		return lipgloss.JoinHorizontal(lipgloss.Left,
-			labelStyle.Width(12).Render(k),
-			valueStyle.Render(v))
-	}
-
-	var left []string
+	var left []detailField
 	if pins < 2 {
-		left = []string{
-			row("Issue:", oneLine(run.IssueID)),
-			row("Phase:", phaseLabelFor(run.Phase, live)),
-			row("Attempt:", fmt.Sprintf("%d", run.Attempt)),
-			row("Turn:", fmt.Sprintf("%d", run.Turn)),
+		left = []detailField{
+			{"Issue:", oneLine(run.IssueID)},
+			{"Phase:", phaseLabelFor(run.Phase, live)},
+			{"Attempt:", fmt.Sprintf("%d", run.Attempt)},
+			{"Turn:", fmt.Sprintf("%d", run.Turn)},
 		}
 		if run.Workflow != "" {
-			left = append(left, row("Workflow:", oneLine(run.Workflow)))
+			left = append(left, detailField{"Workflow:", oneLine(run.Workflow)})
 		}
 	}
 	if run.Thread != "" && pins < 2 {
-		left = append(left, row("Thread:", oneLine(run.Thread)))
+		left = append(left, detailField{"Thread:", oneLine(run.Thread)})
 	}
 
-	right := []string{}
+	var right []detailField
 	if run.Workspace != "" {
-		right = append(right, row("Workspace:", oneLine(run.Workspace)))
+		right = append(right, detailField{"Workspace:", oneLine(run.Workspace)})
 	}
 	if !run.WakeAt.IsZero() {
-		right = append(right, row("Wake at:", run.WakeAt.Format(time.RFC3339)))
+		right = append(right, detailField{"Wake at:", run.WakeAt.Format(time.RFC3339)})
 	}
 
-	meta := lipgloss.JoinVertical(lipgloss.Left, left...)
-	if len(right) > 0 {
-		if width >= 70 && len(left) > 0 {
-			meta = lipgloss.JoinHorizontal(lipgloss.Top, meta, "    ",
-				lipgloss.JoinVertical(lipgloss.Left, right...))
+	if len(left)+len(right) > 0 {
+		if width >= 72 && len(left) > 0 && len(right) > 0 {
+			leftWidth := width / 2
+			sections = append(sections, lipgloss.JoinHorizontal(lipgloss.Top,
+				detailFields(left, leftWidth), "   ", detailFields(right, width-leftWidth-3)))
 		} else {
-			meta = lipgloss.JoinVertical(lipgloss.Left, append(left, right...)...)
+			sections = append(sections, detailFields(append(left, right...), width))
 		}
 	}
-	if len(left)+len(right) > 0 {
-		sections = append(sections, meta)
-	}
 
-	sections = append(sections, sectionRule("Agent output", width)+"\n"+formatTranscript(run.Tail))
-	return ansi.Wrap(strings.Join(sections, "\n\n"), width, "")
+	sections = append(sections, sectionRule("Agent output", width)+"\n"+wrapDetail(formatTranscript(run.Tail), width))
+	return strings.Join(sections, "\n\n")
+}
+
+func detailTitle(title string, width int) string {
+	title = oneLine(title)
+	if title == "" {
+		title = "(untitled)"
+	}
+	return valueStyle.Bold(true).Render(truncate(title, width))
+}
+
+type detailField struct{ label, value string }
+
+func detailFields(fields []detailField, width int) string {
+	labelWidth := min(12, width/2)
+	rows := make([]string, 0, len(fields))
+	for _, field := range fields {
+		rows = append(rows, labelStyle.Render(pad(field.label, labelWidth, false))+
+			valueStyle.Render(truncate(field.value, width-labelWidth)))
+	}
+	return strings.Join(rows, "\n")
+}
+
+func wrapDetail(text string, width int) string {
+	lines := strings.Split(ansi.Wrap(text, width, ""), "\n")
+	for i, line := range lines {
+		lines[i] = ansi.Truncate(line, width, "")
+	}
+	return strings.Join(lines, "\n")
 }
 
 // attemptList renders a history group's attempts, newest first.
-func attemptList(group []daemon.LiveRun, now time.Time) string {
-	lines := []string{headerStyle.Render(fmt.Sprintf("%d attempts", len(group)))}
+func attemptList(group []daemon.LiveRun, now time.Time, width int) string {
+	lines := []string{valueStyle.Bold(true).Render(truncate(fmt.Sprintf("%d attempts", len(group)), width))}
 	for _, r := range group {
 		icon, style := phasePresentation(r.Phase)
 		age := ""
 		if !r.UpdatedAt.IsZero() {
 			age = "  " + dimStyle.Render(ageText(now.Sub(r.UpdatedAt))+" ago")
 		}
-		lines = append(lines, fmt.Sprintf(" %s #%d %s%s", style.Render(icon), r.Attempt, style.Render(phaseWord(r.Phase, false)), age))
+		row := fmt.Sprintf("%s #%d  %s%s", style.Render(icon), r.Attempt, style.Render(oneLine(phaseWord(r.Phase, false))), age)
+		lines = append(lines, truncate(row, width))
 	}
 	return strings.Join(lines, "\n")
 }
 
-// sectionRule is a labelled divider such as "── Agent output ────".
+// sectionRule aligns a section title with its content and closes the line with a quiet rule.
 func sectionRule(label string, width int) string {
-	head := "── " + label + " "
-	return dimStyle.Render(ansi.Truncate(head+strings.Repeat("─", max(0, width-lipgloss.Width(head))), width, ""))
+	head := valueStyle.Bold(true).Render(truncate(label, width))
+	gap := width - lipgloss.Width(head)
+	if gap < 3 {
+		return head
+	}
+	return head + dimStyle.Render("  "+strings.Repeat("─", gap-2))
 }
 
 func formatTranscript(tail string) string {
-	text := strings.TrimSpace(ansi.Strip(tail))
-	if text == "" {
+	text := strings.Trim(cleanTaskText(strings.ReplaceAll(tail, "\t", "    ")), "\n")
+	if strings.TrimSpace(text) == "" {
 		return dimStyle.Render("Waiting for agent output.")
 	}
 	var lines []string

@@ -103,6 +103,61 @@ func TestGoldenLayouts(t *testing.T) {
 	})
 }
 
+// TestFlagshipView renders the narrow and wide operator layouts at their exact
+// terminal size and checks that each frame closes at the same columns.
+func TestFlagshipView(t *testing.T) {
+	for _, size := range [][2]int{{80, 24}, {120, 36}} {
+		w, h := size[0], size[1]
+		t.Run(fmt.Sprintf("%dx%d", w, h), func(t *testing.T) {
+			m := demoModel(frozenClock(t))
+			m.Update(tea.WindowSizeMsg{Width: w, Height: h})
+			view := ansi.Strip(m.View())
+			lines := strings.Split(view, "\n")
+			if len(lines) != h {
+				t.Fatalf("got %d lines, want %d", len(lines), h)
+			}
+			for i, line := range lines {
+				if width := lipgloss.Width(line); width != w {
+					t.Errorf("line %d is %d columns, want %d", i, width, w)
+				}
+			}
+			for _, want := range []struct {
+				line int
+				text string
+			}{{0, "lambe"}, {h - 1, "q"}} {
+				if !strings.Contains(lines[want.line], want.text) {
+					t.Errorf("line %d missing %q: %s", want.line, want.text, lines[want.line])
+				}
+			}
+			frames := make(map[int]int)
+			for i, line := range lines {
+				for offset, symbol := range line {
+					switch symbol {
+					case '╭':
+						frames[lipgloss.Width(line[:offset])]++
+					case '╰':
+						frames[lipgloss.Width(line[:offset])]--
+					}
+				}
+				if i == 0 || i == h-1 {
+					if strings.ContainsAny(line, "╭╮╰╯") {
+						t.Errorf("pinned bar at line %d intersects a frame", i)
+					}
+				}
+			}
+			if len(frames) == 0 || strings.Count(view, "╭") != 2 {
+				t.Fatalf("expected queue and preview frames:\n%s", view)
+			}
+			for col, open := range frames {
+				if open != 0 {
+					t.Errorf("frame corner mismatch in column %d", col)
+				}
+			}
+			checkGolden(t, fmt.Sprintf("flagship-%dx%d", w, h), plain(view))
+		})
+	}
+}
+
 // TestResizeSequenceKeepsSelectionAndFits drags the window through every
 // layout (side by side, stacked, drill-in) and back.
 func TestResizeSequenceKeepsSelectionAndFits(t *testing.T) {
@@ -145,7 +200,7 @@ func TestSelectionMovesWithKeysAndMarksRow(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	marked := func() string {
 		for _, line := range strings.Split(ansi.Strip(m.View()), "\n") {
-			if strings.HasPrefix(line, "▌") {
+			if strings.HasPrefix(strings.TrimLeft(line, "│ "), "▌") {
 				return line
 			}
 		}
@@ -189,7 +244,7 @@ func TestListScrollsAndPreviewScrolls(t *testing.T) {
 	if m.selectedID == top || !strings.Contains(ansi.Strip(m.View()), m.selectedID) {
 		t.Fatalf("scrolling lost the selection %q:\n%s", m.selectedID, ansi.Strip(m.View()))
 	}
-	m.Update(tea.MouseMsg{X: 5, Y: 1 + m.tabsH + 2, Button: tea.MouseButtonWheelUp})
+	m.Update(tea.MouseMsg{X: m.tableBox.x + 2, Y: m.tableBox.y + 2, Button: tea.MouseButtonWheelUp})
 	if m.selectedID == "" {
 		t.Fatal("wheel dropped the selection")
 	}
@@ -208,13 +263,13 @@ func TestListScrollsAndPreviewScrolls(t *testing.T) {
 
 func TestRowColumnsAlign(t *testing.T) {
 	m := demoModel(frozenClock(t))
-	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
 	var cols []int
 	for _, line := range strings.Split(ansi.Strip(m.View()), "\n") {
 		if i := strings.Index(line, "PHASE"); i >= 0 {
 			cols = append(cols, lipgloss.Width(line[:i]))
 		}
-		table, _, _ := strings.Cut(line, "│") // keep the preview pane out of it
+		table := ansi.Cut(line, 0, m.tableBox.width) // keep the preview pane out of it
 		for _, word := range []string{" running ", " stalled ", " retry ", " escalated ", " passed "} {
 			if i := strings.Index(table, word); i >= 0 && strings.Contains(table, "demo-") {
 				cols = append(cols, lipgloss.Width(table[:i])+1)

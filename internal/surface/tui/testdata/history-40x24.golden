@@ -1,24 +1,24 @@
- lambe   ● running  demo  ⚠1  2▶ 1↻
+ lambe  ● running  demo  ⚠1  2▶ 1↻
  1 Queue 7 │ 2 Attn 4 │ 3 Hist 5
-───────────────────────━━━━━━━━━━───────
-   ID      TITLE                     AGE
-▌✘ demo-45 Validate the migration     2m
- ✔ demo-46 Check upgrade instruc…     5m
- ↻ demo-44 Retry the install smo…    15m
- ✔ demo-41 Publish the change… ×3    20m
- ◌ demo-39 Close the stale branch     3h
+╭──────────────────────────────────────╮
+│     ID       TASK                AGE │
+│ ▌ ✘ demo-45  Validate the m…      2m │
+│   ✔ demo-46  Check upgrade …      5m │
+│   ↻ demo-44  Retry the inst…     15m │
+│   ✔ demo-41  Publish the… ×3     20m │
+│   ◌ demo-39  Close the stal…      3h │
+│                                      │
+│                                      │
+│                                      │
+│                                      │
+╰──────────────────────────────────────╯
 
-
-
-
-
-
- demo-45  ✘ escalated
- Validate the migration
-
- Issue:      demo-45
- Phase:      ✘ stopped: gate escalation
- Attempt:    3
- Turn:       0
-
+╭──────────────────────────────────────╮
+│ demo-45  ✘ escalated                 │
+│ Validate the migration               │
+│ Issue:      demo-45                  │
+│ Phase:      ✘ stopped: gate escalat… │
+│ Attempt:    3                        │
+│ Turn:       0                        │
+╰──────────────────────────────────────╯
  enter open  : cmd  ?  q quit       1/5

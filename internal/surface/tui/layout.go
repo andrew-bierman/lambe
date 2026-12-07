@@ -12,115 +12,157 @@ import (
 )
 
 const (
-	// splitWidth is the width at which the run table and the preview pane sit
-	// side by side. Below it the preview stacks under the table (when tall
-	// enough) or replaces it on Enter.
+	// Split wide windows side by side. Stack moderate widths only when each
+	// pane can show a useful amount of its content.
 	splitWidth    = 100
 	stackedWidth  = 36
 	previewMinRow = 14
+	paneGap       = 1
 )
 
-// layout sizes the table and preview from the current window and help state.
+// paneBox is the outer rectangle, including the border and interior padding.
+type paneBox struct{ x, y, width, height int }
+
+func (b paneBox) framed() bool { return b.width >= 6 && b.height >= 3 }
+
+func (b paneBox) contentSize() (width, height int) {
+	if b.framed() {
+		return b.width - 4, b.height - 2 // one border and one padding column on either side
+	}
+	return b.width, b.height
+}
+
+func (b paneBox) contains(x, y int) bool {
+	return x >= b.x && x < b.x+b.width && y >= b.y && y < b.y+b.height
+}
+
+func (b paneBox) render(content string, focused bool) string {
+	width, height := b.contentSize()
+	content = fitBlock(content, width, height)
+	if !b.framed() {
+		return content
+	}
+	border := colBorder
+	if focused {
+		border = accentColor
+	}
+	return lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(border).
+		Padding(0, 1).Width(b.width - 2).Height(height).Render(content)
+}
+
+// fitBlock clamps every line with terminal-display width, then pads the
+// rectangle. It preserves styled text without letting a wide rune wrap.
+func fitBlock(content string, width, height int) string {
+	if width <= 0 || height <= 0 {
+		return ""
+	}
+	lines := strings.SplitN(content, "\n", height+1)
+	for i := range min(len(lines), height) {
+		lines[i] = ansi.Truncate(lines[i], width, "")
+	}
+	return fitLines(lines, width, height)
+}
+
+// layout sizes the pane rectangles from the current WindowSizeMsg.
 func (m *Model) layout() {
 	if m.width <= 0 || m.height <= 0 {
 		return
 	}
-	footerH := lipgloss.Height(m.renderFooter())
 	m.bannerH = 0
 	if m.bannerWanted() {
 		m.bannerH = 1
 	}
 	m.tabsH = 0
-	switch {
-	case m.height >= 16:
-		m.tabsH = 2
-	case m.height >= 7:
+	if m.height >= 7 {
 		m.tabsH = 1
 	}
-	bodyH := max(1, m.height-1-m.bannerH-m.tabsH-footerH)
-	m.bodyH = bodyH
-	m.colHeader = bodyH >= 4
-	hdr := 0
-	if m.colHeader {
-		hdr = 1
-	}
-	m.previewHeader = bodyH >= 3
-	pre := 0
-	if m.previewHeader {
-		pre = 1
-	}
+	top := 1 + m.bannerH + m.tabsH
+	m.bodyH = max(0, m.height-top-1) // top and bottom each occupy exactly one row
 	m.split = m.width >= splitWidth
-	m.stacked = !m.split && m.width >= stackedWidth && bodyH >= previewMinRow
-	m.tableWidth, m.previewWidth = m.width, m.width
-	listH, detailH := bodyH-hdr, bodyH-pre
+	m.stacked = !m.split && m.width >= stackedWidth && m.bodyH >= previewMinRow
+
+	m.tableBox = paneBox{y: top, width: m.width, height: m.bodyH}
+	m.previewBox = m.tableBox
 	switch {
 	case m.split:
-		m.previewWidth = max(36, m.width*2/5)
-		m.tableWidth = m.width - m.previewWidth - 1
+		m.previewBox.width = max(36, m.width*2/5)
+		m.tableBox.width = m.width - m.previewBox.width - paneGap
+		m.previewBox.x = m.tableBox.width + paneGap
 	case m.stacked:
-		avail := bodyH - hdr - 1
-		detailH = avail * 2 / 5
-		listH = avail - detailH
+		available := m.bodyH - paneGap
+		m.tableBox.height = (available*3 + 4) / 5
+		m.previewBox.height = available - m.tableBox.height
+		m.previewBox.y = top + m.tableBox.height + paneGap
 	}
-	// Pin the run title (and a meta line) above the scrollback when there is room.
+
+	tableWidth, listHeight := m.tableBox.contentSize()
+	previewWidth, detailHeight := m.previewBox.contentSize()
+	m.tableWidth, m.previewWidth = tableWidth, previewWidth
+	m.colHeader = listHeight >= 4
+	if m.colHeader {
+		listHeight--
+	}
+	m.previewHeader = detailHeight >= 3
+	if m.previewHeader {
+		detailHeight--
+	}
+	// Pin the run title and its metadata when doing so leaves space for output.
 	m.pins = 0
 	switch {
 	case !m.previewHeader:
-	case detailH >= 14:
+	case detailHeight >= 14:
 		m.pins = 2
-	case detailH >= 8:
+	case detailHeight >= 5:
 		m.pins = 1
 	}
-	m.list.SetSize(m.tableWidth, max(1, listH))
-	m.detail.Width = max(1, m.previewWidth-2)
-	m.detail.Height = max(1, detailH-m.pins)
+	m.list.SetSize(max(1, tableWidth), max(1, listHeight))
+	m.detail.Width = max(1, previewWidth)
+	m.detail.Height = max(1, detailHeight-m.pins)
 }
 
 // renderBody draws the table, the preview, or both depending on the layout.
 func (m *Model) renderBody() string {
-	hdr := 0
-	if m.colHeader {
-		hdr = 1
+	renderTable := func() string {
+		width, height := m.tableBox.contentSize()
+		return m.tableBox.render(m.renderTable(width, height), m.focus == focusList)
 	}
-	table := func() string { return m.renderTable(m.tableWidth, m.list.Height()+hdr) }
+	renderPreview := func() string {
+		return m.previewBox.render(m.renderPreview(m.previewWidth), m.focus == focusDetail)
+	}
 	switch {
 	case m.split:
-		rows := m.bodyH
-		bar := strings.TrimSuffix(strings.Repeat("│\n", rows), "\n")
-		color := colBorder
-		if m.focus == focusDetail {
-			color = accentColor
-		}
-		divider := lipgloss.NewStyle().Foreground(color).Render(bar)
-		return lipgloss.JoinHorizontal(lipgloss.Top, table(), divider, m.renderPreview(m.previewWidth))
+		gap := fitBlock("", paneGap, m.bodyH)
+		return lipgloss.JoinHorizontal(lipgloss.Top, renderTable(), gap, renderPreview())
 	case m.stacked:
-		return lipgloss.JoinVertical(lipgloss.Left, table(), m.renderPreview(m.width))
+		gap := fitBlock("", m.width, paneGap)
+		return lipgloss.JoinVertical(lipgloss.Left, renderTable(), gap, renderPreview())
 	case m.focus == focusDetail:
-		return m.renderPreview(m.width)
+		return renderPreview()
+	default:
+		return renderTable()
 	}
-	return table()
 }
 
-// renderPreview draws the preview title bar over the scrolling run detail.
+// renderPreview draws the inner title bar and scrolling detail. The pane
+// frame supplies the padding for both, so this content has no inner frame.
 func (m *Model) renderPreview(width int) string {
-	pad := lipgloss.NewStyle().Padding(0, 1).Width(width).MaxWidth(width)
-	body := pad.Height(m.detail.Height).MaxHeight(m.detail.Height).Render(m.detail.View())
+	body := fitBlock(m.detail.View(), width, m.detail.Height)
 	if !m.previewHeader {
 		return body
 	}
 	parts := []string{m.previewBar(width)}
 	if run, ok := m.selectedRun(); ok && m.pins > 0 {
-		title := strings.Join(strings.Fields(cleanTaskText(run.Title)), " ")
+		title := oneLine(run.Title)
 		if title == "" {
 			title = "(untitled)"
 		}
-		parts = append(parts, pad.Render(valueStyle.Bold(true).Render(ansi.Truncate(title, width-2, "…"))))
+		parts = append(parts, valueStyle.Bold(true).Render(ansi.Truncate(title, width, "…")))
 		if m.pins > 1 {
-			parts = append(parts, pad.Render(dimStyle.Render(ansi.Truncate(runMeta(run), width-2, "…"))))
+			parts = append(parts, dimStyle.Render(ansi.Truncate(runMeta(run), width, "…")))
 		}
 	} else {
 		for range m.pins {
-			parts = append(parts, pad.Render(""))
+			parts = append(parts, "")
 		}
 	}
 	return lipgloss.JoinVertical(lipgloss.Left, append(parts, body)...)
@@ -140,15 +182,15 @@ func runMeta(run daemon.LiveRun) string {
 func (m *Model) previewBar(width int) string {
 	style := lipgloss.NewStyle().Foreground(colFaint).Background(colBarBg).Bold(true)
 	if m.focus == focusDetail || m.stacked {
-		style = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#241447", Dark: "#F4EBFF"}).Background(colBarBg).Bold(true)
+		style = valueStyle.Background(colBarBg).Bold(true)
 	}
-	label := " Preview"
+	label := "Preview"
 	if run, ok := m.selectedRun(); ok {
 		now := m.clock()
 		stalled := stalledFor(run, m.alive, now)
 		icon, phaseStyle, word := presentPhase(run.Phase, m.alive, stalled > 0)
 		bg := lipgloss.NewStyle().Background(colBarBg)
-		label = " " + style.Render(oneLine(run.IssueID)) + bg.Render("  ") +
+		label = style.Render(oneLine(run.IssueID)) + bg.Render("  ") +
 			phaseStyle.Background(colBarBg).Render(icon+" "+word)
 		timing := ""
 		switch {
@@ -169,36 +211,10 @@ func (m *Model) previewBar(width int) string {
 
 // paneAt maps a screen cell to the pane drawn there.
 func (m *Model) paneAt(x, y int) (pane focusArea, ok bool) {
-	hdr, pre := 0, 0
-	if m.colHeader {
-		hdr = 1
+	if (m.split || m.stacked || m.focus == focusDetail) && m.previewBox.contains(x, y) {
+		return focusDetail, true
 	}
-	if m.previewHeader {
-		pre = 1
-	}
-	top := 1 + m.bannerH + m.tabsH
-	inList := func(w int) bool { return x >= 0 && x < w && y >= top+hdr && y < top+hdr+m.list.Height() }
-	switch {
-	case m.split:
-		if inList(m.tableWidth) {
-			return focusList, true
-		}
-		if x > m.tableWidth && y >= top+pre+m.pins && y < top+pre+m.pins+m.detail.Height {
-			return focusDetail, true
-		}
-	case m.stacked:
-		if inList(m.width) {
-			return focusList, true
-		}
-		start := top + hdr + m.list.Height() + pre + m.pins
-		if y >= start && y < start+m.detail.Height {
-			return focusDetail, true
-		}
-	case m.focus == focusDetail:
-		if y >= top+pre+m.pins && y < top+pre+m.pins+m.detail.Height {
-			return focusDetail, true
-		}
-	case inList(m.width):
+	if (m.split || m.stacked || m.focus == focusList) && m.tableBox.contains(x, y) {
 		return focusList, true
 	}
 	return focusList, false

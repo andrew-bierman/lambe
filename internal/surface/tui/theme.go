@@ -12,24 +12,25 @@ import (
 
 // Styles.
 var (
-	accentColor = lipgloss.AdaptiveColor{Light: "#6941A5", Dark: "#C5A7FF"}
+	accentColor = lipgloss.AdaptiveColor{Light: "#215D9C", Dark: "#93C5FD"}
+	textColor   = lipgloss.AdaptiveColor{Light: "#162337", Dark: "#E6EDF7"}
+	footerColor = lipgloss.AdaptiveColor{Light: "#F1F5FA", Dark: "#182332"}
 
 	headerStyle = lipgloss.NewStyle().
 			Bold(true).
-			Foreground(lipgloss.AdaptiveColor{Light: "#241447", Dark: "#F4EBFF"}).
-			Background(lipgloss.AdaptiveColor{Light: "#EBE1FF", Dark: "#29203A"}).
+			Foreground(textColor).
+			Background(colBarBg).
 			Padding(0, 1)
 
 	footerStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.AdaptiveColor{Light: "#494256", Dark: "#C7BFD1"}).
-			Background(lipgloss.AdaptiveColor{Light: "#F3EFF7", Dark: "#211B2A"}).
-			Padding(0, 1)
+			Foreground(colFaint).
+			Background(footerColor)
 
 	labelStyle = lipgloss.NewStyle().
 			Foreground(colFaint)
 
 	valueStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.AdaptiveColor{Light: "#21182B", Dark: "#FAFAFA"})
+			Foreground(textColor)
 
 	dimStyle = lipgloss.NewStyle().
 			Foreground(colFaint)
@@ -56,7 +57,7 @@ var (
 			Foreground(lipgloss.AdaptiveColor{Light: "#805000", Dark: "#F3C582"})
 
 	neutralStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.AdaptiveColor{Light: "#6B6378", Dark: "#AAA3B5"})
+			Foreground(colFaint)
 )
 
 // phaseLabel renders a phase with an icon and color.
