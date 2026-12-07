@@ -1,30 +1,30 @@
- lambe   ○ no data  demo  0 active · 0 waiting
+ lambe  ○ no data  demo  0 active · 0 waiting
  ○ no data · no live snapshot yet · start `lambe run`
  1 Queue 0 │ 2 Attention 0 │ 3 History 0
-━━━━━━━━━━━─────────────────────────────────────────────────────────────────────────────────────────
-   ID   TITLE                            PHASE          AGE│ Preview
-                                                           │
- No runs yet.                                              │
-                                                           │ No active run. Output appears here whe
- Press n to queue a task.                                  │
-                                                           │
-                                                           │
-                                                           │
-                                                           │
-                                                           │
-                                                           │
-                                                           │
-                                                           │
-                                                           │
-                                                           │
-                                                           │
-                                                           │
-                                                           │
-                                                           │
-                                                           │
-                                                           │
-                                                           │
-                                                           │
-                                                           │
-                                                           │
- enter open  : cmd  ? help  q quit  1-3 views  / filter  j/k move  r refresh                    0/0
+╭─────────────────────────────────────────────────────────╮ ╭──────────────────────────────────────╮
+│     ID    TASK                      PHASE           AGE │ │ Preview                              │
+│                                                         │ │                                      │
+│                                                         │ │                                      │
+│                                                         │ │ Agent output appears here when a run │
+│                                                         │ │ starts.                              │
+│                                                         │ │                                      │
+│                                                         │ │                                      │
+│                                                         │ │                                      │
+│                                                         │ │                                      │
+│                                                         │ │                                      │
+│                                                         │ │                                      │
+│                      No runs yet.                       │ │                                      │
+│                Press n to queue a task.                 │ │                                      │
+│                                                         │ │                                      │
+│                                                         │ │                                      │
+│                                                         │ │                                      │
+│                                                         │ │                                      │
+│                                                         │ │                                      │
+│                                                         │ │                                      │
+│                                                         │ │                                      │
+│                                                         │ │                                      │
+│                                                         │ │                                      │
+│                                                         │ │                                      │
+│                                                         │ │                                      │
+╰─────────────────────────────────────────────────────────╯ ╰──────────────────────────────────────╯
+ enter open  : cmd  ? help  q quit  1-3 views  / filter  ↑/↓ move  r refresh  tab focus         0/0

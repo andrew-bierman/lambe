@@ -1,12 +1,12 @@
- lambe   ▲ stale 2m  ⚠1
+ ▲ stale 2m  ⚠1  2▶ 1↻
  ▲ stale · loop quiet for …
  Q 5 │ A 3 │ H 5
-   ID      TITLE         AGE
-▌▶ demo-42 Verify th…     8s
- ⚠ demo-43 Recheck t…     6m
- ↻ demo-44 Retry the…  in 1m
- ✘ demo-45 Validate …     2m
- ✔ demo-46 Check upg…     5m
-
-
+╭──────────────────────────╮
+│     ID       TASK        │
+│ ▌ ▶ demo-42  Verify the… │
+│   ⚠ demo-43  Recheck th… │
+│   ↻ demo-44  Retry the … │
+│   ✘ demo-45  Validate t… │
+│   ✔ demo-46  Check upgr… │
+╰──────────────────────────╯
  enter open  : cmd  ?   1/5

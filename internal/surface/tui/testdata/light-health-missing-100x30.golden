@@ -1,30 +1,30 @@
-{default on #6136a1} {#ffffff on #6136a1 bold}lambe{default on #6136a1} {default on #ebe1ff}  {#6b6378 on #ebe1ff}○ no data{default on #ebe1ff}  {#645b73 on #ebe1ff}demo{default on #ebe1ff}  {#20182b on #ebe1ff}0 active{#645b73 on #ebe1ff} · {#20182b on #ebe1ff}0 waiting{default on #ebe1ff}                                                      
-{default on #ebe1ff} {#6b6378 on #ebe1ff bold}○ no data · no live snapshot yet · start `lambe run`{default on #ebe1ff}                                               
- {#6941a5 on default bold}1 Queue{default on default} {#6941a5 on default bold}0{default on default} {#645b73 on default}│{default on default} {#645b73 on default}2 Attention{default on default} {#645b73 on default}0{default on default} {#645b73 on default}│{default on default} {#645b73 on default}3 History{default on default} {#645b73 on default}0
-{#6941a5 on default bold}━━━━━━━━━━━{#b9afc9 on default}─────────────────────────────────────────────────────────────────────────────────────────
-{#645b73 on #ebe1ff bold}   ID   TITLE                            PHASE          AGE{#b9afc9 on default}│{default on #ebe1ff} Preview                                
-                                                           {#b9afc9 on default}│
- {#20182b on default}No runs yet.{default on default}                                              {#b9afc9 on default}│
-                                                           {#b9afc9 on default}│{default on default} {#645b73 on default}No active run. Output appears here whe
- {#645b73 on default}Press n to queue a task.{default on default}                                  {#b9afc9 on default}│
-                                                           {#b9afc9 on default}│
-                                                           {#b9afc9 on default}│
-                                                           {#b9afc9 on default}│
-                                                           {#b9afc9 on default}│
-                                                           {#b9afc9 on default}│
-                                                           {#b9afc9 on default}│
-                                                           {#b9afc9 on default}│
-                                                           {#b9afc9 on default}│
-                                                           {#b9afc9 on default}│
-                                                           {#b9afc9 on default}│
-                                                           {#b9afc9 on default}│
-                                                           {#b9afc9 on default}│
-                                                           {#b9afc9 on default}│
-                                                           {#b9afc9 on default}│
-                                                           {#b9afc9 on default}│
-                                                           {#b9afc9 on default}│
-                                                           {#b9afc9 on default}│
-                                                           {#b9afc9 on default}│
-                                                           {#b9afc9 on default}│
-                                                           {#b9afc9 on default}│
-{default on #f3eff7} {#382453 on #f3eff7 bold}enter{default on default} {#51485e on default}open{default on default}  {#382453 on default bold}:{default on default} {#51485e on default}cmd{default on default}  {#382453 on default bold}?{default on default} {#51485e on default}help{default on default}  {#382453 on default bold}q{default on default} {#51485e on default}quit{default on default}  {#382453 on default bold}1-3{default on default} {#51485e on default}views{default on default}  {#382453 on default bold}/{default on default} {#51485e on default}filter{default on default}  {#382453 on default bold}j/k{default on default} {#51485e on default}move{default on default}  {#382453 on default bold}r{default on default} {#51485e on default}refresh{default on default}                    {#20182b on default}0/0{default on #f3eff7} 
+{default on #eaf0f6} {#162337 on #eaf0f6 bold}lambe{default on #eaf0f6}  {#4c6178 on #eaf0f6}○ no data{default on #eaf0f6}  {#4c6178 on #eaf0f6}demo{default on #eaf0f6}  {#162337 on #eaf0f6}0 active{#4c6178 on #eaf0f6} · {#162337 on #eaf0f6}0 waiting
+{default on #eaf0f6} {#4c6178 on #eaf0f6 bold}○ no data · no live snapshot yet · start `lambe run`
+ {#205d9c on default bold}1 Queue{default on default} {#205d9c on default bold}0{default on default} {#4c6178 on default}│{default on default} {#4c6178 on default}2 Attention{default on default} {#4c6178 on default}0{default on default} {#4c6178 on default}│{default on default} {#4c6178 on default}3 History{default on default} {#4c6178 on default}0
+{#205d9c on default}╭─────────────────────────────────────────────────────────╮{default on default} {#a7b8ca on default}╭──────────────────────────────────────╮
+{#205d9c on default}│{default on default} {#4c6178 on default bold}    ID    TASK                      PHASE           AGE{default on default} {#205d9c on default}│{default on default} {#a7b8ca on default}│{default on default} {default on #eaf0f6}Preview                             {default on default} {#a7b8ca on default}│
+{#205d9c on default}│{default on default}                                                         {#205d9c on default}│{default on default} {#a7b8ca on default}│{default on default}                                      {#a7b8ca on default}│
+{#205d9c on default}│{default on default}                                                         {#205d9c on default}│{default on default} {#a7b8ca on default}│{default on default}                                      {#a7b8ca on default}│
+{#205d9c on default}│{default on default}                                                         {#205d9c on default}│{default on default} {#a7b8ca on default}│{default on default} {#4c6178 on default}Agent output appears here when a run{default on default} {#a7b8ca on default}│
+{#205d9c on default}│{default on default}                                                         {#205d9c on default}│{default on default} {#a7b8ca on default}│{default on default} {#4c6178 on default}starts.{default on default}                              {#a7b8ca on default}│
+{#205d9c on default}│{default on default}                                                         {#205d9c on default}│{default on default} {#a7b8ca on default}│{default on default}                                      {#a7b8ca on default}│
+{#205d9c on default}│{default on default}                                                         {#205d9c on default}│{default on default} {#a7b8ca on default}│{default on default}                                      {#a7b8ca on default}│
+{#205d9c on default}│{default on default}                                                         {#205d9c on default}│{default on default} {#a7b8ca on default}│{default on default}                                      {#a7b8ca on default}│
+{#205d9c on default}│{default on default}                                                         {#205d9c on default}│{default on default} {#a7b8ca on default}│{default on default}                                      {#a7b8ca on default}│
+{#205d9c on default}│{default on default}                                                         {#205d9c on default}│{default on default} {#a7b8ca on default}│{default on default}                                      {#a7b8ca on default}│
+{#205d9c on default}│{default on default}                                                         {#205d9c on default}│{default on default} {#a7b8ca on default}│{default on default}                                      {#a7b8ca on default}│
+{#205d9c on default}│{default on default}                      {#162337 on default bold}No runs yet.{default on default}                       {#205d9c on default}│{default on default} {#a7b8ca on default}│{default on default}                                      {#a7b8ca on default}│
+{#205d9c on default}│{default on default}                {#4c6178 on default}Press n to queue a task.{default on default}                 {#205d9c on default}│{default on default} {#a7b8ca on default}│{default on default}                                      {#a7b8ca on default}│
+{#205d9c on default}│{default on default}                                                         {#205d9c on default}│{default on default} {#a7b8ca on default}│{default on default}                                      {#a7b8ca on default}│
+{#205d9c on default}│{default on default}                                                         {#205d9c on default}│{default on default} {#a7b8ca on default}│{default on default}                                      {#a7b8ca on default}│
+{#205d9c on default}│{default on default}                                                         {#205d9c on default}│{default on default} {#a7b8ca on default}│{default on default}                                      {#a7b8ca on default}│
+{#205d9c on default}│{default on default}                                                         {#205d9c on default}│{default on default} {#a7b8ca on default}│{default on default}                                      {#a7b8ca on default}│
+{#205d9c on default}│{default on default}                                                         {#205d9c on default}│{default on default} {#a7b8ca on default}│{default on default}                                      {#a7b8ca on default}│
+{#205d9c on default}│{default on default}                                                         {#205d9c on default}│{default on default} {#a7b8ca on default}│{default on default}                                      {#a7b8ca on default}│
+{#205d9c on default}│{default on default}                                                         {#205d9c on default}│{default on default} {#a7b8ca on default}│{default on default}                                      {#a7b8ca on default}│
+{#205d9c on default}│{default on default}                                                         {#205d9c on default}│{default on default} {#a7b8ca on default}│{default on default}                                      {#a7b8ca on default}│
+{#205d9c on default}│{default on default}                                                         {#205d9c on default}│{default on default} {#a7b8ca on default}│{default on default}                                      {#a7b8ca on default}│
+{#205d9c on default}│{default on default}                                                         {#205d9c on default}│{default on default} {#a7b8ca on default}│{default on default}                                      {#a7b8ca on default}│
+{#205d9c on default}│{default on default}                                                         {#205d9c on default}│{default on default} {#a7b8ca on default}│{default on default}                                      {#a7b8ca on default}│
+{#205d9c on default}╰─────────────────────────────────────────────────────────╯{default on default} {#a7b8ca on default}╰──────────────────────────────────────╯
+{default on #f1f5fa} {#162337 on #f1f5fa bold}enter{#4c6178 on #f1f5fa} open  {#162337 on #f1f5fa bold}:{#4c6178 on #f1f5fa} cmd  {#162337 on #f1f5fa bold}?{#4c6178 on #f1f5fa} help  {#162337 on #f1f5fa bold}q{#4c6178 on #f1f5fa} quit  {#162337 on #f1f5fa bold}1-3{#4c6178 on #f1f5fa} views  {#162337 on #f1f5fa bold}/{#4c6178 on #f1f5fa} filter  {#162337 on #f1f5fa bold}↑/↓{#4c6178 on #f1f5fa} move  {#162337 on #f1f5fa bold}r{#4c6178 on #f1f5fa} refresh  {#162337 on #f1f5fa bold}tab{#4c6178 on #f1f5fa} focus{default on default}         {#4c6178 on #f1f5fa}0/0

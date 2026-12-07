@@ -127,7 +127,7 @@ func applySGR(params, fg, bg string, bold, reverse bool) (string, string, bool, 
 func annotate(lines [][]cell) string {
 	var b strings.Builder
 	for _, line := range lines {
-		for len(line) > 0 && line[len(line)-1].r == ' ' && line[len(line)-1].bg == "" {
+		for len(line) > 0 && line[len(line)-1].r == ' ' {
 			line = line[:len(line)-1]
 		}
 		var pfg, pbg string

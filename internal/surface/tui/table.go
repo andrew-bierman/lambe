@@ -16,17 +16,20 @@ import (
 
 // Adaptive palette shared by the table, tabs and chrome.
 var (
-	colBorder = lipgloss.AdaptiveColor{Light: "#B9AFC9", Dark: "#4A3F5E"}
-	colFaint  = lipgloss.AdaptiveColor{Light: "#645B73", Dark: "#A79EB5"}
-	colSelBg  = lipgloss.AdaptiveColor{Light: "#E4D8FB", Dark: "#352A4C"}
-	colBarBg  = lipgloss.AdaptiveColor{Light: "#EBE1FF", Dark: "#29203A"}
+	colBorder = lipgloss.AdaptiveColor{Light: "#A7B8CA", Dark: "#425467"}
+	colFaint  = lipgloss.AdaptiveColor{Light: "#4C6178", Dark: "#A8B8CC"}
+	colSelBg  = lipgloss.AdaptiveColor{Light: "#DDEFFC", Dark: "#1B3047"}
+	colBarBg  = lipgloss.AdaptiveColor{Light: "#EAF0F6", Dark: "#192839"}
 )
 
 // Table columns. The title column takes whatever the fixed columns leave.
 const (
 	phaseColWidth = 11 // fits "interrupted"
 	ageColWidth   = 6
-	phaseColMin   = 58 // narrower tables drop the phase column and rely on the glyph
+	phaseColMin   = 50 // narrower tables rely on the status glyph
+	ageColMin     = 32
+	rowLead       = 4
+	columnGap     = "  "
 )
 
 // rowDelegate satisfies list.ItemDelegate for sizing only: the dashboard
@@ -99,18 +102,19 @@ func (i runItem) rowAge(now time.Time) string {
 type tableCols struct {
 	id, title  int
 	showPhase  bool
+	showAge    bool
 	totalWidth int
 }
 
 func resolveCols(width, idWidth int) tableCols {
-	c := tableCols{totalWidth: width, showPhase: width >= phaseColMin}
-	c.id = max(4, min(idWidth, 10))
-	if width < 50 {
-		c.id = min(c.id, 8)
-	}
-	fixed := 3 + c.id + 1 + 1 + ageColWidth // marker+glyph+space, id, gaps, age
+	c := tableCols{totalWidth: width, showPhase: width >= phaseColMin, showAge: width >= ageColMin}
+	c.id = max(4, min(idWidth, max(8, min(width/4, 14))))
+	fixed := rowLead + c.id + len(columnGap)
 	if c.showPhase {
-		fixed += 1 + phaseColWidth
+		fixed += len(columnGap) + phaseColWidth
+	}
+	if c.showAge {
+		fixed += len(columnGap) + ageColWidth
 	}
 	c.title = max(1, width-fixed)
 	return c
@@ -120,7 +124,7 @@ func (m *Model) idWidth() int {
 	w := 0
 	for _, it := range m.list.Items() {
 		if r, ok := it.(runItem); ok {
-			w = max(w, lipgloss.Width(r.run.IssueID))
+			w = max(w, lipgloss.Width(oneLine(r.run.IssueID)))
 		}
 	}
 	return w
@@ -137,13 +141,15 @@ func pad(s string, width int, right bool) string {
 }
 
 func (m *Model) tableHeader(c tableCols) string {
-	style := lipgloss.NewStyle().Foreground(colFaint).Bold(true).Background(colBarBg)
-	line := "   " + pad("ID", c.id, false) + " " + pad("TITLE", c.title, false)
+	style := lipgloss.NewStyle().Foreground(colFaint).Bold(true)
+	line := strings.Repeat(" ", rowLead) + pad("ID", c.id, false) + columnGap + pad("TASK", c.title, false)
 	if c.showPhase {
-		line += " " + pad("PHASE", phaseColWidth, false)
+		line += columnGap + pad("PHASE", phaseColWidth, false)
 	}
-	line += " " + pad("AGE", ageColWidth, true)
-	return style.Width(c.totalWidth).MaxWidth(c.totalWidth).Render(ansi.Truncate(line, c.totalWidth, ""))
+	if c.showAge {
+		line += columnGap + pad("AGE", ageColWidth, true)
+	}
+	return style.Render(ansi.Truncate(line, c.totalWidth, ""))
 }
 
 func (m *Model) filterHeader(width int) string {
@@ -165,44 +171,47 @@ func (m *Model) renderRow(item runItem, c tableCols, selected bool, now time.Tim
 		}
 		return s
 	}
-	stalled := stalledFor(item.run, item.live, now) > 0
-	icon, phaseStyle, word := presentPhase(item.run.Phase, item.live, stalled)
-	marker := " "
+	quietFor := stalledFor(item.run, item.live, now)
+	icon, phaseStyle, word := presentPhase(item.run.Phase, item.live, quietFor > 0)
+	space := st(lipgloss.NewStyle())
+	marker := space.Render("  ")
 	if selected {
-		marker = lipgloss.NewStyle().Foreground(accentColor).Background(colSelBg).Render("▌")
+		marker = st(lipgloss.NewStyle().Foreground(accentColor).Bold(true)).Render("▌ ")
 	}
-	title := strings.Join(strings.Fields(cleanTaskText(item.run.Title)), " ")
-	titleStyle := valueStyle
-	if selected {
-		titleStyle = titleStyle.Bold(true)
+	title := oneLine(item.run.Title)
+	if title == "" {
+		title = "(untitled)"
 	}
+	titleStyle := valueStyle.Bold(selected)
 	age := item.rowAge(now)
 	ageStyle := dimStyle
-	if stalled {
-		age, ageStyle = ageText(stalledFor(item.run, true, now)), redStyle
+	if quietFor > 0 {
+		age, ageStyle = ageText(quietFor), redStyle
 	}
 	titleCell := m.cell(title, c.title, st(titleStyle), fTitle)
 	if suffix := fmt.Sprintf(" ×%d", item.attempts); item.attempts > 1 && c.title > lipgloss.Width(suffix)+8 {
 		titleCell = m.cell(title, c.title-lipgloss.Width(suffix), st(titleStyle), fTitle) + st(dimStyle).Render(suffix)
 	}
 	parts := []string{
-		marker + st(phaseStyle).Render(icon) + st(lipgloss.NewStyle()).Render(" "),
-		m.cell(item.run.IssueID, c.id, st(valueStyle.Bold(selected)), fID),
-		st(lipgloss.NewStyle()).Render(" "),
+		marker + st(phaseStyle).Render(icon) + space.Render(" "),
+		m.cell(item.run.IssueID, c.id, st(dimStyle.Bold(selected)), fID),
+		space.Render(columnGap),
 		titleCell,
 	}
 	if c.showPhase {
-		parts = append(parts, st(lipgloss.NewStyle()).Render(" "),
+		parts = append(parts, space.Render(columnGap),
 			m.cell(word, phaseColWidth, st(phaseStyle.Bold(false)), fPhase))
 	}
-	parts = append(parts, st(lipgloss.NewStyle()).Render(" "), st(ageStyle).Render(pad(age, ageColWidth, true)))
-	// Truncate before styling: Width would wrap a row wider than the table onto extra lines.
-	row := ansi.Truncate(strings.Join(parts, ""), c.totalWidth, "")
-	return st(lipgloss.NewStyle()).Width(c.totalWidth).Render(row)
+	if c.showAge {
+		parts = append(parts, space.Render(columnGap), st(ageStyle).Render(pad(age, ageColWidth, true)))
+	}
+	return ansi.Truncate(strings.Join(parts, ""), c.totalWidth, "")
 }
 
 func (m *Model) emptyMessage() []string {
 	switch {
+	case m.readinessErr != nil && !m.showHistory && !m.showAttention:
+		return []string{"Unable to load the task queue."}
 	case m.list.FilterState() != list.Unfiltered:
 		return []string{"No runs match /" + m.list.FilterValue(), "Try phase:stalled, wf:NAME or id:PREFIX. esc clears."}
 	case m.showHistory:
@@ -211,6 +220,8 @@ func (m *Model) emptyMessage() []string {
 		return []string{"Nothing needs attention.", "Retries and failures show up here."}
 	case m.snapshotOnly:
 		return []string{"No runs in this snapshot."}
+	case m.readinessErr != nil:
+		return []string{"Task queue unavailable.", "Press r to refresh."}
 	case m.canQueueTask():
 		return []string{"No runs yet.", "Press n to queue a task."}
 	}
@@ -239,12 +250,16 @@ func (m *Model) renderTable(width, height int) string {
 	}
 	items := m.list.VisibleItems()
 	if len(items) == 0 {
-		for i, msg := range m.emptyMessage() {
+		messages := m.emptyMessage()
+		for range max(0, (height-len(lines)-len(messages))/2) {
+			lines = append(lines, "")
+		}
+		for i, msg := range messages {
 			style := dimStyle
 			if i == 0 {
-				style = valueStyle
+				style = valueStyle.Bold(true)
 			}
-			lines = append(lines, "", " "+style.Render(ansi.Truncate(msg, width-2, "…")))
+			lines = append(lines, lipgloss.PlaceHorizontal(width, lipgloss.Center, style.Render(truncate(msg, width))))
 		}
 	} else {
 		start, end := m.list.Paginator.GetSliceBounds(len(items))
@@ -263,9 +278,11 @@ func fitLines(lines []string, width, height int) string {
 		lines = lines[:height]
 	}
 	for i, l := range lines {
+		l = ansi.Truncate(l, width, "")
 		if w := lipgloss.Width(l); w < width {
-			lines[i] = l + strings.Repeat(" ", width-w)
+			l += strings.Repeat(" ", width-w)
 		}
+		lines[i] = l
 	}
 	blank := strings.Repeat(" ", width)
 	for len(lines) < height {

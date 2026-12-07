@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The terminal dashboard adapts its framed queue and preview panes to the window, with pinned status and keyboard shortcuts.
 - Rex daemon sessions and badges are opt-in. Run panes distinguish instances that share a task ID, and the demo is available as a standalone JSON snapshot.
 
 ### Removed

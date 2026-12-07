@@ -131,6 +131,8 @@ type Model struct {
 	pins            int
 	tableWidth      int
 	previewWidth    int
+	tableBox        paneBox
+	previewBox      paneBox
 }
 
 type readinessMsg struct {
@@ -188,8 +190,8 @@ func New(path string) *Model {
 
 	m.help = help.New()
 	m.help.ShowAll = false
-	shortcut := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#382553", Dark: "#EADFFF"}).Bold(true)
-	helpText := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#51485E", Dark: "#BEB5CB"})
+	shortcut := valueStyle.Bold(true)
+	helpText := dimStyle
 	m.help.Styles.ShortKey, m.help.Styles.FullKey = shortcut, shortcut
 	m.help.Styles.ShortDesc, m.help.Styles.FullDesc = helpText, helpText
 	m.help.Styles.ShortSeparator, m.help.Styles.FullSeparator = helpText, helpText
@@ -295,8 +297,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err == nil {
 			upcoming := make([]daemon.LiveRun, 0, len(msg.rows))
 			m.unsafeTaskIDs = make(map[string]bool)
+			stripJoiners := strings.NewReplacer("\u200c", "", "\u200d", "")
 			for _, row := range msg.rows {
-				id := cleanTaskText(row.ID)
+				id := stripJoiners.Replace(cleanTaskText(row.ID))
 				if id != row.ID {
 					m.unsafeTaskIDs[id] = true
 				}
@@ -588,9 +591,17 @@ func (m *Model) setQueueView(history, attention bool) {
 
 // View implements tea.Model.
 func (m *Model) View() string {
-	if m.width == 0 || m.height == 0 {
+	if m.width <= 0 || m.height <= 0 {
 		return "Initializing..."
 	}
+	content := m.dashboardView()
+	if width, height := lipgloss.Size(content); width == m.width && height == m.height {
+		return content
+	}
+	return fitBlock(content, m.width, m.height)
+}
+
+func (m *Model) dashboardView() string {
 	if m.showHelp {
 		return m.renderHelp()
 	}
@@ -600,27 +611,29 @@ func (m *Model) View() string {
 	if m.palette != nil {
 		return m.renderPalette()
 	}
-	if m.loading && m.snapshot.UpdatedAt.IsZero() && len(m.upcoming) == 0 {
-		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center,
-			ansi.Truncate(m.spinner.View()+" Waiting for lambe daemon...", m.width, "…"))
-	}
 
-	footer := m.renderFooter()
+	footer := fitBlock(m.renderFooter(), m.width, 1)
 	if m.height == 1 {
 		return footer
 	}
-	header := m.renderHeader()
-	if m.height == 2 {
-		return lipgloss.JoinVertical(lipgloss.Left, header, footer)
-	}
-	parts := []string{header}
+	parts := []string{fitBlock(m.renderHeader(), m.width, 1)}
 	if m.bannerH > 0 {
-		parts = append(parts, m.renderBanner())
+		parts = append(parts, fitBlock(m.renderBanner(), m.width, m.bannerH))
 	}
 	if m.tabsH > 0 {
-		parts = append(parts, m.renderTabs())
+		parts = append(parts, fitBlock(m.renderTabs(), m.width, m.tabsH))
 	}
-	return lipgloss.JoinVertical(lipgloss.Left, append(parts, m.renderBody(), footer)...)
+	if m.bodyH > 0 {
+		body := ""
+		if m.loading && m.snapshot.UpdatedAt.IsZero() && len(m.upcoming) == 0 {
+			waiting := ansi.Truncate(m.spinner.View()+" Waiting for lambe daemon...", m.width, "…")
+			body = lipgloss.Place(m.width, m.bodyH, lipgloss.Center, lipgloss.Center, waiting)
+		} else {
+			body = m.renderBody()
+		}
+		parts = append(parts, body)
+	}
+	return lipgloss.JoinVertical(lipgloss.Left, append(parts, footer)...)
 }
 
 // detailContent formats one run for the detail viewport.
@@ -630,7 +643,7 @@ func oneLine(s string) string { return strings.Join(strings.Fields(cleanTaskText
 
 func cleanTaskText(s string) string {
 	return strings.Map(func(r rune) rune {
-		if r != '\n' && (unicode.IsControl(r) || unicode.In(r, unicode.Cf)) {
+		if r != '\n' && r != '\u200c' && r != '\u200d' && (unicode.IsControl(r) || unicode.In(r, unicode.Cf)) {
 			return -1
 		}
 		return r

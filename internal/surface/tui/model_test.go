@@ -507,7 +507,9 @@ func TestInspectorKeepsRunVisibleDuringScrollback(t *testing.T) {
 
 	view := m.View()
 	lines := strings.Split(view, "\n")
-	if len(lines) != 12 || !strings.Contains(lines[2], "ac-1") || !strings.Contains(lines[3], "first issue") || !strings.Contains(lines[4], "agent output") {
+	previewTop := m.previewBox.y + 1 // skip the top frame
+	if len(lines) != 12 || !strings.Contains(lines[previewTop], "ac-1") ||
+		!strings.Contains(lines[previewTop+1], "first issue") || !strings.Contains(lines[previewTop+2], "agent output") {
 		t.Fatalf("expected pinned run identity above transcript:\n%s", view)
 	}
 }
@@ -702,7 +704,7 @@ func TestDashboardTabShortcuts(t *testing.T) {
 
 func TestWideLayoutPrioritizesRunList(t *testing.T) {
 	m := newSized(t)
-	for _, width := range []int{80, 110, 160} {
+	for _, width := range []int{100, 120, 160} {
 		m.Update(tea.WindowSizeMsg{Width: width, Height: 24})
 		if m.list.Width() <= m.detail.Width || m.detail.Width < 32 {
 			t.Fatalf("%d columns: queue width %d, inspector width %d", width, m.list.Width(), m.detail.Width)
@@ -720,7 +722,7 @@ func TestStackedInspectorResizesAndRoutesWheel(t *testing.T) {
 		t.Fatalf("stacked view measures %dx%d", w, h)
 	}
 	selected := m.list.Index()
-	m.Update(tea.MouseMsg{Y: 1 + m.tabsH + 1 + m.list.Height() + 1 + 1, Button: tea.MouseButtonWheelDown})
+	m.Update(tea.MouseMsg{X: m.previewBox.x + 2, Y: m.previewBox.y + 2, Button: tea.MouseButtonWheelDown})
 	if m.list.Index() != selected {
 		t.Fatal("scrolling the lower pane moved the list selection")
 	}

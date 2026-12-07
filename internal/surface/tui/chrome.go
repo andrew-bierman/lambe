@@ -78,15 +78,14 @@ func fitSegments(segs []fitSegment, gap string, width int) string {
 func (m *Model) renderHeader() string {
 	bar := lipgloss.NewStyle().Background(colBarBg)
 	on := func(s lipgloss.Style) lipgloss.Style { return s.Background(colBarBg) }
-	badge := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#FFFFFF")).
-		Background(lipgloss.AdaptiveColor{Light: "#6236A1", Dark: "#654399"}).Padding(0, 1).Render("lambe")
+	brand := on(valueStyle.Bold(true)).Render("lambe")
 
-	h := m.health(m.clock())
+	now := m.clock()
+	h := m.health(now)
 	health := on(h.style()).Render(h.label(m.width < 36))
 
 	active, waiting, stalled := 0, 0, 0
 	if m.alive {
-		now := m.clock()
 		for _, run := range m.snapshot.Runs {
 			if stalledFor(run, true, now) > 0 {
 				stalled++
@@ -105,8 +104,7 @@ func (m *Model) renderHeader() string {
 		counts = append([]fitSegment{{on(redStyle.Bold(true)).Render(fmt.Sprintf("⚠ %d stalled", stalled)), 0}}, counts...)
 	}
 	if m.width < 60 { // glyph counts, warning first so truncation never hides it
-		counts = []fitSegment{{on(runningStyle).Render(fmt.Sprintf("%d▶", active)) + on(lipgloss.NewStyle()).Render(" ") +
-			on(retryStyle).Render(fmt.Sprintf("%d↻", waiting)), 1}}
+		counts = []fitSegment{{on(valueStyle).Render(fmt.Sprintf("%d▶ %d↻", active, waiting)), 1}}
 		if stalled > 0 {
 			counts = append([]fitSegment{{on(redStyle.Bold(true)).Render(fmt.Sprintf("⚠%d", stalled)), 0}}, counts...)
 		}
@@ -122,7 +120,7 @@ func (m *Model) renderHeader() string {
 			context += " · " + wf
 		}
 	}
-	segs := []fitSegment{{badge, 0}, {health, 0}}
+	segs := []fitSegment{{brand, 2}, {health, 0}}
 	if m.width >= 70 && context != "" {
 		segs = append(segs, fitSegment{on(dimStyle).Render(context), 5})
 	} else if m.path == "" && !m.snapshotOnly {
@@ -132,18 +130,22 @@ func (m *Model) renderHeader() string {
 	if m.readinessErr != nil && !m.showHistory {
 		segs = append(segs, fitSegment{on(retryStyle).Render("Queue unavailable"), 6})
 	}
-	left := fitSegments(segs, bar.Render("  "), m.width)
+	inner := m.width
+	if inner > 2 {
+		bar = bar.Padding(0, 1)
+		inner -= 2
+	}
+	left := fitSegments(segs, on(lipgloss.NewStyle()).Render("  "), inner)
 	if m.width >= 100 && !m.snapshot.UpdatedAt.IsZero() {
-		right := on(dimStyle).Render("updated " + m.snapshot.UpdatedAt.Format(time.TimeOnly) + " ")
-		if gap := m.width - lipgloss.Width(left) - lipgloss.Width(right); gap > 0 {
-			left += bar.Render(strings.Repeat(" ", gap)) + right
+		right := on(dimStyle).Render("updated " + m.snapshot.UpdatedAt.Format(time.TimeOnly))
+		if gap := inner - lipgloss.Width(left) - lipgloss.Width(right); gap > 0 {
+			left += on(lipgloss.NewStyle()).Render(strings.Repeat(" ", gap)) + right
 		}
 	}
-	return bar.Width(m.width).MaxWidth(m.width).Render(left)
+	return bar.Width(m.width).MaxWidth(m.width).MaxHeight(1).Render(left)
 }
 
-// renderTabs draws the Queue / Attention / History bar with live counts and,
-// when there is room, the rule underneath that marks the active section.
+// renderTabs draws the Queue / Attention / History bar with live counts.
 func (m *Model) renderTabs() string {
 	queue, attention, history := m.viewCounts()
 	type tab struct {
@@ -158,9 +160,8 @@ func (m *Model) renderTabs() string {
 		{"Attention", "Attn", attention, m.showAttention, attention > 0},
 		{"History", "Hist", history, m.showHistory, false},
 	}
-	render := func(tier int) (string, []int, []int) {
+	render := func(tier int) string {
 		var line strings.Builder
-		var starts, widths []int
 		for i, t := range tabs {
 			name := fmt.Sprintf("%d %s", i+1, t.label)
 			switch tier {
@@ -184,34 +185,17 @@ func (m *Model) renderTabs() string {
 				sep = dimStyle.Render("│")
 			}
 			line.WriteString(sep)
-			starts = append(starts, lipgloss.Width(line.String()))
-			widths = append(widths, lipgloss.Width(cell))
 			line.WriteString(cell)
 		}
-		return line.String(), starts, widths
+		return line.String()
 	}
-	line, starts, widths := render(0)
+	line := render(0)
 	for tier := 1; tier <= 2 && lipgloss.Width(line) > m.width; tier++ {
-		line, starts, widths = render(tier)
+		line = render(tier)
 	}
 	line = ansi.Truncate(line, m.width, "")
 	line += strings.Repeat(" ", max(0, m.width-lipgloss.Width(line)))
-	if m.tabsH < 2 {
-		return line
-	}
-	rule := make([]string, m.width)
-	for i := range rule {
-		rule[i] = lipgloss.NewStyle().Foreground(colBorder).Render("─")
-	}
-	for i, t := range tabs {
-		if !t.active {
-			continue
-		}
-		for x := starts[i]; x < min(m.width, starts[i]+widths[i]); x++ {
-			rule[x] = lipgloss.NewStyle().Foreground(accentColor).Bold(true).Render("━")
-		}
-	}
-	return line + "\n" + strings.Join(rule, "")
+	return line
 }
 
 // hint is a footer key hint; higher ranks are dropped first on narrow terminals.
@@ -246,14 +230,17 @@ func (m *Model) hints() []hint {
 		}
 	}
 	hints := []hint{
-		{short(k.OpenRun, "enter", "open"), 0},
+		{short(k.OpenRun, "enter", "open"), 1},
 		{short(k.Commands, ":", "cmd"), 0},
 		{short(k.Help, "?", "help"), 2},
 		{short(k.Quit, "q", "quit"), 3},
 		{short(k.Views, "1-3", "views"), 4},
 		{short(k.Filter, "/", "filter"), 5},
-		{pair(k.ListDown, k.ListUp, "j/k", "move"), 6},
+		{pair(k.ListDown, k.ListUp, "↑/↓", "move"), 6},
 		{short(k.Refresh, "r", "refresh"), 7},
+	}
+	if m.split || m.stacked {
+		hints = append(hints, hint{short(k.Focus, "tab", "focus"), 5})
 	}
 	if m.path != "" && m.canQueueTask() {
 		hints = append([]hint{{short(k.NewTask, "n", "new task"), 1}}, hints...)
@@ -270,15 +257,18 @@ func (m *Model) renderHints(width int) string {
 			}
 		}
 	}
+	keyStyle := valueStyle.Bold(true).Background(footerColor)
+	descriptionStyle := dimStyle.Background(footerColor)
+	gap := footerStyle.Render("  ")
 	render := func() string {
 		parts := make([]string, len(hs))
 		for i, h := range hs {
-			parts[i] = m.help.Styles.ShortKey.Render(h.b.Help().Key)
+			parts[i] = keyStyle.Render(h.b.Help().Key)
 			if desc := h.b.Help().Desc; desc != "" {
-				parts[i] += " " + m.help.Styles.ShortDesc.Render(desc)
+				parts[i] += descriptionStyle.Render(" " + desc)
 			}
 		}
-		return strings.Join(parts, "  ")
+		return strings.Join(parts, gap)
 	}
 	for len(hs) > 1 && lipgloss.Width(render()) > width {
 		worst := 0
@@ -293,9 +283,12 @@ func (m *Model) renderHints(width int) string {
 }
 
 func (m *Model) renderFooter() string {
-	style := footerStyle.Width(m.width).MaxWidth(m.width).MaxHeight(max(1, m.height-2))
-	inner := max(1, m.width-2)
-	var lines []string
+	style := footerStyle.Width(m.width).MaxWidth(m.width).MaxHeight(1)
+	inner := m.width
+	if inner > 2 {
+		style = style.Padding(0, 1)
+		inner -= 2
+	}
 	status := m.position()
 	switch {
 	case !m.snapshotOnly && m.focus == focusDetail && !m.showHistory && !m.showAttention && m.detail.AtBottom():
@@ -303,13 +296,18 @@ func (m *Model) renderFooter() string {
 	case m.focus == focusDetail:
 		status = fmt.Sprintf("scroll %d%%", int(m.detail.ScrollPercent()*100))
 	}
-	right := valueStyle.Render(status)
-	left := m.renderHints(max(1, inner-lipgloss.Width(right)-2))
-	if _, ok := m.activeToast(); ok {
-		left = m.renderToast(max(1, inner-lipgloss.Width(right)-2))
+	right := ""
+	if inner >= 8 {
+		right = dimStyle.Background(footerColor).Render(ansi.Truncate(status, inner/2, "…"))
 	}
-	gap := max(1, inner-lipgloss.Width(left)-lipgloss.Width(right))
-	// Truncate: in a very narrow window the status alone is wider than the row and would wrap.
-	lines = append(lines, ansi.Truncate(left+strings.Repeat(" ", gap)+right, inner, "…"))
-	return style.Render(strings.Join(lines, "\n"))
+	leftWidth := inner
+	if right != "" {
+		leftWidth = max(1, inner-lipgloss.Width(right)-2)
+	}
+	left := m.renderHints(leftWidth)
+	if _, ok := m.activeToast(); ok {
+		left = m.renderToast(leftWidth)
+	}
+	gap := max(0, inner-lipgloss.Width(left)-lipgloss.Width(right))
+	return style.Render(ansi.Truncate(left+strings.Repeat(" ", gap)+right, inner, "…"))
 }

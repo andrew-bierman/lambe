@@ -73,6 +73,66 @@ func TestLayoutInvariants(t *testing.T) {
 	}
 }
 
+func TestLayoutMatchesTerminalSize(t *testing.T) {
+	for _, size := range [][2]int{{1, 1}, {4, 3}, {28, 12}, {80, 24}, {120, 36}} {
+		w, h := size[0], size[1]
+		t.Run(fmt.Sprintf("%dx%d", w, h), func(t *testing.T) {
+			m := New("")
+			m.Update(tea.WindowSizeMsg{Width: w, Height: h})
+			check := func(state string) {
+				t.Helper()
+				lines := strings.Split(m.View(), "\n")
+				if len(lines) != h {
+					t.Fatalf("%s: got %d lines, want %d", state, len(lines), h)
+				}
+				for i, line := range lines {
+					if got := lipgloss.Width(line); got != w {
+						t.Fatalf("%s: row %d has width %d, want %d", state, i+1, got, w)
+					}
+				}
+			}
+			check("loading")
+			m.Update(snapshotMsg{snapshot: manyRunsSnapshot(12), alive: true})
+			check("queue")
+			m.Update(tea.KeyMsg{Type: tea.KeyTab})
+			check("detail")
+			m.Update(runes("?"))
+			check("help")
+		})
+	}
+}
+
+func TestRenderedPanesHaveIndependentHitAreas(t *testing.T) {
+	for _, width := range []int{80, 120} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			m := New("")
+			m.Update(tea.WindowSizeMsg{Width: width, Height: 24})
+			if !m.tableBox.framed() || !m.previewBox.framed() {
+				t.Fatal("both panes should show frames")
+			}
+			for pane, box := range map[focusArea]paneBox{focusList: m.tableBox, focusDetail: m.previewBox} {
+				if got, ok := m.paneAt(box.x+2, box.y+2); !ok || got != pane {
+					t.Fatalf("pane %v content hit resolves to %v, visible: %v", pane, got, ok)
+				}
+			}
+			x, y := m.tableBox.x+m.tableBox.width, m.tableBox.y
+			if m.stacked {
+				x, y = m.tableBox.x, m.tableBox.y+m.tableBox.height
+			}
+			if got, ok := m.paneAt(x, y); ok {
+				t.Errorf("spacing cell resolved to pane %v", got)
+			}
+		})
+	}
+}
+
+func TestTaskTextKeepsJoinersButStripsTerminalControls(t *testing.T) {
+	const text = "👩🏽\u200d💻 می\u200cنویسد"
+	if got := cleanTaskText("\x1b[31m" + text + "\x1b[0m\u202e"); got != text {
+		t.Errorf("cleaned text = %q, want %q", got, text)
+	}
+}
+
 func TestStalledRunsAreFlagged(t *testing.T) {
 	now := time.Now()
 	run := daemon.LiveRun{Progress: symphony.Progress{IssueID: "a-1", Phase: "running"}, LastOutputAt: now.Add(-6 * time.Minute)}
