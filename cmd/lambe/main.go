@@ -65,24 +65,54 @@ func loadConfig(explicit string) (*config.Config, string, error) {
 }
 
 func cliConfigPath(explicit string) (string, error) {
+	path, _, err := resolveConfigPath(explicit)
+	return path, err
+}
+
+// Config levels, highest precedence first. A level's file is used whole: the
+// project file replaces the user file, it does not merge with it, so one file
+// always says which trackers and harness a daemon serves.
+const (
+	configFromFlag    = "flag"
+	configFromEnv     = "env"
+	configFromProject = "project"
+	configFromUser    = "user"
+	configFromNone    = "none"
+)
+
+// resolveConfigPath picks the config file: --config, then LAMBE_CONFIG, then a
+// project file (.lambe/config.yaml at or above the working directory), then
+// the user file if it exists. source names the level; path is "" for none.
+func resolveConfigPath(explicit string) (path, source string, err error) {
+	source = configFromFlag
 	if explicit == "" {
-		explicit = os.Getenv("LAMBE_CONFIG")
+		explicit, source = os.Getenv("LAMBE_CONFIG"), configFromEnv
 	}
 	if explicit != "" {
 		abs, err := filepath.Abs(explicit)
 		if err != nil {
-			return "", fmt.Errorf("resolve config path %s: %w", explicit, err)
+			return "", "", fmt.Errorf("resolve config path %s: %w", explicit, err)
 		}
-		return abs, nil
+		return abs, source, nil
 	}
-	path := config.DefaultPath()
+	if cwd, err := os.Getwd(); err == nil {
+		home, _ := os.UserHomeDir()
+		project, err := config.FindProject(cwd, home)
+		if err != nil {
+			return "", "", err
+		}
+		if project != "" {
+			return project, configFromProject, nil
+		}
+	}
+	path = config.DefaultPath()
 	if _, err := os.Stat(path); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return "", nil
+			return "", configFromNone, nil
 		}
-		return "", fmt.Errorf("read default configuration %s: %w", path, err)
+		return "", "", fmt.Errorf("read default configuration %s: %w", path, err)
 	}
-	return path, nil
+	return path, configFromUser, nil
 }
 
 // runDaemon assembles and runs the daemon until a terminating signal.
@@ -384,14 +414,28 @@ func runInit(args []string, in io.Reader, out io.Writer) error {
 	nonInteractive := fs.Bool("non-interactive", false, "skip all prompts and use defaults")
 	trackerFlag := fs.String("tracker", "", "adopt the Beads tracker at this path (required to use one above the current directory)")
 	trackerCommand := fs.String("tracker-command", "", "custom task-store adapter command as a JSON argv array")
+	toProject := fs.Bool("project", false, "write the config to ./"+config.ProjectConfigRel+" (this project only)")
+	toUser := fs.Bool("global", false, "write the config to the user config path")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	if err := noArgs(fs); err != nil {
 		return err
 	}
+	if *toProject && *toUser || (*toProject || *toUser) && *configFile != "" {
+		return usageError{errors.New("--project, --global and --config are mutually exclusive")}
+	}
 
 	configPath, err := cliConfigPath(*configFile)
+	switch {
+	case *toProject:
+		var cwd string
+		if cwd, err = os.Getwd(); err == nil {
+			configPath = filepath.Join(cwd, config.ProjectConfigRel)
+		}
+	case *toUser:
+		configPath, err = config.DefaultPath(), nil
+	}
 	if err != nil {
 		return err
 	}

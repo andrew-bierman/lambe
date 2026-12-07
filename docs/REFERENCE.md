@@ -229,6 +229,30 @@ one or two dashes (`-json` and `--json` are the same); the `--long` form is
 canonical. `LAMBE_CONFIG` sets the default for `--config`. lambe prints plain
 text and never emits color escapes, so `NO_COLOR` and pipes need no handling.
 
+### Project and user config
+
+Lambe reads one config file. Highest precedence first: `--config FILE`, then
+`LAMBE_CONFIG`, then a **project file** `.lambe/config.yaml` at or above the
+working directory, then the **user file** (`lambe config path` prints it). The
+search never reaches your home directory or above (from a folder outside home
+it checks only that folder). The chosen file is used whole: a project file
+replaces the user file and does not merge with it, so one file always says
+which trackers and harness a daemon serves. A project file must be a regular
+file you own that nobody else can write; otherwise Lambe refuses it with an
+error instead of quietly using another config. `lambe service install` pins
+the file in effect, so the service keeps using it from any directory.
+
+```sh
+lambe init --project            # write ./.lambe/config.yaml (this project only)
+lambe init --global             # write the user file even inside a project
+lambe config path [-json]       # both paths, and which level is in effect
+lambe config show [-global|-project] [-json]   # load it and print its summary
+```
+
+Project configs hold absolute paths (`init` writes them), so a project config
+is also how `lambe global` ties a queue to a folder (see
+[One view across queues](OPERATIONS.md#one-view-across-queues)).
+
 For scripts and tools that compose Lambe, two read-only commands print JSON
 and share the exit codes above:
 
