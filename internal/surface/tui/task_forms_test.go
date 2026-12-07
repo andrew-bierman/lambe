@@ -135,3 +135,40 @@ func TestTaskRemovalRequiresCapturedID(t *testing.T) {
 		t.Fatalf("confirmation targeted %q: %v", removed, result.err)
 	}
 }
+
+func TestTaskMovePickerUsesCapturedIDAndDestination(t *testing.T) {
+	t.Parallel()
+	m := New("live.json")
+	var applied []string
+	m.taskActions.Move = func(id, workflow string) error {
+		applied = []string{id, workflow}
+		return nil
+	}
+	m.queueWorkflows = []QueueWorkflow{{Name: "build"}, {Name: "review"}}
+	m.Update(readinessMsg{rows: []tracker.ReadinessRow{{ID: "task-1"}, {ID: "task-2"}}})
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 10})
+	open := func() {
+		t.Helper()
+		m.Update(runes(":"))
+		m.Update(runes("Move selected task"))
+		m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		if m.palette == nil || !strings.Contains(plain(m.View()), "Move to review") {
+			t.Fatal("move did not open a destination picker")
+		}
+	}
+	open()
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.palette != nil || applied != nil {
+		t.Fatal("cancel applied a move")
+	}
+	open()
+	m.list.Select(1)
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("destination did not submit")
+	}
+	if result := cmd().(commandResult); result.err != nil || len(applied) != 2 || applied[0] != "task-1" || applied[1] != "review" {
+		t.Fatalf("move applied %q: %v", applied, result.err)
+	}
+}

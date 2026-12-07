@@ -20,7 +20,7 @@ func TestRenderSymphonyPrompt(t *testing.T) {
 			{ID: "opaque-2", Identifier: "WORK-2", State: "Done"},
 			{Identifier: "WORK-3"},
 		},
-		NativeRef: map[string]json.RawMessage{"ticket": json.RawMessage(`{"key":"PROJECT-1"}`)},
+		NativeRef: map[string]json.RawMessage{"ticket": json.RawMessage(`{"key":"PROJECT-1","opaque":9007199254740993}`)},
 	}
 	retry := 2
 	for _, tc := range []struct {
@@ -30,6 +30,7 @@ func TestRenderSymphonyPrompt(t *testing.T) {
 		{name: "initial", template: "{% if attempt == nil %}first{% else %}retry{% endif %} [{{ attempt }}]", want: "first []"},
 		{name: "retry", template: "{% if attempt > 1 %}retry {{ attempt }}{% endif %}", want: "retry 2", retry: &retry},
 		{name: "collections", template: "{% for label in issue.labels %}{{ label | upcase }} {% endfor %}{% for blocker in issue.blocked_by %}{{ blocker.identifier }}:{{ blocker.state }} {% endfor %}{{ issue.native_ref.ticket.key }}", want: "URGENT INFRA WORK-2:Done WORK-3: PROJECT-1"},
+		{name: "opaque numeric provider reference", template: "{{ issue.native_ref.ticket.opaque }}", want: "9007199254740993"},
 		{name: "typed normalized values", template: "{% if issue.dispatchable and issue.priority < 3 and issue.state == 'Todo' and issue.created_at == nil %}ready{% endif %}", want: "ready"},
 		{name: "legacy aliases", template: "{{ issue | upper }} [{{ issue }}]", want: "BUILD THE FEATURE [Build the feature]"},
 		{name: "empty fallback", template: " \n", want: "You are working on an issue from the configured tracker."},

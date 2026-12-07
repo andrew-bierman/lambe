@@ -3,6 +3,7 @@
 package symphony
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -80,7 +81,9 @@ func symphonyIssueFields(issue tracker.Issue) (symphonyIssue, error) {
 		ref := make(map[string]any, len(issue.NativeRef))
 		for key, encoded := range issue.NativeRef {
 			var value any
-			if err := json.Unmarshal(encoded, &value); err != nil {
+			decoder := json.NewDecoder(bytes.NewReader(encoded))
+			decoder.UseNumber()
+			if !json.Valid(encoded) || decoder.Decode(&value) != nil {
 				return nil, fmt.Errorf("template_render_error: invalid normalized native_ref")
 			}
 			ref[key] = value

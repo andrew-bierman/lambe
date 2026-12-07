@@ -500,6 +500,7 @@ type session struct {
 	issue         tracker.Issue
 	wf            *Workflow
 	attempt       int
+	nativeRetry   int // zero on first dispatch; independent of Lambe attempts
 	turn          int
 	thread        string
 	threadHarness string
@@ -622,8 +623,12 @@ func (l *Loop) NextRetryAt() (time.Time, bool) { return l.retries.nextAt() }
 
 // failureDelay resolves the configured or default failure backoff.
 func (l *Loop) failureDelay(s *session) time.Duration {
+	attempt := s.attempt
+	if l.SymphonyProfile {
+		attempt = s.nativeRetry + 1
+	}
 	if l.FailureDelay != nil {
-		return l.FailureDelay(s.attempt)
+		return l.FailureDelay(attempt)
 	}
 	retryCap := l.RetryCap
 	if retryCap <= 0 {
@@ -635,7 +640,7 @@ func (l *Loop) failureDelay(s *session) time.Duration {
 			retryCap = wf.MaxRetryBackoff
 		}
 	}
-	return FailureBackoff(s.attempt, retryCap)
+	return FailureBackoff(attempt, retryCap)
 }
 
 // Tick advances the loop once: evaluate formula triggers and materialize
@@ -881,17 +886,17 @@ func (l *Loop) dispatch(ctx context.Context) error {
 					continue
 				}
 				if routeLabel == "" || pinnedRoute == routeLabel {
-					s = checkpointSession(saved)
-					if saved.Attempt > 0 {
-						kind = RetryContinuation
+					if saved.Retry != nil && saved.Retry.At.After(time.Now()) {
+						continue
 					}
-					if saved.Retry != nil {
-						if saved.Retry.At.After(time.Now()) {
-							continue
-						}
-						if saved.Attempt > 0 {
-							kind = saved.Retry.Kind
-						}
+					s = checkpointSession(saved)
+					switch {
+					case saved.Attempt <= 0:
+						kind = RetryFailure
+					case saved.Retry != nil:
+						kind = saved.Retry.Kind
+					default:
+						kind = RetryContinuation
 					}
 				}
 			} else if !os.IsNotExist(readErr) {
@@ -1107,16 +1112,8 @@ func hasLabels(issueLabels []string, required map[string]bool) bool {
 func (w *worker) runAttempt(ctx, daemonCtx context.Context, s *session, nextAttempt bool) {
 	l := w.loop
 	log := logging.WithIssue(l.Log, s.issue.ID)
-	var retryAttempt *int
 	if l.SymphonyProfile {
 		log = log.With("issue_id", s.issue.ID, "issue_identifier", s.issue.Identifier)
-		if s.attempt > 0 {
-			number := max(1, s.attempt-1)
-			if nextAttempt {
-				number = s.attempt
-			}
-			retryAttempt = &number
-		}
 	}
 	if nextAttempt {
 		// Retire the previous process before its binding ceases to be the latest attempt.
@@ -1182,14 +1179,14 @@ func (w *worker) runAttempt(ctx, daemonCtx context.Context, s *session, nextAtte
 
 	for s.turn < wf.MaxTurns {
 		s.turn++
-		if w.runTurn(ctx, s, ws, log, retryAttempt) {
+		if w.runTurn(ctx, s, ws, log) {
 			return
 		}
 	}
 
 	if l.SymphonyProfile {
 		l.closeRunnerSession(ctx, s.issue.ID)
-		s.turn, s.attempt = 0, 1
+		s.turn, s.attempt, s.nativeRetry = 0, 1, 1
 		s.thread, s.threadHarness = "", ""
 		w.schedule(s, RetryContinuation, l.ContinuationDelay)
 		return
@@ -1200,11 +1197,11 @@ func (w *worker) runAttempt(ctx, daemonCtx context.Context, s *session, nextAtte
 // runTurn executes one turn of an attempt and reports whether the attempt
 // is finished (terminal transition or retry scheduled). In the Symphony
 // profile an active issue continues on the live thread in the same worker.
-func (w *worker) runTurn(ctx context.Context, s *session, ws *Workspace, log *slog.Logger, retryAttempt *int) bool {
+func (w *worker) runTurn(ctx context.Context, s *session, ws *Workspace, log *slog.Logger) bool {
 	l := w.loop
 	wf := s.wf
 	spaces := l.workspaceManager(wf)
-	prompt, err := l.turnPrompt(s, retryAttempt)
+	prompt, err := l.turnPrompt(s)
 	if err != nil {
 		log.Error("prompt render failed", "error", err)
 		if !l.SymphonyProfile {
@@ -1321,12 +1318,16 @@ func (w *worker) runTurn(ctx context.Context, s *session, ws *Workspace, log *sl
 // continuation guidance. A prior attempt's gate rejection is written back
 // into the next first-turn prompt so the reconstructed context explains the
 // rejection.
-func (l *Loop) turnPrompt(s *session, retryAttempt *int) (string, error) {
+func (l *Loop) turnPrompt(s *session) (string, error) {
 	if s.turn > 1 {
 		return ContinuationGuidance(s.issue, s.attempt, s.lastGate)
 	}
 	if l.SymphonyProfile {
-		return RenderSymphonyPrompt(s.wf.PromptBody, s.issue, retryAttempt)
+		var attempt *int
+		if s.nativeRetry > 0 {
+			attempt = &s.nativeRetry
+		}
+		return RenderSymphonyPrompt(s.wf.PromptBody, s.issue, attempt)
 	}
 	prompt, err := RenderPrompt(s.wf.PromptBody, s.issue, s.attempt)
 	if err != nil {
@@ -1384,6 +1385,13 @@ func (l *Loop) releaseSession(ctx context.Context, s *session, reason string) bo
 
 // schedule arms the retry queue for a session's issue.
 func (w *worker) schedule(s *session, kind RetryKind, delay time.Duration) {
+	if w.loop.SymphonyProfile {
+		if kind == RetryFailure {
+			s.nativeRetry++
+		} else {
+			s.nativeRetry = max(1, s.nativeRetry)
+		}
+	}
 	w.retry = &Retry{IssueID: s.issue.ID, Kind: kind, At: time.Now().Add(delay)}
 	phase := checkpointRetry
 	if w.interrupted && kind != RetryGate {

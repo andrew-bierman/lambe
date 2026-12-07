@@ -89,3 +89,27 @@ func TestDispatchPreservesAttemptPinnedToOtherRoute(t *testing.T) {
 		t.Fatalf("pinned task was changed or launched: saved=%+v issue=%+v err=%v", saved, issue, err)
 	}
 }
+
+func TestRestoreRefusesRelabeledClaimWithPinnedAttempt(t *testing.T) {
+	t.Parallel()
+	f := routeFixture(t)
+	issue, _ := f.tr.get("i-1")
+	issue.Assignee, issue.Status = "lambe", tracker.StatusInProgress
+	if err := f.loop.saveCheckpoint(&session{
+		issue: issue, wf: f.loader.Current(), key: issue.ID, attempt: 1, thread: "saved-thread",
+	}, checkpointRetry, nil); err != nil {
+		t.Fatal(err)
+	}
+	issue.Labels = []string{"route:new"}
+	f.tr.issues[issue.ID] = issue
+	if err := f.loop.Restore(t.Context(), "lambe"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.loop.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := f.loop.readCheckpoint(f.loop.checkpointPath(issue.ID))
+	if err != nil || saved.Thread != "saved-thread" || !strings.Contains(saved.Error, "differs from pinned attempt") || len(f.runner.recorded()) != 0 {
+		t.Fatalf("relabeled claim was resumed or not reported: saved=%+v err=%v", saved, err)
+	}
+}
