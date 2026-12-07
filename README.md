@@ -19,7 +19,7 @@ Lambe is a supervisor for coding agents. It takes work from your
 task, restarts the ones that stall, and marks a task done only when your
 checks pass.
 
-The name and mascot come from [Lambeosaurus](https://mhpl.shortgrass.ca/blog/dino-fossil-exhibit-now-on-display-at-medicine-hat-public-library), a crested duck-billed dinosaur named for paleontologist Lawrence Lambe.
+Lambe is named for Lambeosaurus, a dinosaur whose hollow crest may have amplified its calls like a horn. We chose it as a nod to the Symphony spec that Lambe implements. [Research on the crest](https://pmc.ncbi.nlm.nih.gov/articles/PMC13644884/)
 
 <p align="center">
   <img src="docs/assets/dashboard.png" alt="The Lambe terminal dashboard in a Rex window, showing a queue of runs with live agent output" width="900">
