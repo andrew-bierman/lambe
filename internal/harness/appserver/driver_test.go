@@ -94,6 +94,30 @@ func TestRunCompletesOnlyMatchingTurn(t *testing.T) {
 	}
 }
 
+func TestPolicyOverridesFollowWireSchema(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"policy-override", "thread-policy"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			opts := fakeOptions(t, mode)
+			opts.ThreadSandbox = "read-only"
+			opts.ApprovalPolicy = json.RawMessage(fixtureGranularApproval)
+			if mode == "policy-override" {
+				opts.TurnSandboxPolicy = json.RawMessage(fixtureReadOnlySandbox)
+			}
+			d := fakeDriver(t, opts)
+			if out, err := d.Run(t.Context(), "do the work"); err != nil || out.Kind != harness.OutcomeSettled {
+				t.Fatalf("turn = %+v, %v", out, err)
+			}
+		})
+	}
+}
+
+const (
+	fixtureGranularApproval = `{"granular":{"mcp_elicitations":false,"rules":false,"sandbox_approval":true}}`
+	fixtureReadOnlySandbox  = `{"type":"readOnly","networkAccess":false}`
+)
+
 func TestResumeUsesExistingThread(t *testing.T) {
 	t.Parallel()
 	d := fakeDriver(t, fakeOptions(t, "resume"))
@@ -352,7 +376,11 @@ func protocolChild(mode string) error {
 	if err != nil {
 		return err
 	}
-	if params.ApprovalPolicy != "never" || params.Sandbox != "workspace-write" || !strings.HasSuffix(cwd, params.CWD) {
+	wantApproval, wantThreadSandbox := `"never"`, "workspace-write"
+	if mode == "policy-override" || mode == "thread-policy" {
+		wantApproval, wantThreadSandbox = fixtureGranularApproval, "read-only"
+	}
+	if string(params.ApprovalPolicy) != wantApproval || params.Sandbox != wantThreadSandbox || !strings.HasSuffix(cwd, params.CWD) {
 		return fmt.Errorf("invalid thread policy or cwd: %+v; process in %s", params, cwd)
 	}
 	threadID := "new-thread"
@@ -375,9 +403,26 @@ func protocolChild(mode string) error {
 		}
 		var args startTurnParams
 		if err := json.Unmarshal(start.Params, &args); err != nil || start.Method != "turn/start" || args.ThreadID != threadID ||
-			args.CWD != params.CWD || args.ApprovalPolicy != "never" || args.Sandbox.Type != "workspaceWrite" || len(args.Input) != 1 ||
+			args.CWD != params.CWD || string(args.ApprovalPolicy) != wantApproval || len(args.Input) != 1 ||
 			args.Input[0].Text != "do the work" || args.Input[0].Type != "text" || !bytes.Contains(start.Params, []byte(`"text_elements":[]`)) {
 			return fmt.Errorf("invalid turn/start: %s", start.Params)
+		}
+		switch mode {
+		case "policy-override":
+			if string(args.Sandbox) != fixtureReadOnlySandbox {
+				return fmt.Errorf("invalid turn sandbox override: %s", args.Sandbox)
+			}
+		case "thread-policy":
+			if len(args.Sandbox) != 0 {
+				return fmt.Errorf("turn unexpectedly overrides thread sandbox: %s", args.Sandbox)
+			}
+		default:
+			var sandbox workspaceSandbox
+			if err := json.Unmarshal(args.Sandbox, &sandbox); err != nil || sandbox.Type != "workspaceWrite" ||
+				len(sandbox.WritableRoots) != 1 || sandbox.WritableRoots[0] != params.CWD ||
+				!sandbox.ExcludeSlashTmp || !sandbox.ExcludeTmpdirEnvVar {
+				return fmt.Errorf("invalid default turn sandbox: %s", args.Sandbox)
+			}
 		}
 		turnID := fmt.Sprintf("turn-%d", ordinal)
 		if mode == "malformed" {

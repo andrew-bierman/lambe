@@ -22,10 +22,10 @@ type clientInfo struct {
 }
 
 type startThreadParams struct {
-	ThreadID       string `json:"threadId,omitempty"`
-	CWD            string `json:"cwd"`
-	ApprovalPolicy string `json:"approvalPolicy"`
-	Sandbox        string `json:"sandbox"`
+	ThreadID       string          `json:"threadId,omitempty"`
+	CWD            string          `json:"cwd"`
+	ApprovalPolicy json.RawMessage `json:"approvalPolicy"`
+	Sandbox        string          `json:"sandbox"`
 }
 
 type turnIdentity struct {
@@ -55,11 +55,11 @@ type workspaceSandbox struct {
 }
 
 type startTurnParams struct {
-	ThreadID       string           `json:"threadId"`
-	CWD            string           `json:"cwd"`
-	Input          []textInput      `json:"input"`
-	ApprovalPolicy string           `json:"approvalPolicy"`
-	Sandbox        workspaceSandbox `json:"sandboxPolicy"`
+	ThreadID       string          `json:"threadId"`
+	CWD            string          `json:"cwd"`
+	Input          []textInput     `json:"input"`
+	ApprovalPolicy json.RawMessage `json:"approvalPolicy"`
+	Sandbox        json.RawMessage `json:"sandboxPolicy,omitempty"`
 }
 
 type turnStatus struct {
@@ -126,7 +126,7 @@ func (d *Driver) initialize(ctx context.Context, c *client) (string, error) {
 	}
 	requestCtx, cancel = context.WithTimeout(ctx, d.opts.ReadTimeout)
 	defer cancel()
-	params := startThreadParams{ThreadID: d.opts.ThreadID, CWD: d.opts.Dir, ApprovalPolicy: "never", Sandbox: "workspace-write"}
+	params := startThreadParams{ThreadID: d.opts.ThreadID, CWD: d.opts.Dir, ApprovalPolicy: d.opts.ApprovalPolicy, Sandbox: d.opts.ThreadSandbox}
 	var result threadResult
 	if err := call(requestCtx, c, method, params, &result); err != nil {
 		var rpcErr *rpcError

@@ -390,7 +390,11 @@ func (r *harnessRunner) driverFor(req symphony.TurnRequest) (*supervisedDriver, 
 		sd.onEvent = func(ev harness.Event) { r.live.event(req.SessionID, ev) }
 	}
 	r.drivers[req.SessionID] = sd
-	go sd.drain(logging.Default())
+	log := logging.Default()
+	if r.workflow != nil {
+		log = log.With("issue_id", req.Issue.ID, "issue_identifier", req.Issue.Identifier)
+	}
+	go sd.drain(log)
 	return sd, nil
 }
 
@@ -446,7 +450,9 @@ func (r *harnessRunner) newDriver(req symphony.TurnRequest) (harness.Driver, err
 		return appserver.New(appserver.Options{
 			Argv: []string{"bash", "-lc", command}, Dir: req.Workspace,
 			Env: childEnv, Stderr: stderr, ThreadID: req.ThreadID, ReadTimeout: wf.CodexReadTimeout,
-			SilenceAfter: wf.CodexStallTimeout, TurnSilenceAfter: wf.CodexTurnTimeout,
+			ApprovalPolicy: wf.CodexApprovalPolicy, ThreadSandbox: wf.CodexThreadSandbox,
+			TurnSandboxPolicy: wf.CodexTurnSandboxPolicy,
+			SilenceAfter:      wf.CodexStallTimeout, TurnSilenceAfter: wf.CodexTurnTimeout,
 		})
 	}
 	if profile.Driver == "pi" {
