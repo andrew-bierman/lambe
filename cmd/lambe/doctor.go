@@ -168,11 +168,21 @@ func diagnose(ctx context.Context, e doctorEnv, configFile string) []checkResult
 	add("config", statusOK, fmt.Sprintf("%s (harness %s)", path, cmpOr(cfg.Harness, "pi")), "")
 
 	rs = append(rs, checkWorkflow(cfg))
-	rs = append(rs, checkTracker(cfg)...)
-	bdResult := checkBD(ctx, e)
-	rs = append(rs, bdResult)
-	if bdResult.Status == statusOK {
-		rs = append(rs, checkBDLatency(ctx, e, cfg)...)
+	rs = append(rs, checkTracker(ctx, cfg)...)
+	if len(cfg.Trackers) != 0 && cfg.Trackers[0].Type != "command" {
+		bdResult := checkBD(ctx, e)
+		rs = append(rs, bdResult)
+		if bdResult.Status == statusOK {
+			rs = append(rs, checkBDLatency(ctx, e, cfg)...)
+		}
+	}
+	if len(cfg.WakeCommand) != 0 {
+		path, err := e.lookPath(cfg.WakeCommand[0])
+		if err != nil {
+			add("wake", statusFail, err.Error(), "install the notification command or clear wake_command")
+		} else {
+			add("wake", statusOK, path, "")
+		}
 	}
 	rs = append(rs, checkHarness(cfg))
 	rs = append(rs, checkIdentity(e, cfg))
@@ -206,7 +216,11 @@ func checkIdentity(e doctorEnv, cfg *config.Config) checkResult {
 		warns = append(warns, fmt.Sprintf("machine name %q is generic and likely collides with another host", machine))
 		r.Fix = "set a distinct `machine:` (or LAMBE_MACHINE) in the config on every host"
 	}
-	if id := beadsNodeID(e); id != "" && sharedServer(cfg) {
+	var id string
+	if len(cfg.Trackers) != 0 && cfg.Trackers[0].Type != "command" {
+		id = beadsNodeID(e)
+	}
+	if id != "" && sharedServer(cfg) {
 		warns = append(warns, fmt.Sprintf("bd node_id %q is set but the tracker uses a shared server: hosts are one replica, and a per-host node_id makes `bd reclaim` skip other hosts' leases", id))
 		r.Fix = strings.TrimSpace(r.Fix + " Unset node_id (BEADS_NODE_ID, ~/.config/bd/config.yaml) or use one value on every host.")
 	}
@@ -275,21 +289,29 @@ func checkWorkflow(cfg *config.Config) checkResult {
 
 // checkTracker verifies the tracker directory and that completion gates
 // exist: without a gate the daemon refuses to start.
-func checkTracker(cfg *config.Config) []checkResult {
+func checkTracker(ctx context.Context, cfg *config.Config) []checkResult {
 	if len(cfg.Trackers) == 0 {
 		return []checkResult{{Name: "tracker", Status: statusFail, Detail: "no trackers configured", Fix: "add a trackers entry to the config"}}
 	}
 	tr := cfg.Trackers[0]
-	if _, err := os.Stat(filepath.Join(tr.Path, ".beads")); err != nil {
+	if tr.Type == "command" {
+		_, actor := hostIdentity(cfg)
+		probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+		err := daemon.CheckTracker(probe, tr, actor)
+		cancel()
+		if err != nil {
+			return []checkResult{{Name: "tracker", Status: statusFail, Detail: fmt.Sprintf("%s: %v", tr.Name, err), Fix: "verify the configured tracker command and its protocol capabilities"}}
+		}
+	} else if _, err := os.Stat(filepath.Join(tr.Path, ".beads")); err != nil {
 		return []checkResult{{Name: "tracker", Status: statusFail, Detail: fmt.Sprintf("%s: %v", tr.Name, err), Fix: "run `bd init` in " + tr.Path}}
 	}
 	rs := []checkResult{{Name: "tracker", Status: statusOK, Detail: fmt.Sprintf("%s (%s) at %s", tr.Name, tr.Type, tr.Path)}}
 	gates := checkResult{Name: "gates"}
 	if err := requireGates(cfg); err != nil {
 		gates.Status, gates.Detail = statusFail, err.Error()
-		gates.Fix = "add a [gate] table to a .beads/formulas/*.formula.toml"
+		gates.Fix = "add a [gate] table to a formula in the directory reported above"
 	} else {
-		specs, _ := gate.LoadDir(filepath.Join(tr.Path, ".beads", "formulas"))
+		specs, _ := gate.LoadDir(tr.FormulasDir())
 		gates.Status, gates.Detail = statusOK, fmt.Sprintf("%d completion gate(s) in the tracker formulas", len(specs))
 	}
 	return append(rs, gates)

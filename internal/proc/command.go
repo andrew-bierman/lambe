@@ -3,6 +3,7 @@
 package proc
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -18,8 +19,19 @@ var ErrCommandNotStarted = errors.New("control command never started")
 // RunCommand runs a finite control command in its own process group, returning
 // combined output. Cancellation and completion clean up remaining descendants.
 func RunCommand(ctx context.Context, dir string, argv ...string) (string, error) {
+	var output bytes.Buffer
+	err := runCommand(ctx, dir, &output, argv)
+	return output.String(), err
+}
+
+// WaitCommand waits for a control command, discarding its output.
+func WaitCommand(ctx context.Context, dir string, argv ...string) error {
+	return runCommand(ctx, dir, nil, argv)
+}
+
+func runCommand(ctx context.Context, dir string, output *bytes.Buffer, argv []string) error {
 	if len(argv) == 0 {
-		return "", fmt.Errorf("command argv is empty")
+		return fmt.Errorf("command argv is empty")
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) // #nosec G204 -- callers supply validated operator configuration or fixed argv
 	cmd.Dir = dir
@@ -33,7 +45,10 @@ func RunCommand(ctx context.Context, dir string, argv ...string) (string, error)
 		return err
 	}
 	cmd.Cancel = kill
-	out, err := cmd.CombinedOutput()
+	if output != nil {
+		cmd.Stdout, cmd.Stderr = output, output
+	}
+	err := cmd.Run()
 	if cmd.Process != nil {
 		_ = kill()
 	}
@@ -41,13 +56,13 @@ func RunCommand(ctx context.Context, dir string, argv ...string) (string, error)
 		if ctx.Err() != nil {
 			err = errors.Join(err, ctx.Err())
 		}
-		return string(out), fmt.Errorf("%w: %w", ErrCommandNotStarted, err)
+		return fmt.Errorf("%w: %w", ErrCommandNotStarted, err)
 	}
 	if ctx.Err() != nil {
-		return string(out), ctx.Err()
+		return ctx.Err()
 	}
 	if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
 		err = nil
 	}
-	return string(out), err
+	return err
 }

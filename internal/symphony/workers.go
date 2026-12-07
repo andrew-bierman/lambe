@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync/atomic"
+	"time"
 
 	"github.com/andrew-bierman/lambe/internal/logging"
 	"github.com/andrew-bierman/lambe/internal/tracker"
@@ -14,6 +15,8 @@ type workerStop int
 const (
 	workerRunning workerStop = iota
 	workerTerminal
+	workerInactive
+	workerMissing
 	workerClaimLost
 )
 
@@ -27,19 +30,56 @@ type worker struct {
 	retry       *Retry
 	finished    bool
 	stop        workerStop
+	refreshStop issueDisposition
+	state       string
 	interrupted bool
 	settling    atomic.Bool
 }
 
 func (l *Loop) capacity() int { return l.Loader.Current().MaxConcurrentAgents }
 
+func issueState(issue tracker.Issue) string {
+	if state := normalizeState(string(issue.State)); state != "" {
+		return state
+	}
+	return normalizeState(string(issue.Status))
+}
+
+func (l *Loop) hasStateSlot(wf *Workflow, state string) bool {
+	if wf == nil || wf.MaxConcurrentAgentsByState[state] == 0 {
+		return true
+	}
+	limit := wf.MaxConcurrentAgentsByState[state]
+	for _, worker := range l.active {
+		if worker.state == state {
+			limit--
+			if limit == 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func (l *Loop) start(ctx context.Context, s *session, kind RetryKind) {
+	if l.SymphonyProfile && kind == RetryGate {
+		// A resumed Lambe checkpoint can retain its old gate retry.
+		kind = RetryFailure
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	copySession := *s
-	w := &worker{loop: l, session: &copySession, cancel: cancel, done: make(chan struct{})}
+	w := &worker{loop: l, session: &copySession, cancel: cancel, done: make(chan struct{}), state: issueState(s.issue)}
 	l.active[s.issue.ID] = w
 	go func() {
-		defer close(w.done)
+		defer func() {
+			close(w.done)
+			if l.SymphonyProfile {
+				select {
+				case l.wakeups <- struct{}{}:
+				default:
+				}
+			}
+		}()
 		if kind == RetryGate {
 			w.evaluateGate(ctx, w.session, w.session.gateOutput, logging.WithIssue(l.Log, s.issue.ID))
 		} else {
@@ -63,18 +103,32 @@ func (l *Loop) collect(ctx context.Context) {
 		case <-w.done:
 			w.cancel()
 			delete(l.active, id)
-			if w.stop != workerRunning {
-				if w.stop == workerTerminal && !w.finished {
-					l.cleanup(ctx, w.session, "issue left active state")
-					l.removeCheckpoint(id)
-				}
-				if w.stop == workerClaimLost {
-					l.removeCheckpoint(id)
-				}
+			switch w.stop {
+			case workerRunning:
+			case workerClaimLost:
+				l.removeCheckpoint(id)
 				delete(l.sessions, id)
-			} else if w.finished {
+				continue
+			case workerTerminal:
+				w.refreshStop = issueTerminal
+			case workerInactive:
+				w.refreshStop = issueInactive
+			case workerMissing:
+				w.refreshStop = issueMissing
+			}
+			switch {
+			case w.finished:
 				delete(l.sessions, id)
-			} else {
+			case w.refreshStop == issueTerminal:
+				l.terminal(ctx, w.session, w.refreshStop.reason())
+			case w.refreshStop != issueActive:
+				if l.releaseSession(ctx, w.session, w.refreshStop.reason()) {
+					delete(l.sessions, id)
+				} else {
+					l.sessions[id] = w.session
+					l.retries.Add(Retry{IssueID: id, Kind: RetryContinuation, At: time.Now().Add(l.ContinuationDelay)})
+				}
+			default:
 				l.sessions[id] = w.session
 				if w.retry != nil {
 					l.retries.Add(*w.retry)
@@ -92,14 +146,25 @@ func (l *Loop) reconcileWorkers(ctx context.Context) {
 			ids = append(ids, id)
 		}
 	}
-	stopped, err := Reconcile(ctx, l.Tracker, ids)
+	present, err := refreshIssueStates(ctx, l.Tracker, ids)
 	if err != nil {
 		l.Log.Warn("active reconciliation unavailable; keeping workers", "error", err)
 		return
 	}
-	for _, id := range stopped {
+	for _, id := range ids {
 		w := l.active[id]
-		w.stop = workerTerminal
+		issue, found := present[id]
+		switch l.issueDisposition(issue, found) {
+		case issueActive:
+			w.state = issueState(issue)
+			continue
+		case issueTerminal:
+			w.stop = workerTerminal
+		case issueInactive:
+			w.stop = workerInactive
+		case issueMissing:
+			w.stop = workerMissing
+		}
 		if !w.settling.Load() {
 			w.cancel()
 		}

@@ -83,6 +83,60 @@ func TestServiceInstallDryRunWritesNothing(t *testing.T) {
 	}
 }
 
+func TestServiceInstallUsesConfiguredExecutablesAndConfig(t *testing.T) {
+	var dirs []string
+	for _, name := range []string{"tracker-adapter", "profile-agent", "wake-notify"} {
+		dir := t.TempDir()
+		dirs = append(dirs, dir)
+		must(t, os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\nexit 99\n"), 0o700)) // #nosec G306 -- test stub needs the executable bit.
+	}
+	t.Setenv("PATH", strings.Join(dirs, string(os.PathListSeparator)))
+	project := t.TempDir()
+	cfg := `harness: pi
+harnesses:
+  - name: custom
+    driver: acp
+    command: [profile-agent]
+workflows:
+  - name: Review
+    label: review
+    path: WORKFLOW.md
+    harness: custom
+trackers:
+  - name: local
+    type: command
+    path: ` + project + `
+    command: [tracker-adapter]
+wake_command: [wake-notify]
+`
+	path := filepath.Join(t.TempDir(), "lambe.yaml")
+	must(t, os.WriteFile(path, []byte(cfg), 0o600))
+	t.Setenv("LAMBE_CONFIG", path)
+
+	f := &fakeSys{}
+	env := f.env("linux", t.TempDir())
+	var out bytes.Buffer
+	must(t, runService([]string{"install", "--dry-run"}, env, &out))
+	if !strings.Contains(out.String(), `run --config "`+path+`"`) {
+		t.Errorf("service did not use LAMBE_CONFIG:\n%s", out.String())
+	}
+	for _, dir := range dirs {
+		if !strings.Contains(out.String(), dir) {
+			t.Errorf("PATH omits %s:\n%s", dir, out.String())
+		}
+	}
+	if len(f.calls) != 0 {
+		t.Errorf("dry run ran service-manager commands: %v", f.calls)
+	}
+
+	out.Reset()
+	explicit := writeConfig(t)
+	must(t, runService([]string{"install", "--dry-run", "--config", explicit}, env, &out))
+	if !strings.Contains(out.String(), `run --config "`+explicit+`"`) || strings.Contains(out.String(), path) {
+		t.Errorf("explicit config did not override LAMBE_CONFIG:\n%s", out.String())
+	}
+}
+
 func TestServiceRootInstallNeverCallsServiceManager(t *testing.T) {
 	t.Parallel()
 	home, root := t.TempDir(), t.TempDir()

@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -59,13 +60,33 @@ type Workflow struct {
 	PromptBody          string
 	MaxTurns            int
 	MaxConcurrentAgents int
-	HookTimeout         time.Duration
+	// MaxConcurrentAgentsByState limits workers in a provider-native state.
+	MaxConcurrentAgentsByState map[string]int
+	HookTimeout                time.Duration
+	// MaxRetryBackoff caps future failure retries for this workflow.
+	MaxRetryBackoff time.Duration
 	// RequiredLabels is the spec-mandated tracker.required_labels list.
 	// An issue must carry every listed label to be dispatched or continued.
 	RequiredLabels []string
-	Revision       Revision
-	Name           string
-	GateSpec       json.RawMessage
+	// TrackerKind and TrackerProvider select the adapter in Symphony mode.
+	TrackerKind     string
+	TrackerProvider map[string]any
+	// TrackerSecretEnv names credentials available only to the tracker adapter.
+	TrackerSecretEnv []string
+	// TrackerActiveStates and TrackerTerminalStates are provider-native states.
+	TrackerActiveStates   []tracker.State
+	TrackerTerminalStates []tracker.State
+	// PollInterval and WorkspaceRoot configure Symphony's scheduler.
+	PollInterval  time.Duration
+	WorkspaceRoot string
+	// CodexCommand is the shell command launched in the issue workspace.
+	CodexCommand      string
+	CodexReadTimeout  time.Duration
+	CodexTurnTimeout  time.Duration
+	CodexStallTimeout time.Duration
+	Revision          Revision
+	Name              string
+	GateSpec          json.RawMessage
 }
 
 // EnvLookup resolves an environment variable name to its value, reporting
@@ -112,7 +133,11 @@ func ParseWorkflow(content []byte, env EnvLookup) (*Workflow, error) {
 		}
 		raw = parsed
 	}
-	if err := substituteEnv(raw, env); err != nil {
+	trackerSecrets, err := trackerSecretNames(raw)
+	if err != nil {
+		return nil, err
+	}
+	if err := substituteEnv(raw, env, trackerSecrets); err != nil {
 		return nil, err
 	}
 
@@ -121,12 +146,20 @@ func ParseWorkflow(content []byte, env EnvLookup) (*Workflow, error) {
 		MaxTurns:            DefaultMaxTurns,
 		MaxConcurrentAgents: DefaultMaxConcurrentAgents,
 		HookTimeout:         DefaultHookTimeout,
+		MaxRetryBackoff:     DefaultRetryBackoff,
+		TrackerSecretEnv:    trackerSecrets,
 		Revision:            Revision(hashContent(content)),
 	}
 
-	hooksRaw, ok := raw["hooks"].(map[string]any)
-	if ok {
+	hooksRaw, validHooks := raw["hooks"].(map[string]any)
+	if hooks, configured := raw["hooks"]; configured && hooks != nil && !validHooks {
+		return nil, fmt.Errorf("WORKFLOW.md: hooks must be an object")
+	}
+	if validHooks {
 		for key, val := range hooksRaw {
+			if key == "timeout_ms" {
+				continue
+			}
 			name := HookName(key)
 			if !hookNames[name] {
 				return nil, fmt.Errorf("WORKFLOW.md: unknown hook %q", key)
@@ -160,17 +193,38 @@ func ParseWorkflow(content []byte, env EnvLookup) (*Workflow, error) {
 				*dest = n
 			}
 		}
+		if v, ok := agent["max_retry_backoff_ms"]; ok {
+			wf.MaxRetryBackoff, err = positiveMilliseconds("agent.max_retry_backoff_ms", v)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if overrides, ok := agent["max_concurrent_agents_by_state"].(map[string]any); ok {
+			wf.MaxConcurrentAgentsByState = map[string]int{}
+			for state, value := range overrides {
+				key := normalizeState(state)
+				limit, err := asInt(value)
+				if err != nil || limit < 1 || key == "" {
+					continue
+				}
+				if prior := wf.MaxConcurrentAgentsByState[key]; prior == 0 || limit < prior {
+					wf.MaxConcurrentAgentsByState[key] = limit
+				}
+			}
+		}
 	}
 
-	if v, ok := raw["hook_timeout_ms"]; ok {
-		n, err := asInt(v)
-		if err != nil || n < 1 {
-			return nil, fmt.Errorf("WORKFLOW.md: hook_timeout_ms must be a positive integer, got %v", v)
+	timeoutKey := "hooks.timeout_ms"
+	v, hasHookTimeout := hooksRaw["timeout_ms"]
+	if !hasHookTimeout {
+		timeoutKey = "hook_timeout_ms"
+		v, hasHookTimeout = raw[timeoutKey]
+	}
+	if hasHookTimeout {
+		wf.HookTimeout, err = positiveMilliseconds(timeoutKey, v)
+		if err != nil {
+			return nil, err
 		}
-		if int64(n) > math.MaxInt64/int64(time.Millisecond) {
-			return nil, fmt.Errorf("WORKFLOW.md: hook_timeout_ms is too large, got %v", v)
-		}
-		wf.HookTimeout = time.Duration(n) * time.Millisecond
 	}
 
 	if v, ok := raw["tracker"]; ok {
@@ -198,7 +252,25 @@ func ParseWorkflow(content []byte, env EnvLookup) (*Workflow, error) {
 	}
 
 	wf.PromptBody = strings.TrimLeft(string(body), "\r\n")
+	if err := workflowSettings(raw, wf); err != nil {
+		return nil, err
+	}
 	return wf, nil
+}
+
+func positiveMilliseconds(key string, value any) (time.Duration, error) {
+	n, err := asInt(value)
+	if err != nil || n < 1 {
+		return 0, fmt.Errorf("WORKFLOW.md: %s must be a positive integer, got %v", key, value)
+	}
+	if int64(n) > math.MaxInt64/int64(time.Millisecond) {
+		return 0, fmt.Errorf("WORKFLOW.md: %s is too large, got %v", key, value)
+	}
+	return time.Duration(n) * time.Millisecond, nil
+}
+
+func normalizeState(state string) string {
+	return strings.ToLower(strings.TrimSpace(state))
 }
 
 // splitFrontMatter separates the optional leading YAML front matter from
@@ -245,7 +317,7 @@ var envToken = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(:-([^}]*))?\}|\$
 
 // substituteEnv rewrites environment references in every string leaf of a
 // decoded front-matter tree. A missing variable without a default fails.
-func substituteEnv(tree map[string]any, env EnvLookup) error {
+func substituteEnv(tree map[string]any, env EnvLookup, trackerSecrets []string) error {
 	if env == nil {
 		env = OSEnv
 	}
@@ -253,7 +325,7 @@ func substituteEnv(tree map[string]any, env EnvLookup) error {
 	walk = func(v any) (any, error) {
 		switch t := v.(type) {
 		case string:
-			return expandEnv(t, env)
+			return expandEnv(t, env, trackerSecrets)
 		case map[string]any:
 			for k, item := range t {
 				replaced, err := walk(item)
@@ -281,14 +353,19 @@ func substituteEnv(tree map[string]any, env EnvLookup) error {
 }
 
 // expandEnv performs $VAR resolution over one string.
-func expandEnv(s string, env EnvLookup) (string, error) {
+func expandEnv(s string, env EnvLookup, trackerSecrets []string) (string, error) {
 	var missing []string
+	var blocked []string
 	out := envToken.ReplaceAllStringFunc(s, func(m string) string {
 		groups := envToken.FindStringSubmatch(m)
 		name, def := groups[1], groups[3]
 		if name == "" {
 			name = groups[4]
 			def = ""
+		}
+		if slices.Contains(trackerSecrets, name) {
+			blocked = append(blocked, name)
+			return m
 		}
 		if val, ok := env(name); ok {
 			return val
@@ -299,6 +376,9 @@ func expandEnv(s string, env EnvLookup) (string, error) {
 		missing = append(missing, name)
 		return m
 	})
+	if len(blocked) > 0 {
+		return "", fmt.Errorf("WORKFLOW.md: tracker credentials must be read from the adapter environment, not interpolated: %s", strings.Join(blocked, ", "))
+	}
 	if len(missing) > 0 {
 		return "", fmt.Errorf("WORKFLOW.md: unset environment variable %q without default", strings.Join(missing, ", "))
 	}
@@ -394,9 +474,8 @@ func resolveVar(vars map[string]any, name string) (any, error) {
 }
 
 // RenderPrompt renders the WORKFLOW.md body over the spec-mandated issue
-// object and attempt count. The issue map exposes identifier, title,
-// description, state, labels, blocked_by, url, and priority so templates can
-// use {{ issue.identifier }}, {{ issue.title }}, etc. For backward
+// object and attempt count. Templates can access fields such as
+// {{ issue.id }}, {{ issue.identifier }}, and {{ issue.title }}. For backward
 // compatibility, {{ issue }} still resolves to the issue title.
 func RenderPrompt(body string, issue tracker.Issue, attempt int) (string, error) {
 	vars := map[string]any{
@@ -421,6 +500,7 @@ func issueVars(issue tracker.Issue) map[string]any {
 	}
 	return map[string]any{
 		"issue":       issue.Title,
+		"id":          issue.ID,
 		"identifier":  issue.Identifier,
 		"title":       issue.Title,
 		"description": issue.Description,
@@ -430,7 +510,18 @@ func issueVars(issue tracker.Issue) map[string]any {
 		"blocked_by":  blocked,
 		"url":         issue.URL,
 		"priority":    strconv.Itoa(issue.Priority),
+		"branch_name": issue.BranchName,
+		"assignee_id": issue.AssigneeID,
+		"created_at":  issueTime(issue.CreatedAt),
+		"updated_at":  issueTime(issue.UpdatedAt),
 	}
+}
+
+func issueTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339Nano)
 }
 
 // continuationTemplate is the guidance sent on the same live thread between
@@ -461,8 +552,10 @@ type Loader struct {
 	env  EnvLookup
 	log  *slog.Logger
 
-	mu sync.RWMutex
-	wf *Workflow
+	reloadMu sync.Mutex
+	validate func(*Workflow) error
+	mu       sync.RWMutex
+	wf       *Workflow
 }
 
 // NewLoader loads the initial WORKFLOW.md at path. An invalid initial file
@@ -490,10 +583,26 @@ func (l *Loader) Current() *Workflow {
 	return l.wf
 }
 
+// SetValidator installs a check applied before any workflow revision is
+// published. The currently loaded revision must pass the same check.
+func (l *Loader) SetValidator(validate func(*Workflow) error) error {
+	l.reloadMu.Lock()
+	defer l.reloadMu.Unlock()
+	if validate != nil {
+		if err := validate(l.Current()); err != nil {
+			return err
+		}
+	}
+	l.validate = validate
+	return nil
+}
+
 // Reload re-reads the file. On an invalid file it logs, keeps the last-good
 // copy, and returns the parse error so callers can surface it; on success
 // the new revision applies from the next claim.
 func (l *Loader) Reload() error {
+	l.reloadMu.Lock()
+	defer l.reloadMu.Unlock()
 	content, err := os.ReadFile(l.path) // #nosec G304 -- path is operator configuration
 	if err != nil {
 		l.log.Error("workflow reload failed, keeping last-good", "error", err)
@@ -504,10 +613,19 @@ func (l *Loader) Reload() error {
 		l.log.Error("workflow reload rejected, keeping last-good", "error", err)
 		return err
 	}
+	if l.validate != nil {
+		if err := l.validate(wf); err != nil {
+			l.log.Error("workflow settings rejected, keeping last-good", "error", err)
+			return err
+		}
+	}
 	l.mu.Lock()
+	changed := l.wf.Revision != wf.Revision
 	l.wf = wf
 	l.mu.Unlock()
-	l.log.Info("workflow reloaded", "revision", wf.Revision)
+	if changed {
+		l.log.Info("workflow reloaded", "revision", wf.Revision)
+	}
 	return nil
 }
 
@@ -539,7 +657,7 @@ func (l *Loader) Watch(ctx context.Context) error {
 			if !ok {
 				return nil
 			}
-			if filepath.Base(ev.Name) != filepath.Base(l.path) || ev.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename) == 0 {
+			if filepath.Base(ev.Name) != filepath.Base(l.path) || ev.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename|fsnotify.Remove) == 0 {
 				continue
 			}
 			if !pending {

@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -56,7 +55,7 @@ func Prepare(ctx context.Context, cfg *config.Config, tr tracker.Tracker, id, na
 			return Plan{}, fmt.Errorf("%w: task %s already has a different workflow label %q", ErrInvalid, id, route.Label)
 		}
 	}
-	dir := cmp.Or(chosen.GateDir, filepath.Join(cfg.Trackers[0].Path, ".beads", "formulas"))
+	dir := cmp.Or(chosen.GateDir, cfg.Trackers[0].FormulasDir())
 	specs, err := gate.LoadDir(dir)
 	if err != nil {
 		return Plan{}, fmt.Errorf("%w: completion gates invalid: %w", ErrInvalid, err)

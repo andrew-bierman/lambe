@@ -22,9 +22,9 @@
                 │ h             history view                                       │
                 │                                                                  │
                 │ Actions                                                          │
+                │ n             create a task                                      │
                 │ y             copy, then y/i issue id, w workspace path, o       │
                 │               output                                             │
-                │ o             open workspace in the file manager                 │
                 │ ↑↓ scroll   Esc close                                            │
                 ╰──────────────────────────────────────────────────────────────────╯
 

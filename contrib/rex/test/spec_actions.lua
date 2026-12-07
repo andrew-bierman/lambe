@@ -53,17 +53,19 @@ return function(T)
 
   local function window_command(stub, n) return stub.windows[n].blocks[1].layout.options.command end
 
-  T.test("the shim loads, registers every action, and leaves no globals", function()
+  T.test("the shim loads, registers default actions, and leaves no globals", function()
     local before = {}
     for k in pairs(_G) do before[k] = true end
     local stub = rexstub.install("p21")
     T.load_shim()
     stub.finish_load()
-    for _, name in ipairs({ "lambe_dashboard", "lambe_demo", "lambe_launch", "lambe_open_run",
+    for _, name in ipairs({ "lambe_dashboard", "lambe_open_run",
       "lambe_open_workflow_run", "lambe_needs_you", "lambe_switch_host", "lambe_check" }) do
       T.ok(stub.actions[name], "missing action " .. name)
       T.ok(stub.actions[name].description, name .. " has no description")
     end
+    T.eq(stub.actions.lambe_demo, nil, "no demo action")
+    T.eq(stub.actions.lambe_launch, nil, "no demo chooser")
     for k in pairs(_G) do
       T.ok(before[k] or k == "rex", "leaked global " .. tostring(k))
     end
@@ -134,6 +136,65 @@ return function(T)
     T.eq(stub.windows[1].blocks[1].label, "my name", "user rename kept")
   end)
 
+  T.test("run tabs scope repeated issue IDs by config and state", function()
+    local stub = boot("p21")
+    local env = {}
+    require("lambe.host").getenv = function(name) return env[name] end
+    local function open(config)
+      return stub.run("lambe_open_run", { issue = "ac-1", config = config })
+    end
+    local project_a, project_b = "/project one/lambe.yaml", "/project two/lambe.yaml"
+
+    T.ok(open())
+    T.eq(stub.windows[1].label, "Lambe · ac-1", "unscoped discovery contract")
+    T.ok(open(project_a))
+    T.ok(open(project_b))
+    T.eq(#stub.windows, 3, "same issue gets a tab for each config")
+    T.ok(stub.windows[2].label ~= stub.windows[3].label, "same config basename gets distinct labels")
+    T.ok(not stub.windows[2].label:find(project_a, 1, true), "label omits full config path")
+    T.eq(window_command(stub, 2)[7], project_a, "config kept as one CLI argument")
+    T.ok(open(project_a))
+    T.eq(stub.focused[#stub.focused], stub.windows[2].window_id, "reused matching config tab")
+
+    env.LAMBE_REX_STATE_DIR = "/other/state"
+    T.ok(open(project_a))
+    T.eq(#stub.windows, 4, "state directory also scopes the tab")
+    env.LAMBE_REX_STATE_DIR = nil
+    env.LAMBE_REX_CONFIG = project_b
+    T.ok(open())
+    T.eq(#stub.windows, 4, "explicit and inherited config share the same key")
+    T.eq(stub.focused[#stub.focused], stub.windows[3].window_id, "reused inherited config tab")
+    env.LAMBE_REX_CONFIG = nil
+    env.LAMBE_CONFIG = project_a
+    env.LAMBE_STATE_DIR = "/other/state"
+    T.ok(open())
+    T.eq(#stub.windows, 4, "Lambe environment defaults match Rex override scope")
+    T.eq(stub.focused[#stub.focused], stub.windows[4].window_id, "reused inherited state tab")
+    T.eq(stub.execs[#stub.execs].argv[6], project_a, "snapshot explicitly uses inherited config")
+    T.eq(stub.execs[#stub.execs].opts.env.LAMBE_STATE_DIR, "/other/state", "snapshot uses inherited state")
+  end)
+
+  T.test("a scoped tab is found in another session after Lua reload", function()
+    local first = boot("p21")
+    local args = { issue = "ac-1", config = "/example/lambe.yaml" }
+    T.ok(first.run("lambe_open_run", args))
+    local label = first.windows[1].label
+
+    local stub = boot("p21")
+    stub.other_sessions = { {
+      session_id = "session:2", label = "Agents",
+      windows = {
+        { window_id = "window:default", label = "Lambe · ac-1", layers = {} },
+        { window_id = "window:scoped", label = label, layers = {} },
+      },
+    } }
+    local ok, message = stub.run("lambe_open_run", args)
+    T.ok(ok, tostring(message))
+    T.eq(#stub.windows, 0, "scoped tab reused after reload")
+    T.eq(stub.remote_focused[1], "session:2/window:scoped", "scoped tab focused instead of the default")
+    T.contains(message, "already open in session `Agents`", "says where")
+  end)
+
   T.test("an issue argument never prompts and survives an unreadable snapshot", function()
     for _, profile in ipairs({ "p19", "p21" }) do
       local stub = boot(profile)
@@ -171,30 +232,20 @@ return function(T)
 
   T.test("servers below API revision 17 say so once and open the dashboard", function()
     for profile, revision in pairs({ p16 = 13, p19 = 14 }) do
-      local stub = boot(profile)
-      for _, name in ipairs({ "lambe_open_run", "lambe_launch", "lambe_open_workflow_run", "lambe_needs_you" }) do
+      local stub = boot(profile, { bin = BIN })
+      for _, name in ipairs({ "lambe_open_run", "lambe_open_workflow_run", "lambe_needs_you" }) do
         local ok, message = stub.run(name)
         T.ok(ok, tostring(message))
         T.contains(message, "preview.21", profile .. " " .. name)
         T.contains(message, "API revision " .. revision, profile .. " " .. name)
         T.contains(message, "opened the dashboard", profile .. " " .. name)
       end
-      T.eq(#stub.windows, 4, profile .. " dashboards")
+      T.eq(#stub.windows, 3, profile .. " dashboards")
       T.eq(stub.windows[1].label, "Lambe dashboard", profile .. " label")
       local warns = 0
       for _, entry in ipairs(stub.logs) do if entry[1] == "warn" then warns = warns + 1 end end
       T.eq(warns, 1, profile .. " logged once")
     end
-  end)
-
-  T.test("choose dashboard picks live or demo, demo takes no config", function()
-    local stub = boot("p21", { bin = BIN, config = "/c.toml", state_dir = "/s" })
-    stub.answers = { "demo", "live" }
-    T.ok(stub.run("lambe_launch"))
-    T.eq(stub.windows[1].label, "Lambe demo", "demo label")
-    T.eq(table.concat(window_command(stub, 1), " "), BIN .. " tui -demo", "demo command")
-    T.ok(stub.run("lambe_launch"))
-    T.eq(table.concat(window_command(stub, 2), " "), "env LAMBE_STATE_DIR=/s " .. BIN .. " tui -config /c.toml", "live command")
   end)
 
   T.test("workflow picker narrows the run picker; a single workflow skips it", function()
@@ -236,6 +287,8 @@ return function(T)
     stub.answers = { "ac-1" }
     T.ok(stub.run("lambe_open_run"))
     T.eq(table.concat(stub.execs[1].argv, " "), '/bin/zsh -l -c exec "$@" lambe lambe logs -json -brief', "wrapped")
+    T.eq(table.concat(window_command(stub, 1), " "),
+      '/bin/zsh -l -c exec "$@" lambe lambe logs -issue ac-1 -follow', "output terminal uses the same lookup")
     env.SHELL = nil
     stub.answers = { "ac-1" }
     T.ok(stub.run("lambe_open_run"))
@@ -337,6 +390,27 @@ return function(T)
     T.eq(#stub.windows[1].blocks, 2, "pane reused")
     T.eq(stub.focused[#stub.focused], stub.windows[1].blocks[2].block_id, "pane focused")
     T.eq(stub.windows[1].blocks[2].label, "ac-1 · build · gating", "pane retitled")
+  end)
+
+  T.test("run splits reuse only their own config and preserve a user title", function()
+    local stub = boot("p21")
+    T.ok(stub.run("lambe_dashboard"))
+    local anchor = stub.windows[1].blocks[1]
+    anchor.label = "ac-1 · build · running"
+    local function open(config)
+      return pcall(stub.actions.lambe_open_run.run, { session_id = "session:1", block_id = anchor.block_id },
+        { issue = "ac-1", placement = "split", config = config })
+    end
+
+    T.ok(open("/first.yaml"))
+    T.ok(open("/second.yaml"))
+    local blocks = stub.windows[1].blocks
+    T.eq(#blocks, 3, "two new splits despite same issue and an unrelated title match")
+    blocks[2].label = "My first run"
+    T.ok(open("/first.yaml"))
+    T.eq(#blocks, 3, "same config reuses the user-retitled pane")
+    T.eq(stub.focused[#stub.focused], blocks[2].block_id, "reused matching split")
+    T.eq(blocks[2].label, "My first run", "preserved user title")
   end)
 
   T.test("placement comes from the argument, then lambe.config.lua, and is validated", function()

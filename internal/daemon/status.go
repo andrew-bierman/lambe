@@ -186,11 +186,36 @@ func needsHumanReason(issue tracker.Issue, gateOutput string) string {
 // readAttempts reads lambe's whole attempt set in one query and groups it by
 // session. An unreadable tracker yields nil so the report still renders.
 func readAttempts(ctx context.Context, tr tracker.Tracker) (map[string][]tracker.Attempt, error) {
-	records, err := tr.ListByMetadata(ctx, tracker.MetaKind, tracker.KindAttempt)
-	if err != nil {
-		return nil, err
+	switch store := tr.(type) {
+	case interface {
+		ListAttempts(context.Context) ([]tracker.Attempt, error)
+	}:
+		attempts, err := store.ListAttempts(ctx)
+		if err != nil {
+			return nil, err
+		}
+		groups := make(map[string][]tracker.Attempt)
+		for _, a := range attempts {
+			if a.SessionID == "" || a.Number < 1 {
+				return nil, errors.New("invalid attempt in tracker response")
+			}
+			groups[a.SessionID] = append(groups[a.SessionID], a)
+		}
+		for _, g := range groups {
+			sort.Slice(g, func(i, j int) bool { return g[i].Number < g[j].Number })
+		}
+		return groups, nil
+	case interface {
+		ListByMetadata(context.Context, string, string) ([]tracker.Issue, error)
+	}:
+		records, err := store.ListByMetadata(ctx, tracker.MetaKind, tracker.KindAttempt)
+		if err != nil {
+			return nil, err
+		}
+		return tracker.GroupAttempts(records), nil
+	default:
+		return nil, tracker.ErrUnsupported
 	}
-	return tracker.GroupAttempts(records), nil
 }
 
 // summarizeGateOutput reduces a gate output blob to its first line, capped.
@@ -324,7 +349,7 @@ func readReport(cfg *config.Config, machine string) (Report, error) {
 		return Report{}, errors.New("no trackers configured")
 	}
 	t := cfg.Trackers[0]
-	local, err := tracker.NewLocal("", t.Path, "lambe@"+machine)
+	local, err := OpenTracker(t, "", "lambe@"+machine)
 	if err != nil {
 		return Report{}, fmt.Errorf("open tracker %s: %w", t.Name, err)
 	}

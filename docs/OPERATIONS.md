@@ -5,19 +5,78 @@ the sync model, liveness invariants, and what to do when lambe asks for a human.
 
 ## Setup
 
-1. Install `bd` ([Beads](https://github.com/gastownhall/beads)) and an agent
-   harness (Pi by default; see [Agent harnesses](REFERENCE.md#agent-harnesses)).
-2. From the project that holds your Beads tracker, run `lambe init`. It writes
-   the config, a starter `WORKFLOW.md`, and a starter formula. Add a `[gate]`
-   completion check to the formula: the daemon refuses to start without one.
+1. Install an [agent harness](REFERENCE.md#agent-harnesses) and a task store.
+   The defaults are Pi and [Beads](https://github.com/gastownhall/beads).
+2. Run `lambe init` from your project and select a detected harness and Beads
+   store, or enter a custom ACP or [task-store adapter](TASK-STORE-ADAPTERS.md)
+   command. Setup writes the config, a starter `WORKFLOW.md`, and a starter
+   formula. Add a `[gate]` completion check before starting the daemon.
 3. Run `lambe doctor` and fix anything it marks `fail`.
 4. Install the OS service so the daemon survives crashes and reboots:
    `lambe service install`. This is the recommended setup, not an optional
    one: an unsupervised supervisor is the dominant documented failure mode.
 5. Check the morning read: `lambe status`.
 
-The binary enforces single-instance per machine with flock, so a stray second
-`lambe run` exits instead of double-driving work.
+Lambe locks each tracker instance within its state directory so a second
+`lambe run` for that instance exits. Separate task stores can run side by side.
+
+## Deployment recipes
+
+### One repo
+
+Use a repo-local task store and keep the workflow and completion gates with
+the project. Run `lambe status --config FILE` or `lambe tui --config FILE` for
+that instance. This fits repos that need separate credentials, ownership, or
+configuration.
+
+### One queue for several repos
+
+Put tasks in a shared store and run one daemon for that queue on each worker
+host. Give each repo or project group a unique routing label, such as
+`repo:payments`, and map it to a named workflow. Give each workflow the
+workspace setup and completion gates for its target repo. For an existing
+task, `lambe enqueue --config FILE --workflow NAME --apply ISSUE_ID` applies
+the routing label. Each task must match exactly one workflow.
+
+Keep cross-repo dependencies in the shared store so they are visible to the
+scheduler. Use one task per repo when the work needs separate checkouts,
+owners, or completion checks. See [named workflows](REFERENCE.md#named-workflows)
+and [shared-store operation across machines](MULTI-MACHINE.md).
+
+### One view across queues
+
+For a shared queue, one instance's queue view already spans its named
+workflows. For independent queues on one machine, enable `stateapi.enable`
+on each daemon and run `lambe global`. The list includes each supervisor's
+ready and blocked tasks, with its host, instance, and state directory. Use repeatable
+`--state-dir DIR` flags for installations with separate state directories.
+`lambe global --json` emits those same grouped queues for clients.
+
+`lambe tui` connects to one instance at a time. Across machines, an
+aggregator needs a collector on each host because the API binds to loopback.
+See [state API discovery](api/state-api.md#discovery).
+
+### Hundreds of repos
+
+Group repos that can share a queue and worker permissions. Use one daemon
+per queue per worker host, with named workflows for repo-specific behavior.
+The daemon starts workers as tasks are claimed. Set
+`agent.max_concurrent_agents` in the daemon's default `WORKFLOW.md` to cap
+concurrent work across its named workflows. Use separate queues and daemons
+where credentials or ownership need isolation.
+
+Each daemon currently supervises only its primary task store. If hundreds
+of repo-local stores must remain independent, a single daemon would need a
+multi-store scheduler that multiplexes those stores under one worker budget.
+
+### Event-driven kickoff
+
+For an event that should route an existing task, send it through an authenticated
+receiver and call the local enqueue API with a stable idempotency key derived
+from the event. If the producer already updated the task store, request a
+refresh or use `wake_command` to notify the daemon. Keep periodic polling
+enabled to reconcile missed notifications and out-of-band updates.
+See the [enqueue and refresh endpoints](api/state-api.md).
 
 ## Doctor: finding stall risks
 
@@ -28,9 +87,10 @@ fails. It answers "could my agents be silently stalled right now?":
 | --- | --- | --- |
 | `config` | the config loads and validates | `lambe init` |
 | `workflow` | `WORKFLOW.md` exists and parses (front matter, env vars) | fix the file |
-| `tracker`, `gates` | `.beads` exists; at least one completion gate is defined | `bd init`; add a `[gate]` |
-| `bd` | `bd` on PATH and answers `--version` | install Beads |
+| `tracker`, `gates` | the Beads directory exists or the adapter answers its capabilities probe, and completion gates are configured | initialize Beads or fix the adapter command, then check the formula directory |
+| `bd` | for Beads only, `bd` is on PATH and answers `--version` | install Beads |
 | `harness` | the configured agent executable and runtime are present | install it, or set `harness` |
+| `wake` | the optional notification command executable is present | install it or edit `wake_command` |
 | `daemon` | state lock held and live snapshot belongs to a live process; an unfinished run with a dead daemon is a `fail` | `lambe service install` / `lambe run` |
 | `identity` | the resolved machine and actor; warns on generic hostnames (`localhost`, `macbook`, ...) with a derived actor, and on a bd `node_id` set against a shared server | set `machine:` / `actor:`; unset `node_id` |
 | `progress` | each active run's quiet time: warns past `supervisor.stall_after`, fails past `supervisor.silence_timeout` | read `lambe logs -issue ID`; restart a wedged daemon |
@@ -51,7 +111,7 @@ and `loop` skips. The tracker lease heartbeat itself is not checked.
 user agent (macOS, `~/Library/LaunchAgents/com.lambe.daemon.plist`) or a
 systemd user unit (Linux, `~/.config/systemd/user/lambe.service`). The
 generated unit differs from a copy-pasted example in ways that matter for
-stalls: it bakes in a PATH that finds `bd` and the agent (service managers
+stalls: it bakes in a PATH for the configured tools (service managers
 start with a minimal one), gives the daemon 45s to run its kill ladder before
 the OS kills it, and on macOS creates the log directory
 (`~/Library/Logs/lambe/daemon.log`), without which launchd fails the job

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -13,7 +14,7 @@ import (
 )
 
 // InstanceLockName derives the daemon's single-instance lock file name from
-// the configuration's tracker paths. Instances driving the same trackers
+// the configuration's tracker identities. Instances driving the same trackers
 // serialize against the same lock; instances with disjoint trackers run in
 // parallel (each is single-instance for its own responsibility set).
 //
@@ -26,6 +27,10 @@ func InstanceLockName(cfg *config.Config) string {
 		if err != nil {
 			abs = tr.Path
 		}
+		if tr.Type == "command" {
+			sum := sha256.Sum256([]byte(abs + "\x00" + strings.Join(tr.Command, "\x00")))
+			abs = "command:" + hex.EncodeToString(sum[:])
+		}
 		paths = append(paths, abs)
 	}
 	if len(paths) == 0 {
@@ -34,6 +39,13 @@ func InstanceLockName(cfg *config.Config) string {
 	sort.Strings(paths)
 	sum := sha256.Sum256([]byte(strings.Join(paths, "\x00")))
 	return fmt.Sprintf("lambe-%s.lock", hex.EncodeToString(sum[:6]))
+}
+
+func sameTrackerConfig(a, b []config.Tracker) bool {
+	return slices.EqualFunc(a, b, func(a, b config.Tracker) bool {
+		return a.Name == b.Name && a.Type == b.Type && a.Path == b.Path &&
+			a.FormulaDir == b.FormulaDir && slices.Equal(a.Command, b.Command)
+	})
 }
 
 // ResolveWorkflowPath defaults the WORKFLOW.md location to the primary

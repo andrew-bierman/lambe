@@ -14,7 +14,11 @@ import (
 func (m *Model) refreshDetail(follow bool) {
 	run, ok := m.selectedRun()
 	if !ok {
-		m.detail.SetContent(dimStyle.Render("No active run. Output appears here when a run starts."))
+		text := "No active run. Output appears here when a run starts."
+		if m.snapshotOnly {
+			text = "Select a run to inspect its captured output."
+		}
+		m.detail.SetContent(dimStyle.Render(text))
 		return
 	}
 	content := detailBody(run, m.alive, m.detail.Width, m.pins)

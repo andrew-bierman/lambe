@@ -26,8 +26,10 @@ type Capabilities struct {
 // SessionStats is one snapshot of a session's token, cost, and context
 // usage, normalized across backends.
 type SessionStats struct {
-	// SessionID identifies the backend session the stats describe.
+	// SessionID identifies the durable backend session or thread the stats describe.
 	SessionID string
+	// TurnID is the backend turn within SessionID, when it exposes one.
+	TurnID string
 	// InputTokens is the cumulative input token count.
 	InputTokens int64
 	// OutputTokens is the cumulative output token count.
@@ -51,6 +53,37 @@ type SessionStats struct {
 	ContextPercent *float64
 }
 
+// TurnSessionID returns the composite runtime identity when a backend exposes
+// independent thread and turn IDs. The durable resume ID remains SessionID.
+func (s SessionStats) TurnSessionID() string {
+	if s.SessionID == "" || s.TurnID == "" {
+		return ""
+	}
+	return s.SessionID + "-" + s.TurnID
+}
+
+// RateLimitWindow is one provider-reported usage window.
+type RateLimitWindow struct {
+	// UsedPercent is the amount of the window already consumed.
+	UsedPercent int
+	// Duration is the configured window length, or zero if unavailable.
+	Duration time.Duration
+	// ResetsAt is the provider's reset time, or zero if unavailable.
+	ResetsAt time.Time
+}
+
+// RateLimitSnapshot is the latest rate-window telemetry for a provider bucket.
+type RateLimitSnapshot struct {
+	// ID identifies the bucket. The provider can omit it for the default bucket.
+	ID string
+	// Name is the provider's optional display name.
+	Name string
+	// ReachedType is the provider's explicit reason that a limit was reached.
+	ReachedType string
+	// Primary and Secondary are the provider's windows, if present.
+	Primary, Secondary *RateLimitWindow
+}
+
 // TurnStatsRecorder receives per-turn usage stats so the supervisor can
 // persist them into the session's attempt record. It is intentionally tiny:
 // implementations must not call back into the driver and should not block.
@@ -67,6 +100,30 @@ type Event interface{ isEvent() }
 
 // AgentStartedEvent reports that one low-level agent run started.
 type AgentStartedEvent struct{}
+
+// TurnStartedEvent reports an identified backend turn and its local process.
+type TurnStartedEvent struct {
+	// SessionID identifies this runtime turn as ThreadID-TurnID.
+	SessionID string
+	// ThreadID is the durable backend conversation.
+	ThreadID string
+	// TurnID identifies the turn within ThreadID.
+	TurnID string
+	// PGID identifies the local app-server process group.
+	PGID int
+}
+
+// TokenUsageEvent reports the backend's current token usage snapshot.
+type TokenUsageEvent struct {
+	// Stats is the normalized cumulative usage for the identified turn.
+	Stats SessionStats
+}
+
+// RateLimitsEvent reports provider rate-limit telemetry.
+type RateLimitsEvent struct {
+	// Snapshot reports the current provider window data for one bucket.
+	Snapshot RateLimitSnapshot
+}
 
 // AgentEndedEvent reports that one low-level agent run ended. It is NOT
 // completion: retries, compaction recovery, or queued steering may still
@@ -145,6 +202,9 @@ type UnknownEvent struct {
 }
 
 func (AgentStartedEvent) isEvent()         {}
+func (TurnStartedEvent) isEvent()          {}
+func (TokenUsageEvent) isEvent()           {}
+func (RateLimitsEvent) isEvent()           {}
 func (AgentEndedEvent) isEvent()           {}
 func (AgentSettledEvent) isEvent()         {}
 func (MessageCompletedEvent) isEvent()     {}
@@ -165,8 +225,7 @@ const (
 	// OutcomeHandled means the prompt was consumed by an input handler
 	// and no agent run will start, so no settle event will follow.
 	OutcomeHandled
-	// OutcomeLimitSuspected means a provider limit error was heuristically
-	// detected. The turn is retryable and does not consume an attempt.
+	// OutcomeLimitSuspected means a provider limit error was detected. The turn is retryable and does not consume an attempt.
 	OutcomeLimitSuspected
 	// OutcomeWatchdogKilled means the silence/deadline watchdog exhausted
 	// its escalation ladder and killed the process group. Retryable.

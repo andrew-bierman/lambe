@@ -38,19 +38,24 @@ type KeyInfo struct {
 
 // keyTable lists every key Load reads, in documentation order.
 var keyTable = []KeyInfo{
-	{Path: "harness", Type: "string", Default: "pi", Summary: "Agent backend: `pi`, `codex`, or `acp`.", kind: kindString},
+	{Path: "harness", Type: "string", Default: "pi", Summary: "Agent backend: `pi`, `codex`, `acp`, `codex-app-server`, or a named harness profile.", kind: kindString},
+	{Path: "harnesses", Type: "list", Summary: "Named harness profiles with `name`, `driver` (`pi`, `codex`, `acp`, or `codex-app-server`), optional `command` argv, and optional `env` entries in `KEY=value` form.", kind: kindList},
 	{Path: "machine", Type: "string", Default: "hostname's first label", Summary: "Dispatch affinity name for this host (`lambe/machine:<name>` labels). Must be distinct per host sharing a tracker.", kind: kindString},
 	{Path: "actor", Type: "string", Default: "`lambe@<machine>`", Summary: "Tracker identity stamped on claims and heartbeats. Every host sharing one tracker needs a distinct actor; `lambe doctor` prints the resolved value.", kind: kindString},
 	{Path: "workflow_path", Type: "string", Default: "first existing `WORKFLOW.md` candidate", Summary: "Explicit location of the default `WORKFLOW.md`. Relative paths are not resolved against the config file.", kind: kindString},
+	{Path: "wake_command", Type: "list", Summary: "Optional task-store notification command. Wait for a change, then exit zero to request an immediate scan; periodic scans continue. Relative executable paths resolve from the config directory.", kind: kindList},
 	{Path: "workspace.root", Type: "string", Default: "under the state directory", Summary: "Directory for per-issue workspaces. A relative path is resolved against the config file's directory.", kind: kindString},
 	{Path: "labels", Type: "list", Summary: "Opt-in work lane: claim only issues carrying every listed label. Cannot be combined with `workflows`.", kind: kindList},
-	{Path: "trackers", Type: "list", Default: "one repo tracker `local` at `.`", Summary: "Beads sources lambe may use; each item has `name`, `type` (`hub` or `repo`) and `path`. Only the first is supervised.", kind: kindList},
+	{Path: "trackers", Type: "list", Default: "one repo tracker `local` at `.`", Summary: "Task stores with `name`, `type` (`hub`, `repo`, or `command`) and `path`. Command stores also require `command` argv and support `formula_dir`. Only the first is supervised.", kind: kindList},
 	{Path: "workflows", Type: "list", Summary: "Named workflows; each item has `name`, `label`, `path`, and optional `gate_dir` and `harness`. See Named workflows in REFERENCE.md.", kind: kindList},
 	{Path: "acp.agent", Type: "string", Default: "opencode", Summary: "Known ACP agent to run when `harness: acp`.", kind: kindString},
 	{Path: "acp.command", Type: "list", Summary: "Explicit argv for the ACP agent; takes precedence over `acp.agent`. A relative executable path is resolved against the config file's directory.", kind: kindList},
+	{Path: "git.name", Type: "string", Summary: "Git author and committer name for agent subprocesses. Empty preserves inherited Git settings.", kind: kindString},
+	{Path: "git.email", Type: "string", Summary: "Git author and committer email for agent subprocesses. Empty preserves inherited Git settings.", kind: kindString},
 	{Path: "gate.check_timeout", Type: "duration", Default: "`silence_timeout / 2`, minimum 1m", Summary: "Bound on each external gate check (a test run, a CI poll), independent of the silence timeout. Raise it for slow suites.", kind: kindDuration},
-	{Path: "stateapi.enable", Type: "boolean", Default: "false", Summary: "Serve the bearer-guarded read-only state API on loopback. Off means no listener exists.", kind: kindBool},
+	{Path: "stateapi.enable", Type: "boolean", Default: "false", Summary: "Serve bearer-authenticated state reads and operator actions on loopback. Off means no listener exists.", kind: kindBool},
 	{Path: "stateapi.addr", Type: "string", Default: "127.0.0.1:0", Summary: "Loopback `host:port` to bind; port 0 picks an ephemeral port. Non-loopback addresses are rejected.", kind: kindString},
+	{Path: "rex.enable", Type: "boolean", Default: "false", Summary: "Opt in to daemon-side Rex sessions and status badges. Rex palette actions can read Lambe state without it.", kind: kindBool},
 	{Path: "supervisor.tick_seconds", Type: "integer", Default: "10", Summary: "Supervisor loop cadence in seconds.", kind: kindInt},
 	{Path: "supervisor.attempt_cap", Type: "integer", Default: "8", Summary: "Most attempts per work item before it becomes needs-human. Must be at least 1.", kind: kindInt},
 	{Path: "supervisor.silence_timeout", Type: "duration", Default: "10m", Summary: "No agent output for this long: the watchdog probes, then kills the run.", kind: kindDuration},
@@ -126,7 +131,8 @@ func ReferenceMarkdown() string {
 
 // listItemKeys are the keys allowed inside each mapping of a list key.
 var listItemKeys = map[string][]string{
-	"trackers":  {"name", "type", "path"},
+	"harnesses": {"name", "driver", "command", "env"},
+	"trackers":  {"name", "type", "path", "command", "formula_dir"},
 	"workflows": {"name", "label", "path", "gate_dir", "harness"},
 }
 

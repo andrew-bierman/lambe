@@ -69,6 +69,60 @@ func TestRunDaemonMissingWorkflow(t *testing.T) {
 	}
 }
 
+func TestRunWorkflowPaths(t *testing.T) {
+	isolatedConfigDir(t)
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	defaultPath := filepath.Join(cwd, "WORKFLOW.md")
+	explicit := filepath.Join(cwd, "REVIEW.md")
+	for _, name := range []string{defaultPath, explicit} {
+		if err := os.WriteFile(name, []byte("Address {{ issue }}."), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conf := filepath.Join(cwd, "lambe.yaml")
+	if err := os.WriteFile(conf, []byte("workflow_path: REVIEW.md\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"cwd default", nil, defaultPath},
+		{"explicit without config", []string{"REVIEW.md"}, explicit},
+		{"configured default", []string{"--config", conf}, explicit},
+		{"positional overrides config", []string{"--config", conf, "WORKFLOW.md"}, defaultPath},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, _, err := parseRunConfig(tc.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.WorkflowPath != tc.want {
+				t.Fatalf("workflow path = %q, want %q", cfg.WorkflowPath, tc.want)
+			}
+		})
+	}
+	if _, _, err := parseRunConfig([]string{"missing.workflow.md"}); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing explicit path: %v", err)
+	}
+	if _, _, err := parseRunConfig([]string{"WORKFLOW.md", "REVIEW.md"}); err == nil {
+		t.Fatal("accepted two positional workflow paths")
+	}
+	routes := "workflows:\n  - name: Review\n    label: review\n    path: REVIEW.md\n"
+	if err := os.WriteFile(conf, []byte(routes), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := parseRunConfig([]string{"--config", conf})
+	if err != nil || cfg.WorkflowPath != explicit {
+		t.Fatalf("configured workflow route = %+v, %v", cfg, err)
+	}
+	if _, _, err := parseRunConfig([]string{"--config", conf, "WORKFLOW.md"}); err == nil || !strings.Contains(err.Error(), "named workflows") {
+		t.Fatalf("positional/named workflow conflict error = %v", err)
+	}
+}
+
 func TestCommandsMissingTracker(t *testing.T) {
 	for _, tt := range []struct {
 		name string
@@ -220,7 +274,7 @@ func TestInitNeverWritesOutsideProjectTree(t *testing.T) {
 		}, []string{"-non-interactive"}, ""},
 		{"real home store, non-interactive", func(t *testing.T, home string) { t.Helper(); fakeBeadsStore(t, home) }, []string{"-non-interactive"}, ""},
 		{"real home store, interactive yes still refused", func(t *testing.T, home string) { t.Helper(); fakeBeadsStore(t, home) }, nil, "y\n"},
-		{"real ancestor store, interactive no", func(t *testing.T, home string) { t.Helper(); fakeBeadsStore(t, filepath.Join(home, "work")) }, nil, "n\n"},
+		{"real ancestor store, interactive no", func(t *testing.T, home string) { t.Helper(); fakeBeadsStore(t, filepath.Join(home, "work")) }, nil, "\n\nn\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -281,7 +335,7 @@ func TestInitInteractiveConfirmationAdoptsNonHomeAncestor(t *testing.T) {
 	mustNil(t, os.MkdirAll(project, 0o750))
 	t.Chdir(project)
 	var out bytes.Buffer
-	if err := runInit(nil, strings.NewReader("y\n"), &out); err != nil {
+	if err := runInit(nil, strings.NewReader("\n\ny\n"), &out); err != nil {
 		t.Fatalf("runInit: %v\n%s", err, out.String())
 	}
 	if !strings.Contains(out.String(), "adopt it and write") || !strings.Contains(out.String(), root) {

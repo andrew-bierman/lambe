@@ -113,21 +113,24 @@ func (m *Model) renderHeader() string {
 	}
 
 	context := "demo"
-	if m.path != "" {
+	if m.snapshotOnly {
+		health = on(neutralStyle).Render("snapshot")
+		context = m.workflowLabel()
+	} else if m.path != "" {
 		context = hostLabel()
 		if wf := m.workflowLabel(); wf != "" {
 			context += " · " + wf
 		}
 	}
 	segs := []fitSegment{{badge, 0}, {health, 0}}
-	if m.width >= 70 {
+	if m.width >= 70 && context != "" {
 		segs = append(segs, fitSegment{on(dimStyle).Render(context), 5})
-	} else if m.path == "" {
+	} else if m.path == "" && !m.snapshotOnly {
 		segs = append(segs, fitSegment{on(dimStyle).Render("demo"), 4})
 	}
 	segs = append(segs, counts...)
 	if m.readinessErr != nil && !m.showHistory {
-		segs = append(segs, fitSegment{on(retryStyle).Render("Beads unavailable"), 6})
+		segs = append(segs, fitSegment{on(retryStyle).Render("Queue unavailable"), 6})
 	}
 	left := fitSegments(segs, bar.Render("  "), m.width)
 	if m.width >= 100 && !m.snapshot.UpdatedAt.IsZero() {
@@ -242,9 +245,9 @@ func (m *Model) hints() []hint {
 			{short(k.Refresh, "r", "refresh"), 8},
 		}
 	}
-	return []hint{
+	hints := []hint{
 		{short(k.OpenRun, "enter", "open"), 0},
-		{short(k.Commands, ":", "cmd"), 1},
+		{short(k.Commands, ":", "cmd"), 0},
 		{short(k.Help, "?", "help"), 2},
 		{short(k.Quit, "q", "quit"), 3},
 		{short(k.Views, "1-3", "views"), 4},
@@ -252,10 +255,14 @@ func (m *Model) hints() []hint {
 		{pair(k.ListDown, k.ListUp, "j/k", "move"), 6},
 		{short(k.Refresh, "r", "refresh"), 7},
 	}
+	if m.path != "" && m.canQueueTask() {
+		hints = append([]hint{{short(k.NewTask, "n", "new task"), 1}}, hints...)
+	}
+	return hints
 }
 
 func (m *Model) renderHints(width int) string {
-	hs := m.hints()
+	hs := slices.DeleteFunc(m.hints(), func(h hint) bool { return !h.b.Enabled() })
 	if m.width < 44 { // the bare "?" is recognisable and saves seven columns
 		for i := range hs {
 			if hs[i].b.Help().Key == "?" {
@@ -291,7 +298,7 @@ func (m *Model) renderFooter() string {
 	var lines []string
 	status := m.position()
 	switch {
-	case m.focus == focusDetail && !m.showHistory && !m.showAttention && m.detail.AtBottom():
+	case !m.snapshotOnly && m.focus == focusDetail && !m.showHistory && !m.showAttention && m.detail.AtBottom():
 		status = "following"
 	case m.focus == focusDetail:
 		status = fmt.Sprintf("scroll %d%%", int(m.detail.ScrollPercent()*100))

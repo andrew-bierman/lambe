@@ -14,10 +14,6 @@ local function open_dashboard(config)
   windows.new_terminal_window("Lambe dashboard", exec.terminal_argv(exec.command({ "tui" }, config, true)))
 end
 
-local function open_demo()
-  windows.new_terminal_window("Lambe demo", exec.terminal_argv(exec.command({ "tui", "-demo" }, nil, false)))
-end
-
 -- Where run output opens: a tab of its own (default) or a split beside the
 -- block the action ran from. Setting `placement` in lambe.config.lua changes
 -- the default; the `placement` argument overrides it per call.
@@ -29,8 +25,20 @@ local function placement_for(arg)
   return value
 end
 
--- The window label `Lambe · <issue>` is a contract clients can use
--- to find an existing run window before opening a new one.
+-- Preserve the public label for implicit defaults. Scoped labels use a
+-- stable fingerprint so tabs can be found across a Rex config reload
+-- without putting local directory names in the tab title.
+local function run_window_label(issue, spec, scope)
+  if spec.config == "" and spec.state_dir == "" then return "Lambe · " .. issue end
+  local a, b = 0, 0
+  for i = 1, #scope do
+    local byte = scope:byte(i)
+    a = (a * 257 + byte) % 4294967291
+    b = (b * 263 + byte) % 4294967279
+  end
+  return string.format("Lambe [%08x%08x] · %s", a, b, issue)
+end
+
 -- `snapshot` (optional) supplies the workflow and state for the title; with
 -- none, one is read if possible (best effort), else the title is the issue id.
 -- Returns a message when the run was already open in another session.
@@ -40,15 +48,18 @@ local function open_run(issue, config, snapshot, ctx, placement)
     if ok then snapshot = read end
   end
   local title = rows.run_title(snapshot, issue)
-  local command = exec.terminal_argv(exec.command({ "logs", "-issue", issue, "-follow" }, config, true))
+  local spec = exec.command({ "logs", "-issue", issue, "-follow" }, config, true)
+  local scope = #spec.config .. ":" .. spec.config .. #spec.state_dir .. ":" .. spec.state_dir
+  local key = scope .. issue
+  local command = exec.terminal_argv(spec)
   if placement == "split" then
-    if windows.focus_pane(issue, title) then return end
-    return windows.new_split(ctx and ctx.block_id, command, title)
+    if windows.focus_pane(key, title) then return end
+    return windows.new_split(ctx and ctx.block_id, command, title, key)
   end
-  local label = "Lambe · " .. issue
+  local label = run_window_label(issue, spec, scope)
   local existing, message = windows.focus_existing(label, title, ctx and ctx.session_id)
   if existing then return message end
-  windows.new_terminal_window(label, command, title, true)
+  windows.new_terminal_window(label, command, title, true, key)
 end
 
 -- Without the picker, say so (log once, return the message every time so
@@ -103,40 +114,6 @@ local function register_all()
     keywords = "lambe dashboard tui agents runs queue",
     args = { config = "string?" },
     run = function(_, args) open_dashboard(args.config) end,
-  }
-
-  host.action{
-    name = "lambe_demo",
-    title = "Lambe: Open Demo",
-    category = "Lambe",
-    description = "Explore the Lambe dashboard with sample runs",
-    keywords = "lambe demo sample tui",
-    run = function() open_demo() end,
-  }
-
-  host.action{
-    name = "lambe_launch",
-    title = "Lambe: Choose Dashboard…",
-    category = "Lambe",
-    description = "Choose between your dashboard and the sample-run demo",
-    keywords = "lambe dashboard demo choose",
-    args = { mode = "string?" },
-    run = function(_, args)
-      local mode = args.mode
-      if mode == nil then
-        local ok, why = host.picker_support()
-        if not ok then return without_picker(nil, why) end
-        local chosen, reason, detail = host.pick{
-          title = "Open Lambe",
-          items = {
-            { id = "live", title = "Your dashboard", subtitle = "Use your default Lambe configuration", icon = "terminal" },
-            { id = "demo", title = "Explore the demo", subtitle = "Use sample runs without writing to Beads", icon = "star" },
-          },
-        }
-        mode = errors.picked(chosen, reason, detail, "dashboard picker")
-      end
-      if mode == "demo" then open_demo() elseif mode == "live" then open_dashboard() end
-    end,
   }
 
   host.action{

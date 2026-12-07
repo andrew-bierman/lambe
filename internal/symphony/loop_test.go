@@ -81,6 +81,33 @@ func failTurn(req TurnRequest) TurnResult {
 	return TurnResult{Exit: TurnFailure}
 }
 
+func TestFailureRetryUsesLatestWorkflowCap(t *testing.T) {
+	t.Parallel()
+	var reloadErr error
+	f := newFixture(t, "Original prompt for {{ issue }}.")
+	const retryCap = 2 * time.Second
+	f.runner.script = []func(TurnRequest) TurnResult{func(req TurnRequest) TurnResult {
+		data := []byte("---\nagent:\n  max_retry_backoff_ms: 2000\n---\nNew prompt")
+		reloadErr = os.WriteFile(f.wfPath, data, 0o600)
+		if reloadErr == nil {
+			reloadErr = f.loader.Reload()
+		}
+		return failTurn(req)
+	}}
+	f.loop.FailureDelay = nil
+	start := time.Now()
+	if err := f.loop.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if reloadErr != nil {
+		t.Fatal(reloadErr)
+	}
+	due := f.loop.retries.Due(time.Now().Add(retryCap))
+	if len(due) != 1 || due[0].Kind != RetryFailure || due[0].At.Before(start.Add(retryCap)) {
+		t.Fatalf("failure retry = %+v, want 2s cap after reload", due)
+	}
+}
+
 // workspaceDir returns the expected workspace directory for an issue id.
 func (f *fixture) workspaceDir(id string) string {
 	return filepath.Join(f.spaces.Root, SanitizeKey(id))

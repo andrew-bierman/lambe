@@ -7,11 +7,11 @@ import (
 
 // Retry timing constants from the Symphony specification: failure retries
 // back off exponentially from 10s; continuation retries are a fixed 1s
-// after a normal exit. The default backoff cap is 10 minutes.
+// after a normal exit. The default backoff cap is 5 minutes.
 const (
 	FailureRetryBase    = 10 * time.Second
 	ContinuationRetry   = 1 * time.Second
-	DefaultRetryBackoff = 10 * time.Minute
+	DefaultRetryBackoff = 5 * time.Minute
 )
 
 // DefaultDeferHorizon is the parking duration used for TurnDeferred turns
@@ -30,10 +30,10 @@ func FailureBackoff(attempt int, maxDelay time.Duration) time.Duration {
 	}
 	delay := FailureRetryBase
 	for i := 1; i < attempt; i++ {
-		delay *= 2
-		if delay <= 0 || delay >= maxDelay {
+		if delay > maxDelay/2 {
 			return maxDelay
 		}
+		delay *= 2
 	}
 	if delay > maxDelay {
 		return maxDelay
@@ -60,6 +60,8 @@ type Retry struct {
 	IssueID string
 	Kind    RetryKind
 	At      time.Time
+	// Error records why an otherwise eligible retry is waiting for a slot.
+	Error string `json:"error,omitempty"`
 }
 
 // Queue is the in-memory retry schedule. Ticks drain entries whose wake
@@ -110,6 +112,18 @@ func (q *Queue) Len() int {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	return len(q.items)
+}
+
+func (q *Queue) nextAt() (time.Time, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	var next time.Time
+	for _, retry := range q.items {
+		if next.IsZero() || retry.At.Before(next) {
+			next = retry.At
+		}
+	}
+	return next, len(q.items) != 0
 }
 
 // sortRetries orders due retries by wake time.

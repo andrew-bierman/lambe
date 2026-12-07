@@ -43,7 +43,7 @@ func TestCompletionDerivesValuesFromHelp(t *testing.T) {
 			tracker = f
 		}
 	}
-	if strings.Join(harness.values, ",") != "pi,codex,acp" || !tracker.file {
+	if strings.Join(harness.values, ",") != "pi,codex,acp,codex-app-server" || !tracker.file {
 		t.Errorf("harness=%+v tracker=%+v", harness, tracker)
 	}
 	if got := strings.Join(specs["service"].subs, ","); got != "install,status,uninstall" {

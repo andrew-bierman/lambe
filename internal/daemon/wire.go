@@ -20,6 +20,7 @@ import (
 	"github.com/andrew-bierman/lambe/internal/gate"
 	"github.com/andrew-bierman/lambe/internal/harness"
 	acpdrv "github.com/andrew-bierman/lambe/internal/harness/acp"
+	"github.com/andrew-bierman/lambe/internal/harness/appserver"
 	pidrv "github.com/andrew-bierman/lambe/internal/harness/pi"
 	"github.com/andrew-bierman/lambe/internal/logging"
 	"github.com/andrew-bierman/lambe/internal/mcp"
@@ -52,30 +53,48 @@ const (
 func DefaultWire(cfg *config.Config, bdBin, actor string) func(*Assembly) error {
 	return func(asm *Assembly) error {
 		for _, h := range cfg.Harnesses() {
-			if _, err := HarnessCommand(&config.Config{Harness: h, ACP: cfg.ACP}); err != nil {
+			one := *cfg
+			one.Harness = h
+			if _, err := HarnessCommand(&one); err != nil {
 				return err
 			}
 		}
 		log := logging.Default()
 
-		primary := ""
+		primary := config.Tracker{}
 		if len(cfg.Trackers) > 0 {
-			primary = cfg.Trackers[0].Path
+			primary = cfg.Trackers[0]
 		}
-		hub, err := gate.NewBdHub(bdBin, primary, actor)
-		if err != nil {
-			return fmt.Errorf("wire gate hub: %w", err)
+		var hub gateStore
+		var persist func(string, int) error
+		if primary.Type == "command" {
+			command, err := tracker.NewCommand(primary.Command, primary.Path, actor)
+			if err != nil {
+				return err
+			}
+			hub = commandGateStore{command}
+			save := newAttemptPersisterFrom(func(context.Context) (tracker.Tracker, error) {
+				return command, nil
+			}, log, proc.ProcessIdentity)
+			persist = func(sessionID string, pgid int) error {
+				return save(context.Background(), sessionID, pgid)
+			}
+		} else {
+			beads, err := gate.NewBdHub(bdBin, primary.Path, actor)
+			if err != nil {
+				return fmt.Errorf("wire gate hub: %w", err)
+			}
+			// Older bd versions fall back to blocked when the custom status is unavailable.
+			bootCtx, cancelBoot := context.WithTimeout(context.Background(), persistBound)
+			if err := beads.EnsureNeedsHumanStatus(bootCtx); err != nil {
+				log.Warn("needs-human custom status not configured; escalations will park as blocked", "error", err)
+			}
+			cancelBoot()
+			hub = beads
+			persist = newAttemptPersister(bdBin, primary.Path, actor, log)
 		}
-		// bd has no built-in needs-human status; configure it once at wiring
-		// time so gate escalation can park an issue. Best-effort: the hub
-		// falls back to blocked when the value cannot be configured.
-		bootCtx, cancelBoot := context.WithTimeout(context.Background(), persistBound)
-		if err := hub.EnsureNeedsHumanStatus(bootCtx); err != nil {
-			log.Warn("needs-human custom status not configured; escalations will park as blocked", "error", err)
-		}
-		cancelBoot()
 		esc := gate.NewEscalator(hub)
-		gates := gate.NewRunner(formulaDir(primary), hub, esc, actor, log)
+		gates := gate.NewRunner(primary.FormulasDir(), hub, esc, actor, log)
 		gates.CheckTimeout = gateCheckTimeout(cfg)
 		asm.Gates = gates
 
@@ -85,28 +104,20 @@ func DefaultWire(cfg *config.Config, bdBin, actor string) func(*Assembly) error 
 		}
 		log.Info("agent harness configured", "harness", name)
 		runner := newHarnessRunner(name, cfg)
-		runner.persist = newAttemptPersister(bdBin, primary, actor, log)
+		runner.persist = persist
 		asm.Runner = runner
 		return nil
 	}
-}
-
-// formulaDir resolves where responsibility formulas live: the conventional
-// in-tracker .beads/formulas directory.
-func formulaDir(trackerDir string) string {
-	if trackerDir == "" {
-		return ".beads/formulas"
-	}
-	return trackerDir + "/.beads/formulas"
 }
 
 // harnessRunner adapts harness drivers to the symphony AgentRunner seam.
 // One driver belongs to one issue workspace. Pi reopens the stable backend
 // session; ACP currently creates a new conversation after process retirement.
 type harnessRunner struct {
-	name string
-	live *liveView
-	cfg  *config.Config
+	name     string
+	live     *liveView
+	cfg      *config.Config
+	workflow func() *symphony.Workflow
 
 	// persist records an agent process group id onto the session's
 	// latest attempt bead for crash recovery; nil disables the seam.
@@ -176,6 +187,14 @@ func (sd *supervisedDriver) recordEvent(ev harness.Event, log *slog.Logger) {
 	if sd.onEvent != nil {
 		sd.onEvent(ev)
 	}
+	switch event := ev.(type) {
+	case harness.TurnStartedEvent:
+		log.Info("agent turn started", "session_id", event.SessionID, "thread_id", event.ThreadID, "turn_id", event.TurnID, "pgid", event.PGID)
+	case harness.TokenUsageEvent:
+		log.Debug("agent token usage", "session_id", event.Stats.TurnSessionID(), "total_tokens", event.Stats.TotalTokens)
+	case harness.RateLimitsEvent:
+		log.Debug("agent rate limits", "bucket", event.Snapshot.ID, "reached_type", event.Snapshot.ReachedType)
+	}
 	if msg, ok := ev.(harness.MessageCompletedEvent); ok && msg.Role == "assistant" && msg.Text != "" {
 		sd.mu.Lock()
 		sd.lastAssistant = msg.Text
@@ -233,15 +252,16 @@ func (r *harnessRunner) RunTurn(ctx context.Context, req symphony.TurnRequest) (
 		return symphony.TurnResult{Exit: symphony.TurnFailure}, err
 	}
 	name, cfg := r.harnessFor(req)
+	isPi := cfg.Profile(name).Driver == "pi"
 	backend := backendKey(name, cfg)
-	foreign := req.ThreadID != "" && ((req.ThreadHarness != "" && req.ThreadHarness != backend) || (name != "pi" && req.ThreadID == sessionIDFor(req.SessionID)))
+	foreign := req.ThreadID != "" && ((req.ThreadHarness != "" && req.ThreadHarness != backend) || (!isPi && req.ThreadID == sessionIDFor(req.SessionID)))
 	if foreign {
 		if req.Turn > 1 {
 			return symphony.TurnResult{Exit: symphony.TurnFailure}, symphony.ErrRestartFromFullPrompt
 		}
 		logging.Default().Warn("harness changed; starting from the full task prompt", "issue", req.SessionID)
 		req.ThreadID = ""
-		if name == "pi" {
+		if isPi {
 			req.ThreadID = sessionIDFor(req.SessionID) + "-" + rand.Text()
 		}
 	}
@@ -251,7 +271,7 @@ func (r *harnessRunner) RunTurn(ctx context.Context, req symphony.TurnRequest) (
 	}
 
 	err = sd.drv.Start(ctx)
-	if err != nil && ctx.Err() == nil && req.Turn == 1 && req.ThreadID != "" && (errors.Is(err, acpdrv.ErrSessionNotFound) || errors.Is(err, acpdrv.ErrResumeNotSupported)) {
+	if threadUnavailable(err) && ctx.Err() == nil && req.Turn == 1 && req.ThreadID != "" {
 		// Reconstruct at a full-prompt boundary; a continuation fragment cannot replace lost context.
 		logging.Default().Warn("saved conversation unavailable; reconstructing from the full task prompt", "issue", req.SessionID, "thread", req.ThreadID, "error", err)
 		r.retire(req.SessionID, sd)
@@ -262,7 +282,7 @@ func (r *harnessRunner) RunTurn(ctx context.Context, req symphony.TurnRequest) (
 		}
 	}
 	if err != nil {
-		if req.Turn > 1 && (errors.Is(err, acpdrv.ErrSessionNotFound) || errors.Is(err, acpdrv.ErrResumeNotSupported)) {
+		if req.Turn > 1 && threadUnavailable(err) {
 			return symphony.TurnResult{Exit: symphony.TurnFailure}, symphony.ErrRestartFromFullPrompt
 		}
 		return symphony.TurnResult{Exit: symphony.TurnFailure}, err
@@ -272,7 +292,7 @@ func (r *harnessRunner) RunTurn(ctx context.Context, req symphony.TurnRequest) (
 		return symphony.TurnResult{Exit: symphony.TurnFailure}, err
 	}
 	thread := sessionIDFor(req.SessionID)
-	if name == "pi" {
+	if isPi {
 		if req.ThreadID != "" {
 			thread = req.ThreadID
 		}
@@ -398,6 +418,12 @@ func deadOutcome(kind harness.OutcomeKind) bool {
 	}
 }
 
+func threadUnavailable(err error) bool {
+	return errors.Is(err, acpdrv.ErrSessionNotFound) ||
+		errors.Is(err, acpdrv.ErrResumeNotSupported) ||
+		errors.Is(err, appserver.ErrThreadUnavailable)
+}
+
 // newDriver constructs the configured harness driver bound to one issue's
 // workspace and derived session id, wiring the persist seam so the process
 // group id lands on the session's attempt bead before Start returns.
@@ -407,22 +433,55 @@ func (r *harnessRunner) newDriver(req symphony.TurnRequest) (harness.Driver, err
 		sess = req.ThreadID
 	}
 	name, cfg := r.harnessFor(req)
+	if cfg == nil {
+		cfg = &config.Config{Harness: name}
+	}
+	profile := cfg.Profile(name)
 	persist := r.persistFor(req.SessionID)
-	// Loop dispatch is top-level: supervised agents run at depth 1 so the
-	// MCP server's recursion pre-check sees them and refuses their spawns.
-	env := append(os.Environ(), mcp.DepthEnvVar+"=1")
+	env := agentEnvironment(profile.Env, cfg.Git)
 	stderr := agentStderr{log: logging.Default().With("session", sess)}
-	if name == "pi" {
-		return pidrv.New(pidrv.Options{SessionID: sess, Dir: req.Workspace, Env: env, Logger: logging.Default(), Stderr: stderr, Persist: persist, SilenceAfter: silenceTimeout(cfg), MaxRun: turnTimeout(cfg), ProbeWindow: cfg.Supervisor.ProbeWindow}), nil
+	if r.workflow != nil {
+		wf := r.workflow()
+		command, childEnv := symphonyChildEnvironment(wf, env)
+		return appserver.New(appserver.Options{
+			Argv: []string{"bash", "-lc", command}, Dir: req.Workspace,
+			Env: childEnv, Stderr: stderr, ThreadID: req.ThreadID, ReadTimeout: wf.CodexReadTimeout,
+			SilenceAfter: wf.CodexStallTimeout, TurnSilenceAfter: wf.CodexTurnTimeout,
+		})
+	}
+	if profile.Driver == "pi" {
+		argv, err := HarnessCommand(cfg)
+		if err != nil {
+			return nil, err
+		}
+		return pidrv.New(pidrv.Options{Path: argv[0], Args: argv[1:], SessionID: sess, Dir: req.Workspace, Env: env, Logger: logging.Default(), Stderr: stderr, Persist: persist, SilenceAfter: silenceTimeout(cfg), MaxRun: turnTimeout(cfg), ProbeWindow: cfg.Supervisor.ProbeWindow}), nil
 	}
 	argv, err := launchCommand(cfg)
 	if err != nil {
 		return nil, err
 	}
-	if len(cfg.ACP.Command) == 0 {
+	if profile.Driver == "codex-app-server" {
+		return appserver.New(appserver.Options{
+			Argv: argv, Dir: req.Workspace, Env: env, ThreadID: req.ThreadID,
+			Stderr: stderr, Persist: persist, SilenceAfter: silenceTimeout(cfg), MaxRun: turnTimeout(cfg),
+		})
+	}
+	if len(profile.Command) == 0 {
 		env = runtimeEnv(argv, env)
 	}
 	return acpdrv.New(acpdrv.Options{SessionID: req.ThreadID, Argv: argv, Dir: req.Workspace, Env: env, Logger: logging.Default(), Stderr: stderr, Persist: persist, SilenceAfter: silenceTimeout(cfg), MaxRun: turnTimeout(cfg)})
+}
+
+func agentEnvironment(overrides []string, identity config.GitIdentity) []string {
+	env := os.Environ()
+	if identity.Name != "" {
+		env = append(env, "GIT_AUTHOR_NAME="+identity.Name, "GIT_COMMITTER_NAME="+identity.Name)
+	}
+	if identity.Email != "" {
+		env = append(env, "GIT_AUTHOR_EMAIL="+identity.Email, "GIT_COMMITTER_EMAIL="+identity.Email)
+	}
+	// Supervised agents run at depth 1 so the MCP server refuses nested spawns.
+	return append(append(env, overrides...), mcp.DepthEnvVar+"=1")
 }
 
 // persistFor binds the runner's persist seam to one issue. It returns nil
@@ -585,22 +644,25 @@ func turnTimeout(cfg *config.Config) time.Duration    { return cfg.Supervisor.Tu
 
 // HarnessCommand resolves the configured backend launch argv without invoking a shell.
 func HarnessCommand(cfg *config.Config) ([]string, error) {
-	switch cfg.Harness {
-	case "", "pi":
+	profile := cfg.Profile(cfg.Harness)
+	if len(profile.Command) > 0 {
+		return append([]string(nil), profile.Command...), nil
+	}
+	switch profile.Driver {
+	case "pi":
 		return []string{"pi"}, nil
 	case "codex":
 		return acpdrv.Lookup("codex")
+	case "codex-app-server":
+		return []string{"codex", "app-server"}, nil
 	case "acp":
-		if len(cfg.ACP.Command) > 0 {
-			return append([]string(nil), cfg.ACP.Command...), nil
-		}
 		agent := cfg.ACP.Agent
 		if agent == "" {
 			agent = "opencode"
 		}
 		return acpdrv.Lookup(agent)
 	default:
-		return nil, fmt.Errorf("unknown harness %q; choose pi, codex, or acp", cfg.Harness)
+		return nil, fmt.Errorf("unknown harness %q; choose pi, codex, acp, or codex-app-server", cfg.Harness)
 	}
 }
 
@@ -613,7 +675,7 @@ func CheckHarness(cfg *config.Config) error {
 		if err != nil {
 			return err
 		}
-		if len(one.ACP.Command) > 0 {
+		if len(one.Profile(name).Command) > 0 {
 			continue
 		}
 		if err := checkAdapterRuntime(argv); err != nil {
@@ -640,13 +702,16 @@ func (r *harnessRunner) harnessFor(req symphony.TurnRequest) (string, *config.Co
 
 // backendKey keeps saved conversations attached to their originating agent command.
 func backendKey(name string, cfg *config.Config) string {
-	if name != "acp" || cfg == nil {
+	if cfg == nil || (name != "acp" && cfg.HarnessProfiles[name].Driver == "") {
 		return name
 	}
 	argv, err := HarnessCommand(cfg)
 	if err != nil {
 		return name
 	}
+	if profile, named := cfg.HarnessProfiles[name]; named {
+		argv = append([]string{profile.Driver}, argv...)
+	}
 	sum := sha256.Sum256([]byte(strings.Join(argv, "\x00")))
-	return fmt.Sprintf("acp:%x", sum[:8])
+	return fmt.Sprintf("%s:%x", name, sum[:8])
 }

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/andrew-bierman/lambe/internal/config"
+	"github.com/andrew-bierman/lambe/internal/daemon"
 )
 
 const (
@@ -135,7 +136,7 @@ var plistTemplate = template.Must(template.New("plist").Funcs(template.FuncMap{"
         <string>{{xml .Config}}</string>
     </array>
     <!-- launchd starts jobs with a minimal PATH; without this the daemon
-         cannot find bd or the agent harness. -->
+         cannot find the task-store or agent executable. -->
     <key>EnvironmentVariables</key>
     <dict>
         <key>PATH</key>
@@ -335,17 +336,26 @@ func serviceInstall(ctx context.Context, e sysEnv, out io.Writer, mgr, root, con
 	if resolved, err := filepath.EvalSymlinks(bin); err == nil {
 		bin = resolved
 	}
-	cfgPath := configFile
-	if cfgPath == "" {
-		cfgPath = config.DefaultPath()
-	}
-	if cfgPath, err = filepath.Abs(cfgPath); err != nil {
+	cfgPath, err := cliConfigPath(configFile)
+	if err != nil {
 		return err
 	}
-	if _, err := os.Stat(cfgPath); err != nil && !dryRun { // #nosec G703 -- operator-supplied config path
+	if cfgPath == "" {
+		cfgPath, err = filepath.Abs(config.DefaultPath())
+		if err != nil {
+			return err
+		}
+	}
+	var cfg *config.Config
+	if _, err := os.Stat(cfgPath); err == nil { // #nosec G703 -- operator-supplied config path
+		cfg, err = config.Load(config.Options{File: cfgPath})
+		if err != nil {
+			return fmt.Errorf("config %s: %w", cfgPath, err)
+		}
+	} else if !dryRun || !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("config %s: %w; run `lambe init` first (or pass -config FILE)", cfgPath, err)
 	}
-	unit, err := renderUnit(mgr, unitParams{Binary: bin, Config: cfgPath, Path: servicePATH(e.Home), Log: e.logPath(), Label: e.unitName("launchd"), StateDir: os.Getenv("LAMBE_STATE_DIR")})
+	unit, err := renderUnit(mgr, unitParams{Binary: bin, Config: cfgPath, Path: servicePATH(e.Home, cfg), Log: e.logPath(), Label: e.unitName("launchd"), StateDir: os.Getenv("LAMBE_STATE_DIR")})
 	if err != nil {
 		return err
 	}
@@ -442,12 +452,12 @@ func serviceUninstall(ctx context.Context, e sysEnv, out io.Writer, mgr, root st
 // copy of the installer's PATH (which carries session-specific temp
 // directories): just the system and user bin directories, plus wherever the
 // tools the daemon shells out to are installed right now.
-func servicePATH(home string) string {
+func servicePATH(home string, cfg *config.Config) string {
 	dirs := []string{filepath.Join(home, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"}
 	if shims := filepath.Join(home, ".local", "share", "mise", "shims"); dirExists(shims) {
 		dirs = append(dirs, shims)
 	}
-	for _, tool := range []string{"bd", "pi", "codex", "node", "git", "gh"} {
+	for _, tool := range serviceTools(cfg) {
 		if p, err := exec.LookPath(tool); err == nil {
 			dirs = append(dirs, filepath.Dir(p))
 		}
@@ -461,6 +471,35 @@ func servicePATH(home string) string {
 		}
 	}
 	return strings.Join(uniq, string(os.PathListSeparator))
+}
+
+func serviceTools(cfg *config.Config) []string {
+	tools := []string{"codex", "node", "git", "gh"}
+	if cfg == nil {
+		return append(tools, "bd", "pi", "codex-acp")
+	}
+	for _, name := range cfg.Harnesses() {
+		harness := *cfg
+		harness.Harness = name
+		if argv, err := daemon.HarnessCommand(&harness); err == nil {
+			tools = append(tools, argv[0])
+		}
+	}
+	for _, source := range cfg.Trackers {
+		if source.Type == "command" {
+			executable := source.Command[0]
+			if strings.ContainsRune(executable, filepath.Separator) && !filepath.IsAbs(executable) {
+				executable = filepath.Join(source.Path, executable)
+			}
+			tools = append(tools, executable)
+		} else {
+			tools = append(tools, "bd")
+		}
+	}
+	if len(cfg.WakeCommand) > 0 {
+		tools = append(tools, cfg.WakeCommand[0])
+	}
+	return tools
 }
 
 func dirExists(p string) bool {

@@ -145,7 +145,7 @@ func (h health) label(narrow bool) string {
 
 // bannerWanted reports whether the dashboard has room for, and needs, a banner.
 func (m *Model) bannerWanted() bool {
-	return m.height >= 8 && !m.health(m.clock()).healthy()
+	return !m.snapshotOnly && m.height >= 8 && !m.health(m.clock()).healthy()
 }
 
 // syncHealth re-lays-out when the banner appears or disappears; the snapshot

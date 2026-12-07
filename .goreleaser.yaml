@@ -110,7 +110,7 @@ homebrew_casks:
     directory: Casks
     ids: [lambe]
     homepage: https://github.com/andrew-bierman/lambe
-    description: Supervisor that runs coding agents against a Beads tracker
+    description: Keep your coding agents working. Know when the work is actually done.
     license: GPL-3.0-or-later
     repository:
       owner: andrew-bierman
@@ -123,8 +123,6 @@ homebrew_casks:
       name: andrew-bierman
       email: 94939237+andrew-bierman@users.noreply.github.com
     commit_msg_template: "🔖 lambe {{ .Tag }}"
-    dependencies:
-      - formula: beads
     hooks:
       post:
         # The binary is unsigned (not notarized): without this Gatekeeper reports
@@ -138,5 +136,5 @@ homebrew_casks:
       zsh: completions/lambe.zsh
       fish: completions/lambe.fish
     caveats: |
-      lambe drives the Beads tracker through its `bd` binary (formula: beads).
+      For the default Beads task store, install the beads formula.
       Next: lambe init && lambe doctor && lambe service install

@@ -2,6 +2,7 @@ package symphony
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -103,12 +104,143 @@ func TestWorkflowRejectsInvalidConcurrency(t *testing.T) {
 
 func TestWorkflowReadsStandardAgentSettings(t *testing.T) {
 	t.Parallel()
-	wf, err := ParseWorkflow([]byte("---\nagent:\n  max_concurrent_agents: 3\n  max_turns: 7\n---\nwork"), fixedEnv(nil))
+	wf, err := ParseWorkflow([]byte(`---
+agent:
+  max_concurrent_agents: 3
+  max_turns: 7
+  max_concurrent_agents_by_state:
+    " In Review ": 2
+    Ignored: -1
+    Invalid: text
+---
+work`), fixedEnv(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if wf.MaxConcurrentAgents != 3 || wf.MaxTurns != 7 {
 		t.Fatalf("agent settings = %+v", wf)
+	}
+	if got := wf.MaxConcurrentAgentsByState; len(got) != 1 || got["in review"] != 2 {
+		t.Fatalf("state limits = %v, want map[in review:2]", got)
+	}
+}
+
+func TestPerStateLimitUsesRefreshedWorkerStates(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, "work {{ issue }}")
+	if err := os.WriteFile(f.wfPath, []byte(`---
+agent:
+  max_concurrent_agents: 3
+  max_concurrent_agents_by_state:
+    review: 1
+---
+work {{ issue }}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.loader.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	f.tr.issues["i-1"] = tracker.Issue{ID: "i-1", Identifier: "i-1", Status: tracker.StatusReady, State: " Review "}
+	f.tr.issues["i-2"] = tracker.Issue{ID: "i-2", Identifier: "i-2", Status: tracker.StatusReady, State: "REVIEW"}
+	f.tr.issues["i-3"] = tracker.Issue{ID: "i-3", Identifier: "i-3", Status: tracker.StatusReady, State: "build"}
+	f.loop.Runner = turnFunc(func(ctx context.Context, _ TurnRequest) (TurnResult, error) {
+		<-ctx.Done()
+		return TurnResult{Exit: TurnCanceled}, ctx.Err()
+	})
+	if err := f.loop.Loop.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"i-1": "lambe", "i-2": "", "i-3": "lambe"} {
+		if issue, _ := f.tr.get(id); issue.Assignee != want {
+			t.Errorf("%s owner = %q, want %q", id, issue.Assignee, want)
+		}
+	}
+	f.tr.mu.Lock()
+	issue := f.tr.issues["i-1"]
+	issue.State = "build"
+	f.tr.issues["i-1"] = issue
+	f.tr.mu.Unlock()
+	if err := f.loop.Loop.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if issue, _ := f.tr.get("i-2"); issue.Assignee != "lambe" {
+		t.Fatalf("refresh did not free the review slot: %+v", issue)
+	}
+}
+
+type stateChangingTracker struct {
+	*fakeTracker
+	failRelease bool
+}
+
+func (tr *stateChangingTracker) Claim(ctx context.Context, id string) (tracker.Issue, error) {
+	issue, err := tr.fakeTracker.Claim(ctx, id)
+	if err == nil && id == "i-2" {
+		issue.State = "review"
+		tr.mu.Lock()
+		tr.issues[id] = issue
+		tr.mu.Unlock()
+	}
+	return issue, err
+}
+
+func (tr *stateChangingTracker) Release(ctx context.Context, id string) error {
+	if id == "i-2" && tr.failRelease {
+		return errors.New("release temporarily unavailable")
+	}
+	return tr.fakeTracker.Release(ctx, id)
+}
+
+func TestClaimTransitionIntoFullStateReleasesBeforeMoreClaims(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, "work {{ issue }}")
+	if err := os.WriteFile(f.wfPath, []byte(`---
+agent:
+  max_concurrent_agents_by_state:
+    review: 1
+---
+work {{ issue }}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.loader.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	f.tr.issues["i-1"] = tracker.Issue{ID: "i-1", Identifier: "i-1", Status: tracker.StatusReady, State: "review"}
+	f.tr.issues["i-2"] = tracker.Issue{ID: "i-2", Identifier: "i-2", Status: tracker.StatusReady, State: "todo"}
+	f.tr.issues["i-3"] = tracker.Issue{ID: "i-3", Identifier: "i-3", Status: tracker.StatusReady, State: "build"}
+	tr := &stateChangingTracker{fakeTracker: f.tr, failRelease: true}
+	f.loop.Tracker = tr
+	f.loop.CheckpointDir = filepath.Join(f.dir, "sessions")
+	wf := f.loader.Current()
+	prior := &session{issue: f.tr.issues["i-2"], wf: wf, key: "i-2", attempt: 2, lastGate: "remember"}
+	if err := f.loop.saveCheckpoint(prior, checkpointRetry, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.loop.Runner = turnFunc(func(ctx context.Context, _ TurnRequest) (TurnResult, error) {
+		<-ctx.Done()
+		return TurnResult{Exit: TurnCanceled}, ctx.Err()
+	})
+	for range 2 {
+		if err := f.loop.Loop.Tick(t.Context()); err == nil {
+			t.Fatal("expected operator-visible release failure")
+		}
+		if issue, _ := f.tr.get("i-3"); issue.Assignee != "" {
+			t.Fatal("new work claimed while over-capacity lease could not be released")
+		}
+	}
+	tr.failRelease = false
+	if err := f.loop.Loop.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if issue, _ := f.tr.get("i-2"); issue.Assignee != "" {
+		t.Fatal("over-capacity lease remained held")
+	}
+	saved, err := f.loop.readCheckpoint(f.loop.checkpointPath("i-2"))
+	if err != nil || saved.Phase != checkpointRetry || saved.Attempt != 2 || saved.LastGate != "remember" {
+		t.Fatalf("previous continuation not preserved: %+v, %v", saved, err)
+	}
+	if issue, _ := f.tr.get("i-3"); issue.Assignee != "lambe" {
+		t.Fatal("new work did not resume after over-capacity release")
 	}
 }
 

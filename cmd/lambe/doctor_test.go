@@ -113,6 +113,48 @@ func TestDoctorHealthyStaticSetup(t *testing.T) {
 	}
 }
 
+func TestDoctorChecksCommandTrackerWithoutBeads(t *testing.T) {
+	t.Parallel()
+	f := newDoctorFixture(t, "")
+	must(t, os.Rename(filepath.Join(f.tracker, ".beads"), filepath.Join(f.tracker, ".lambe")))
+
+	const adapter = `IFS= read -r request || exit 1
+case "$request" in
+    *'"method":"capabilities"'*) printf '%s\n' '{"version":1,"result":{}}' ;;
+    *) exit 2 ;;
+esac`
+	command, err := json.Marshal([]string{"/bin/sh", "-c", adapter})
+	must(t, err)
+	data, err := os.ReadFile(f.configPath)
+	must(t, err)
+	cfg := strings.Replace(string(data), "    type: repo\n", "    type: command\n    command: "+string(command)+"\n", 1)
+	must(t, os.WriteFile(f.configPath, []byte(cfg), 0o600)) // #nosec G703 -- test config path created under t.TempDir.
+
+	lookPath := f.env.lookPath
+	f.env.lookPath = func(name string) (string, error) {
+		if name == "bd" {
+			t.Error("doctor checked for bd with a command tracker configured")
+			return "", errors.New("bd unavailable")
+		}
+		return lookPath(name)
+	}
+	var out bytes.Buffer
+	if err := runDoctor([]string{"--json", "--config", f.configPath}, f.env, &out); err != nil {
+		t.Fatalf("doctor: %v\n%s", err, out.String())
+	}
+	var report []checkResult
+	must(t, json.Unmarshal(out.Bytes(), &report))
+	got := statuses(report)
+	for _, name := range []string{"tracker", "gates"} {
+		if got[name] != statusOK {
+			t.Errorf("%s = %q, want ok (all: %v)", name, got[name], got)
+		}
+	}
+	if got["bd"] != "" {
+		t.Errorf("unexpected bd check in command tracker setup: %v", got)
+	}
+}
+
 func TestDoctorFlagsBrokenPieces(t *testing.T) {
 	t.Parallel()
 	f := newDoctorFixture(t, "")

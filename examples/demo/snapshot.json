@@ -1,0 +1,92 @@
+{
+  "UpdatedAt": "2026-12-06T16:30:00Z",
+  "Alive": true,
+  "Runs": [
+    {
+      "IssueID": "demo-42",
+      "Title": "Verify the release build",
+      "Workflow": "release",
+      "Phase": "running",
+      "Attempt": 1,
+      "Turn": 2,
+      "UpdatedAt": "2026-12-06T16:29:52Z",
+      "LastOutputAt": "2026-12-06T16:29:52Z",
+      "Tail": "Resolving the release matrix\n▸ tool bash: go build ./...\n✓ Linux amd64 and arm64 checks passed\n✓ Release archives match the manifest\n… Waiting for the macOS smoke test"
+    },
+    {
+      "IssueID": "demo-43",
+      "Title": "Recheck the artifact checksum",
+      "Workflow": "release",
+      "Phase": "gating",
+      "Attempt": 1,
+      "UpdatedAt": "2026-12-06T16:24:00Z",
+      "LastOutputAt": "2026-12-06T16:24:00Z",
+      "Tail": "Build finished. Verifying the release manifest."
+    },
+    {
+      "IssueID": "demo-44",
+      "Title": "Retry the install smoke test",
+      "Workflow": "release",
+      "Phase": "retry",
+      "Attempt": 2,
+      "UpdatedAt": "2026-12-06T16:29:18Z",
+      "WakeAt": "2026-12-06T16:31:00Z",
+      "LastGate": "The registry timed out during the install smoke test.",
+      "Tail": "Registry timed out. Waiting for the next retry."
+    },
+    {
+      "IssueID": "demo-45",
+      "Title": "Validate the migration",
+      "Workflow": "maintenance",
+      "Phase": "stopped: gate escalation",
+      "Attempt": 3,
+      "UpdatedAt": "2026-12-06T16:25:00Z",
+      "Tail": "Gate failed: the migration snapshot differs from its expected output."
+    },
+    {
+      "IssueID": "demo-47",
+      "Title": "Document the recovery workflow",
+      "Workflow": "maintenance",
+      "Phase": "queued",
+      "UpdatedAt": "2026-12-06T16:26:00Z",
+      "Tail": "Dependencies resolved. Waiting for an agent slot."
+    },
+    {
+      "IssueID": "demo-48",
+      "Title": "Publish migration notes",
+      "Workflow": "maintenance",
+      "Phase": "blocked",
+      "UpdatedAt": "2026-12-06T16:24:00Z",
+      "Tail": "Waiting for demo-45 · Validate the migration."
+    }
+  ],
+  "History": [
+    {
+      "IssueID": "demo-41",
+      "Title": "Publish the changelog",
+      "Workflow": "release",
+      "Phase": "stopped: gate green",
+      "Attempt": 3,
+      "UpdatedAt": "2026-12-06T16:10:00Z",
+      "Tail": "Changelog published."
+    },
+    {
+      "IssueID": "demo-41",
+      "Title": "Publish the changelog",
+      "Workflow": "release",
+      "Phase": "interrupted",
+      "Attempt": 2,
+      "UpdatedAt": "2026-12-06T16:04:00Z",
+      "Tail": "The agent disconnected during the final check."
+    },
+    {
+      "IssueID": "demo-39",
+      "Title": "Close the stale branch",
+      "Workflow": "maintenance",
+      "Phase": "stopped: closed externally",
+      "Attempt": 1,
+      "UpdatedAt": "2026-12-06T13:30:00Z",
+      "Tail": "Issue closed outside Lambe."
+    }
+  ]
+}

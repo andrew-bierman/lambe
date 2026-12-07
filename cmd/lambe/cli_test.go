@@ -44,7 +44,7 @@ func TestHelpAndVersionExitZeroOnStdout(t *testing.T) {
 		{[]string{"logs", "-h"}, "--follow"},
 		{[]string{"enqueue", "-h"}, "--workflow"},
 		{[]string{"enqueue", "-h"}, "--json"},
-		{[]string{"tui", "-h"}, "--demo"},
+		{[]string{"tui", "-h"}, "--config"},
 		{[]string{"mcp", "-h"}, "examples:"},
 		{[]string{"service", "-h"}, "examples:"},
 		{[]string{"service", "status", "-h"}, "examples:"},

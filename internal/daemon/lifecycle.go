@@ -31,6 +31,11 @@ const ShutdownBound = 30 * time.Second
 
 // Options configures one daemon life.
 type Options struct {
+	// SymphonyProfile uses the spec's workflow-owned scheduler and task reads.
+	SymphonyProfile bool
+	// SymphonyInitialWorkflow binds startup tracker and workspace resources to
+	// the workflow settings that selected them.
+	SymphonyInitialWorkflow *symphony.Workflow
 	// Config is the resolved daemon configuration.
 	Config *config.Config
 	// StateDir holds the lock file and workspaces; it is created as needed.
@@ -92,8 +97,8 @@ type Assembly struct {
 	// Reports caches the morning report between ticks for the read-only
 	// HTTP state surface; defaults to an empty cache.
 	Reports *ReportCache
-	// Surface is the Rex adapter run lifecycle events feed; when nil the
-	// daemon detects Rex itself and degrades to a no-op when absent.
+	// Surface receives run lifecycle events. When nil and Rex is enabled,
+	// the daemon detects Rex and degrades to a no-op when absent.
 	Surface *rex.Adapter
 }
 
@@ -122,16 +127,17 @@ type Daemon struct {
 	// cfg is the running configuration. SIGHUP reload swaps it while the
 	// heartbeat, tick, and state-surface goroutines read it, so every reader
 	// goes through config() and opts.Config is only the initial value.
-	cfg     atomic.Pointer[config.Config]
-	asm     Assembly
-	log     *slog.Logger
-	lock    *StateLock
-	cancel  context.CancelFunc
-	runCtx  context.Context
-	primary tracker.Tracker
-	loop    Ticker
-	flusher Flusher
-	poking  atomic.Bool
+	cfg      atomic.Pointer[config.Config]
+	asm      Assembly
+	log      *slog.Logger
+	lock     *StateLock
+	cancel   context.CancelFunc
+	runCtx   context.Context
+	primary  tracker.Tracker
+	loop     Ticker
+	workflow *symphony.Loader
+	flusher  Flusher
+	poking   atomic.Int32
 	// cycleMu serializes cycles: the Symphony loop requires one tick at a
 	// time, so the poke path must never interleave with (or run beside) a
 	// tick cycle.
@@ -222,7 +228,7 @@ func New(opts Options) (*Daemon, error) {
 		log = slog.Default()
 	}
 
-	asm, err := assemble(opts.Wire, log)
+	asm, err := assemble(opts.Wire, log, opts.Config.RexEnabled)
 	if err != nil {
 		return nil, err
 	}
@@ -234,7 +240,7 @@ func New(opts Options) (*Daemon, error) {
 }
 
 // assemble runs the Wire hook and fills every seam it left unset.
-func assemble(wire func(*Assembly) error, log *slog.Logger) (Assembly, error) {
+func assemble(wire func(*Assembly) error, log *slog.Logger, rexEnabled bool) (Assembly, error) {
 	asm := Assembly{
 		Runner: placeholderRunner{},
 		Gates:  placeholderGates{},
@@ -262,7 +268,7 @@ func assemble(wire func(*Assembly) error, log *slog.Logger) (Assembly, error) {
 	if asm.Supervisor == nil {
 		asm.Supervisor = asm.Children
 	}
-	if asm.Surface == nil {
+	if rexEnabled && asm.Surface == nil {
 		av := rex.Detector{Env: os.Getenv, Runner: execCommand}.Detect(context.Background())
 		if av.Available {
 			asm.Surface = rex.NewAdapter(av, rex.NewShellClient(execCommand), os.Stdout)
@@ -274,8 +280,8 @@ func assemble(wire func(*Assembly) error, log *slog.Logger) (Assembly, error) {
 	return asm, nil
 }
 
-// Trackers opens the configured trackers as shell-transport locals over bd,
-// unless the assembly supplied its own. The first tracker is primary: it
+// Trackers opens the configured task stores unless the assembly supplied
+// its own. The first tracker is primary: it
 // backs recovery, heartbeats, dispatch, and status.
 func (d *Daemon) trackers(ctx context.Context) ([]tracker.Tracker, error) {
 	if len(d.asm.Trackers) > 0 {
@@ -290,7 +296,7 @@ func (d *Daemon) trackers(ctx context.Context) ([]tracker.Tracker, error) {
 	})
 	var trackers []tracker.Tracker
 	for _, t := range d.config().Trackers {
-		local, err := tracker.NewLocal(d.opts.BdBin, t.Path, d.opts.Actor)
+		local, err := OpenTracker(t, d.opts.BdBin, d.opts.Actor)
 		if err != nil {
 			return nil, fmt.Errorf("open tracker %s: %w", t.Name, err)
 		}
@@ -381,7 +387,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 			d.cycleMu.Unlock()
 		}
 	}()
-	d.recoverOrphans(runCtx, primary)
+	if !d.opts.SymphonyProfile {
+		d.recoverOrphans(runCtx, primary)
+	}
 
 	var orphans *symphony.OrphanRegistry
 	if d.opts.WorkflowPath != "" {
@@ -392,7 +400,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 
 	starting = false
 	d.cycleMu.Unlock()
-	d.startBackground(runCtx, primary, orphans)
+	if !d.opts.SymphonyProfile {
+		d.startBackground(runCtx, primary, orphans)
+	}
 	d.logRunning(len(trackers))
 	ticksDone := d.startTicks(runCtx)
 	return d.serve(ctx, sig, ticksDone)
@@ -401,6 +411,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 // lockName is the single-instance lock file name for this life.
 func (d *Daemon) lockName() string {
 	if d.opts.LockName == "" {
+		if trackers := d.opts.Config.Trackers; len(trackers) > 0 && trackers[0].Type == "command" {
+			return InstanceLockName(d.opts.Config)
+		}
 		return "lambe.lock"
 	}
 	return d.opts.LockName
@@ -452,16 +465,77 @@ func (d *Daemon) logRunning(trackerCount int) {
 	d.log.Info("lambe daemon running", runningAttrs...)
 }
 
-// startTicks runs the tick loop until runCtx ends; the returned channel closes
-// when it has exited.
+// startTicks runs periodic ticks and task-store notifications until runCtx ends.
 func (d *Daemon) startTicks(runCtx context.Context) <-chan struct{} {
+	cfg := d.config()
 	ticksDone := make(chan struct{})
 	go func() {
 		defer close(ticksDone)
-		RunTicks(runCtx, time.Duration(d.config().Supervisor.TickSeconds)*time.Second,
-			d.tickCycle)
+		var wake sync.WaitGroup
+		if !d.opts.SymphonyProfile && len(cfg.WakeCommand) != 0 && len(cfg.Trackers) != 0 {
+			wake.Go(func() {
+				d.watchWakeCommand(runCtx, cfg.Trackers[0].Path, cfg.WakeCommand)
+			})
+		}
+		if d.opts.SymphonyProfile {
+			retries, _ := d.loop.(symphonyRetrySchedule)
+			runSymphonyTicks(runCtx, func() time.Duration {
+				return d.workflow.Current().PollInterval
+			}, retries, d.tickCycle)
+		} else {
+			RunTicks(runCtx, time.Duration(cfg.Supervisor.TickSeconds)*time.Second, d.tickCycle)
+		}
+		wake.Wait()
 	}()
 	return ticksDone
+}
+
+type symphonyRetrySchedule interface {
+	Wakeups() <-chan struct{}
+	NextRetryAt() (time.Time, bool)
+}
+
+// Run due retries independently of the state-list polling cadence. Worker
+// completion is only a signal to collect; the scheduler still owns every tick.
+func runSymphonyTicks(ctx context.Context, interval func() time.Duration, retries symphonyRetrySchedule, cycle func(context.Context)) {
+	var wakeups <-chan struct{}
+	if retries != nil {
+		wakeups = retries.Wakeups()
+	}
+	cycle(ctx)
+	lastCycle := time.Now()
+	lastPoll := lastCycle
+	for ctx.Err() == nil {
+		nextPoll := lastPoll.Add(interval())
+		next := nextPoll
+		if retries != nil {
+			if deadline, ok := retries.NextRetryAt(); ok {
+				if !deadline.After(lastCycle) {
+					// Invalid workflows and unavailable trackers can leave an
+					// overdue retry queued. Avoid polling it in a tight loop.
+					deadline = lastCycle.Add(symphony.ContinuationRetry)
+				}
+				if deadline.Before(next) {
+					next = deadline
+				}
+			}
+		}
+		timer := time.NewTimer(time.Until(next))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-wakeups:
+			timer.Stop()
+		case <-timer.C:
+		}
+		periodic := !time.Now().Before(nextPoll)
+		cycle(ctx)
+		lastCycle = time.Now()
+		if periodic {
+			lastPoll = lastCycle
+		}
+	}
 }
 
 // serve blocks until ctx ends or a terminating signal arrives, then runs the
@@ -565,12 +639,23 @@ func loopbackHost(addr net.Addr) string {
 // tick read. An invalid reload is logged and the running configuration
 // stays in force.
 func (d *Daemon) reload() {
+	if d.opts.SymphonyProfile {
+		if d.workflow != nil {
+			if err := d.workflow.Reload(); err != nil {
+				d.log.Warn("workflow reload rejected", "error", err)
+			}
+		}
+		return
+	}
 	d.log.Info("reload requested")
 	if d.opts.ConfigPath == "" {
 		d.log.Warn("reload skipped: no config file path known")
 		return
 	}
 	cfg, err := config.Load(config.Options{File: d.opts.ConfigPath})
+	if err == nil && !sameTrackerConfig(d.config().Trackers, cfg.Trackers) {
+		err = errors.New("task-store changes require a daemon restart")
+	}
 	if err != nil {
 		d.log.Error("config reload rejected, keeping running config",
 			"category", CategoryUnknown, "error", err)
@@ -748,6 +833,10 @@ func (d *Daemon) refreshReport(ctx context.Context) {
 	if d.primary == nil {
 		return
 	}
+	if d.opts.SymphonyProfile {
+		d.refreshSymphonyQueue(ctx)
+		return
+	}
 	labels, routeLabels := queueLanes(d.config())
 	rep, err := BuildReport(ctx, d.primary, labels, routeLabels)
 	if err != nil {
@@ -757,18 +846,48 @@ func (d *Daemon) refreshReport(ctx context.Context) {
 	d.asm.Reports.Store(rep)
 }
 
+const (
+	pokeIdle int32 = iota
+	pokeRunning
+	pokePending
+)
+
 // poke is the advisory refresh behind the HTTP state surface: it runs one
 // immediate pull → tick → flush → push → report-refresh cycle in the
 // background. Overlapping pokes collapse; a poke never blocks its caller.
 func (d *Daemon) poke() bool {
-	if !d.poking.CompareAndSwap(false, true) {
+	if !d.poking.CompareAndSwap(pokeIdle, pokeRunning) {
 		return false
 	}
 	go func() {
-		defer d.poking.Store(false)
-		d.cycle(d.runCtx, "poke", true)
+		for {
+			d.cycle(d.runCtx, "poke", true)
+			if d.poking.CompareAndSwap(pokeRunning, pokeIdle) {
+				return
+			}
+			d.poking.Store(pokeRunning)
+		}
 	}()
 	return true
+}
+
+// scheduleDispatch retains one scan for a task change that arrives during a
+// refresh, which may already have read the dispatch front.
+func (d *Daemon) scheduleDispatch() {
+	for d.runCtx.Err() == nil {
+		switch d.poking.Load() {
+		case pokeIdle:
+			if d.poke() {
+				return
+			}
+		case pokeRunning:
+			if d.poking.CompareAndSwap(pokeRunning, pokePending) {
+				return
+			}
+		case pokePending:
+			return
+		}
+	}
 }
 
 // execCommand runs one command and returns its stdout, exit code, and

@@ -110,7 +110,8 @@ func (l *Loop) readCheckpoint(path string) (checkpoint, error) {
 	if err := json.NewDecoder(io.LimitReader(file, 8<<20)).Decode(&saved); err != nil {
 		return saved, err
 	}
-	if saved.Version != 1 || saved.Issue.ID == "" || saved.Key != saved.Issue.ID || saved.Workflow == nil || saved.Workflow.MaxTurns < 1 || saved.Attempt < 0 || saved.Turn < 0 {
+	validKey := saved.Key != "" && saved.Key == l.workspaceKey(saved.Issue)
+	if saved.Version != 1 || saved.Issue.ID == "" || !validKey || saved.Workflow == nil || saved.Workflow.MaxTurns < 1 || saved.Attempt < 0 || saved.Turn < 0 {
 		return saved, fmt.Errorf("invalid session checkpoint %s", path)
 	}
 	if saved.Retry != nil && (saved.Retry.IssueID != saved.Issue.ID || saved.Retry.Kind < RetryFailure || saved.Retry.Kind > RetryGate || saved.Retry.At.IsZero()) {
@@ -181,6 +182,10 @@ func (l *Loop) Restore(ctx context.Context, actor string) error {
 }
 
 func (l *Loop) discoverLegacy(ctx context.Context) error {
+	if l.SymphonyProfile {
+		l.recoveryScan = false
+		return nil
+	}
 	issues, err := l.Tracker.Dispatchable(ctx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusInProgress}})
 	if err != nil {
 		return err
@@ -389,15 +394,16 @@ func (l *Loop) resumeCheckpoint(ctx context.Context, saved checkpoint, look look
 		return true, nil
 	}
 	issue := issues[0]
+	disposition := l.issueDisposition(issue, true)
 	if issue.Assignee != l.recoveryActor {
 		// Relinquish foreign continuation state without touching its workspace or agent.
-		if issue.Assignee != "" || issue.Status == tracker.StatusClosed {
+		if issue.Assignee != "" || disposition == issueTerminal {
 			l.removeCheckpoint(issue.ID)
 		}
 		// Unclaimed ready work goes through the normal guarded claim path.
 		return true, nil
 	}
-	if issue.Status == tracker.StatusClosed {
+	if disposition == issueTerminal {
 		if err := l.stopRecordedAgent(ctx, issue.ID); err != nil {
 			return false, err
 		}
@@ -412,7 +418,16 @@ func (l *Loop) resumeCheckpoint(ctx context.Context, saved checkpoint, look look
 		l.removeCheckpoint(issue.ID)
 		return true, nil
 	}
-	if !StatusActive(issue.Status) {
+	if disposition == issueInactive {
+		if l.SymphonyProfile {
+			if err := l.stopRecordedAgent(ctx, issue.ID); err != nil {
+				return false, err
+			}
+			if !l.releaseSession(ctx, checkpointSession(saved), disposition.reason()) {
+				return false, fmt.Errorf("could not release inactive issue %s", issue.ID)
+			}
+			return true, nil
+		}
 		// Paused work keeps its workspace and continuation; never reopen it.
 		return false, l.stopRecordedAgent(ctx, issue.ID)
 	}

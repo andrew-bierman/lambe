@@ -10,6 +10,7 @@
 # invalid edit is logged and the last-good copy keeps serving. In-flight
 # runs always finish under the revision they claimed.
 hooks:
+  timeout_ms: 60000
   # Runs once, only when the workspace directory is first created.
   # Failure is fatal to creation; creation is retried on a later tick.
   after_create: "git init -q . || true"
@@ -21,7 +22,6 @@ hooks:
   # Runs before workspace deletion. Failures are ignored; cleanup proceeds.
   before_remove: "echo workspace removed"
 max_turns: 20
-hook_timeout_ms: 60000
 ---
 
 You are an autonomous coding agent working the issue "{{ issue }}".

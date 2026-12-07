@@ -39,7 +39,7 @@ func SanitizeKey(key string) string {
 		}
 	}
 	sanitized := strings.Trim(b.String(), "-")
-	if sanitized == "" {
+	if sanitized == "" || sanitized == "." || sanitized == ".." {
 		sanitized = "issue"
 		changed = true
 	}
@@ -51,6 +51,30 @@ func SanitizeKey(key string) string {
 	}
 	sum := sha256.Sum256([]byte(key))
 	return sanitized + "-" + hex.EncodeToString(sum[:8])
+}
+
+func symphonyWorkspaceKey(identifier, issueID string) string {
+	key := strings.Trim(strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
+			r == '.', r == '_', r == '-':
+			return r
+		default:
+			return '_'
+		}
+	}, identifier), "-")
+	if key == "" || key == "." || key == ".." {
+		key = "issue"
+	}
+	// Leave room for the hash suffixes under the usual 255-byte name limit.
+	key = key[:min(len(key), 200)]
+	if key != identifier {
+		sum := sha256.Sum256([]byte(identifier))
+		key += "_" + hex.EncodeToString(sum[:8])
+	}
+	// Bind the path to the opaque ID even if another task has the same label.
+	issueHash := sha256.Sum256([]byte(issueID))
+	return key + "_" + hex.EncodeToString(issueHash[:16])
 }
 
 // Workspace is one per-issue working directory under the manager's root.
@@ -85,7 +109,7 @@ func NewWorkspaceManager(root string, log *slog.Logger) *WorkspaceManager {
 func (m *WorkspaceManager) dirFor(key string) (string, error) {
 	dir := filepath.Join(m.Root, key)
 	rel, err := filepath.Rel(m.Root, dir)
-	if err != nil || strings.HasPrefix(rel, "..") {
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("workspace path %s escapes root %s", dir, m.Root)
 	}
 	return dir, nil
@@ -101,12 +125,13 @@ func (m *WorkspaceManager) Ensure(ctx context.Context, key string, hooks map[Hoo
 	if err != nil {
 		return nil, err
 	}
-	existed := true
-	if _, statErr := os.Stat(dir); statErr != nil {
-		if !os.IsNotExist(statErr) {
-			return nil, fmt.Errorf("stat workspace: %w", statErr)
-		}
-		existed = false
+	info, statErr := os.Lstat(dir)
+	existed := statErr == nil
+	if existed && !info.IsDir() {
+		return nil, fmt.Errorf("workspace %s is not a directory", dir)
+	}
+	if statErr != nil && !os.IsNotExist(statErr) {
+		return nil, fmt.Errorf("stat workspace: %w", statErr)
 	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, fmt.Errorf("create workspace: %w", err)
@@ -132,6 +157,16 @@ func (m *WorkspaceManager) Remove(ctx context.Context, key string, hooks map[Hoo
 	dir, err := m.dirFor(SanitizeKey(key))
 	if err != nil {
 		return err
+	}
+	info, err := os.Lstat(dir)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("stat workspace: %w", err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("workspace %s is not a directory", dir)
 	}
 	if cmd := hooks[HookBeforeRemove]; cmd != "" {
 		if hookErr := m.RunHook(ctx, HookBeforeRemove, dir, cmd, m.hookTimeout()); hookErr != nil {
