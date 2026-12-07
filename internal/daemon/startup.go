@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 
@@ -19,14 +20,26 @@ import (
 // one startup step; startLoop runs them in the mandated order. It only wires
 // the loop's exported seams — the loop itself is untouched.
 type loopBuilder struct {
-	d          *Daemon
-	runCtx     context.Context
-	primary    tracker.Tracker
-	primaryDir string
-	view       *liveView
-	lockName   string
-	loader     *symphony.Loader
-	loop       *symphony.Loop
+	d             *Daemon
+	runCtx        context.Context
+	primary       tracker.Tracker
+	primaryConfig config.Tracker
+	view          *liveView
+	lockName      string
+	loader        *symphony.Loader
+	loop          *symphony.Loop
+}
+
+// WireSymphony installs the read-only tracker and the Codex app-server for a
+// workflow-owned Symphony daemon.
+func WireSymphony(cfg *config.Config, reader tracker.SymphonyReader, actor string) func(*Assembly) error {
+	return func(asm *Assembly) error {
+		asm.Trackers = []tracker.Tracker{NewSymphonyTracker(reader, actor)}
+		harnessCfg := *cfg
+		harnessCfg.Harness = "codex-app-server"
+		asm.Runner = newHarnessRunner(harnessCfg.Harness, &harnessCfg)
+		return nil
+	}
 }
 
 // startLoop builds the Symphony loop from the workflow file and records it as
@@ -35,13 +48,29 @@ type loopBuilder struct {
 func (d *Daemon) startLoop(runCtx context.Context, primary tracker.Tracker, view *liveView, lockName string) (*symphony.OrphanRegistry, error) {
 	b := &loopBuilder{d: d, runCtx: runCtx, primary: primary, view: view, lockName: lockName}
 	if len(d.config().Trackers) > 0 {
-		b.primaryDir = d.config().Trackers[0].Path
+		b.primaryConfig = d.config().Trackers[0]
 	}
 	var err error
 	if b.loader, err = symphony.NewLoader(d.opts.WorkflowPath, symphony.OSEnv, d.log); err != nil {
 		return nil, fmt.Errorf("load workflow: %w", err)
 	}
+	if d.opts.SymphonyProfile {
+		initial := d.opts.SymphonyInitialWorkflow
+		if initial == nil {
+			initial = b.loader.Current()
+		}
+		if err := b.loader.SetValidator(symphonyReloadValidator(initial)); err != nil {
+			return nil, fmt.Errorf("validate Symphony workflow: %w", err)
+		}
+	}
 	b.newLoop()
+	if d.opts.SymphonyProfile {
+		d.workflow = b.loader
+		b.loop.SymphonyProfile = true
+		if runner, ok := d.asm.Runner.(*harnessRunner); ok {
+			runner.workflow = b.loader.Current
+		}
+	}
 	if cfg := d.config(); cfg != nil {
 		b.loop.DispatchLabels = cfg.Labels
 		if err := b.wireRoutes(cfg.Workflows); err != nil {
@@ -51,10 +80,16 @@ func (d *Daemon) startLoop(runCtx context.Context, primary tracker.Tracker, view
 	b.wireObservers()
 	b.applyTimeouts()
 	orphans := b.loop.Orphans
-	if err := b.restore(); err != nil {
-		return nil, err
+	if d.opts.SymphonyProfile {
+		if err := b.loop.SweepTerminalWorkspaces(runCtx); err != nil {
+			d.log.Warn("Symphony startup workspace sweep failed", "error", err)
+		}
+	} else {
+		if err := b.restore(); err != nil {
+			return nil, err
+		}
+		b.loadFormulas()
 	}
-	b.loadFormulas()
 	d.loop = b.loop
 	go func() {
 		if err := b.loader.Watch(runCtx); err != nil {
@@ -62,6 +97,31 @@ func (d *Daemon) startLoop(runCtx context.Context, primary tracker.Tracker, view
 		}
 	}()
 	return orphans, nil
+}
+
+func symphonyReloadValidator(initial *symphony.Workflow) func(*symphony.Workflow) error {
+	return func(wf *symphony.Workflow) error {
+		if wf.TrackerKind != initial.TrackerKind || !reflect.DeepEqual(wf.TrackerProvider, initial.TrackerProvider) {
+			return errors.New("tracker.kind or tracker.provider changed; restart Symphony to select the new task store")
+		}
+		if wf.WorkspaceRoot != initial.WorkspaceRoot {
+			return errors.New("workspace.root changed; restart Symphony to use the new workspace root")
+		}
+		if wf.TrackerKind != "command" {
+			return errors.New("the Symphony tracker.kind must be command")
+		}
+		if len(wf.TrackerActiveStates) == 0 || len(wf.TrackerTerminalStates) == 0 {
+			return errors.New("the Symphony command tracker needs active_states and terminal_states")
+		}
+		for _, active := range wf.TrackerActiveStates {
+			for _, terminal := range wf.TrackerTerminalStates {
+				if strings.EqualFold(string(active), string(terminal)) {
+					return fmt.Errorf("tracker state %q cannot be both active and terminal", active)
+				}
+			}
+		}
+		return nil
+	}
 }
 
 // newLoop constructs the loop over the machine-filtered tracker and the
@@ -80,6 +140,8 @@ func (b *loopBuilder) newLoop() {
 	workspaceRoot := filepath.Join(d.opts.StateDir, "workspaces")
 	if d.config() != nil && d.config().WorkspaceRoot != "" {
 		workspaceRoot = d.config().WorkspaceRoot
+	} else if b.primaryConfig.Type == "command" {
+		workspaceRoot = filepath.Join(workspaceRoot, strings.TrimSuffix(b.lockName, ".lock"))
 	}
 	spaces := symphony.NewWorkspaceManager(workspaceRoot, d.log)
 	b.loop = symphony.NewLoop(filtered, b.loader, d.asm.Runner, d.asm.Gates, spaces, d.log)
@@ -123,7 +185,7 @@ func (b *loopBuilder) wireRoutes(routes []config.NamedWorkflow) error {
 // the route's gate directory (default: the tracker's formula directory).
 func (b *loopBuilder) prepareWorkflow(routes []config.NamedWorkflow) func(string, symphony.Workflow) (symphony.Workflow, error) {
 	return func(label string, wf symphony.Workflow) (symphony.Workflow, error) {
-		dir := formulaDir(b.primaryDir)
+		dir := b.primaryConfig.FormulasDir()
 		for _, route := range routes {
 			if route.Label == label {
 				wf.Name = route.Name
@@ -191,28 +253,30 @@ func (b *loopBuilder) restore() error {
 	return nil
 }
 
-// loadFormulas loads responsibility formulas from the tracker's conventional
-// .beads/formulas directory and wires the bd materializer so triggers
-// materialize finite issues into the dispatch front.
+// loadFormulas loads responsibility formulas and selects their materializer.
 func (b *loopBuilder) loadFormulas() {
 	d, l := b.d, b.loop
-	dir := filepath.Join(b.primaryDir, ".beads", "formulas")
+	dir := b.primaryConfig.FormulasDir()
 	formulas, err := symphony.LoadFormulas(dir)
 	if err != nil {
 		d.log.Warn("formula loading failed; running without responsibilities", "dir", dir, "error", err)
 		return
 	}
 	l.Formulas = formulas
-	bdBin := d.opts.BdBin
-	if bdBin == "" {
-		if resolved, err := tracker.ResolveBdBin(""); err == nil {
-			bdBin = resolved
+	if command, ok := b.primary.(*tracker.Command); ok {
+		l.Materializer = commandMaterializer{command}
+	} else if b.primaryConfig.Type != "command" {
+		bdBin := d.opts.BdBin
+		if bdBin == "" {
+			if resolved, err := tracker.ResolveBdBin(""); err == nil {
+				bdBin = resolved
+			}
 		}
-	}
-	l.Materializer = &symphony.BeadsMaterializer{
-		Bin: bdBin,
-		Dir: b.primaryDir,
-		Log: d.log,
+		l.Materializer = &symphony.BeadsMaterializer{
+			Bin: bdBin,
+			Dir: b.primaryConfig.Path,
+			Log: d.log,
+		}
 	}
 	if n := len(formulas); n > 0 {
 		d.log.Info("responsibilities loaded", "count", n, "dir", dir)

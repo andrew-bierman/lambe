@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,8 +11,8 @@ import (
 	"strings"
 
 	"github.com/andrew-bierman/lambe/internal/config"
+	"github.com/andrew-bierman/lambe/internal/daemon"
 	"github.com/andrew-bierman/lambe/internal/enqueue"
-	"github.com/andrew-bierman/lambe/internal/tracker"
 )
 
 func runEnqueue(args []string, out io.Writer) error {
@@ -44,9 +45,8 @@ func runEnqueue(args []string, out io.Writer) error {
 	if err := requireLocalTracker(cfg); err != nil {
 		return err
 	}
-	dir := cfg.Trackers[0].Path
 	_, actor := hostIdentity(cfg)
-	local, err := tracker.NewLocal("", dir, actor)
+	local, err := daemon.OpenTracker(cfg.Trackers[0], "", actor)
 	if err != nil {
 		return err
 	}
@@ -72,7 +72,7 @@ func runEnqueue(args []string, out io.Writer) error {
 		}
 		return json.NewEncoder(out).Encode(result)
 	}
-	if _, err := fmt.Fprintf(out, "%s  %s\nWorkflow: %s\nInstructions: %s\nHarness: %s\nGates: %s\n", id, terminalText(plan.Issue.Title), chosen.Name, chosen.Path, cfg.Harness, plan.GateDir); err != nil {
+	if _, err := fmt.Fprintf(out, "%s  %s\nWorkflow: %s\nInstructions: %s\nHarness: %s\nGates: %s\n", id, terminalText(plan.Issue.Title), chosen.Name, chosen.Path, cmp.Or(chosen.Harness, cfg.Harness), plan.GateDir); err != nil {
 		return err
 	}
 	if !*apply {

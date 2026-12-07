@@ -21,9 +21,9 @@ func launchCommand(cfg *config.Config) ([]string, error) {
 	}
 	bin, err := exec.LookPath(argv[0])
 	if err != nil {
-		return nil, fmt.Errorf("cannot find agent executable %q: %w; install the harness or configure acp.command", argv[0], err)
+		return nil, fmt.Errorf("cannot find agent executable %q: %w; install the harness or configure its command", argv[0], err)
 	}
-	if argv[0] != "codex-acp" || len(cfg.ACP.Command) > 0 {
+	if argv[0] != "codex-acp" || len(cfg.Profile(cfg.Harness).Command) > 0 {
 		return argv, nil
 	}
 	if resolved, err := filepath.EvalSymlinks(bin); err == nil && filepath.Base(resolved) == "mise" {
@@ -78,7 +78,8 @@ func runtimeEnv(argv, env []string) []string {
 		return env
 	}
 	env = append([]string(nil), env...)
-	for i, entry := range env {
+	for i := len(env) - 1; i >= 0; i-- {
+		entry := env[i]
 		if strings.HasPrefix(entry, "PATH=") {
 			env[i] = "PATH=" + filepath.Dir(argv[0]) + string(os.PathListSeparator) + strings.TrimPrefix(entry, "PATH=")
 			return env

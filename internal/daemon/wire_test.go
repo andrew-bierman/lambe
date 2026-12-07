@@ -527,6 +527,7 @@ func TestHarnessCommandSelection(t *testing.T) {
 	}{
 		{"pi", config.Config{Harness: "pi"}, []string{"pi"}},
 		{"codex", config.Config{Harness: "codex"}, []string{"codex-acp"}},
+		{"codex-app-server", config.Config{Harness: "codex-app-server"}, []string{"codex", "app-server"}},
 		{"gemini", config.Config{Harness: "acp", ACP: config.ACP{Agent: "gemini"}}, []string{"gemini", "--acp"}},
 		{"custom", config.Config{Harness: "acp", ACP: config.ACP{Command: []string{"my-agent", "argument with spaces"}}}, []string{"my-agent", "argument with spaces"}},
 	} {

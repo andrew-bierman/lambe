@@ -15,7 +15,7 @@
 </div>
 
 Lambe is a supervisor for coding agents. It takes work from your
-[Beads](https://github.com/gastownhall/beads) queue, runs an agent on each
+task queue, runs an agent on each
 task, restarts the ones that stall, and marks a task done only when your
 checks pass.
 
@@ -33,7 +33,7 @@ Lambe is named for Lambeosaurus, a dinosaur whose hollow crest may have amplifie
 - **Stalls and crashes recover.** Lambe notices a silent agent, retries with
   backoff, and resumes from a checkpoint after a restart. After the attempt
   limit, the task goes to a human with the reason attached.
-- **Bring your own tools.** Beads for the queue, [Pi](https://github.com/badlogic/pi-mono/tree/main/packages/coding-agent),
+- **Bring your own tools.** Beads or a task-store adapter for the queue, [Pi](https://github.com/badlogic/pi-mono/tree/main/packages/coding-agent),
   Codex or any [ACP](https://agentclientprotocol.com) agent for the work,
   [Rex](contrib/rex/README.md) or any terminal for watching.
 
@@ -41,18 +41,21 @@ Lambe is named for Lambeosaurus, a dinosaur whose hollow crest may have amplifie
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/andrew-bierman/lambe/master/scripts/install.sh | sh
-lambe init     # from the project that holds your Beads tracker
+lambe init     # from your project, choose a harness and task store
+lambe doctor   # verify the setup before starting
 lambe run      # start the supervisor
 ```
 
-Before `lambe run` you need [`bd`](https://github.com/gastownhall/beads) with a
-tracker (`bd init`), an agent (Pi by default), and a `[gate]` completion check
-in the formula `lambe init` writes. `lambe doctor` lists whatever is missing.
+Install an agent and a task store, then add a `[gate]` completion check to the
+starter formula before running Lambe. The default setup uses Pi and
+[`bd`](https://github.com/gastownhall/beads). You can select another ACP agent
+or supply a [task-store adapter command](docs/TASK-STORE-ADAPTERS.md) during
+init. Run `lambe doctor` after editing the formula.
 
 Other ways to install:
 
 ```sh
-brew install andrew-bierman/tap/lambe        # macOS and Linux (also installs beads)
+brew install andrew-bierman/tap/lambe        # macOS and Linux
 go install github.com/andrew-bierman/lambe/cmd/lambe@latest
 ```
 
@@ -87,17 +90,16 @@ cosign signature when `cosign` is on your PATH) and puts
 read it first? It is [scripts/install.sh](scripts/install.sh), and archives
 are on the [releases page](https://github.com/andrew-bierman/lambe/releases).
 
-Want to look around before setting anything up?
-
-```sh
-lambe tui -demo
-```
-
-The demo runs in memory with sample runs. No tracker, agent, or daemon needed.
-
 ## Tour
 
 ### Terminal dashboard
+
+Try the dashboard with sample tasks using an installed `lambe`. This
+read-only view needs no agent, task store, or daemon.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/andrew-bierman/lambe/master/examples/demo/snapshot.json | lambe tui --snapshot -
+```
 
 `lambe tui` attaches to a running daemon (quitting it leaves the daemon
 running). Queue shows ready, active, and blocked work with live agent output.
@@ -127,9 +129,8 @@ more runs per page, so the dashboard can sit beside your shell.
 
 ### Rex
 
-Rex users can open the dashboard or the demo from the
-command palette, search live and archived runs, and show daemon status as a
-badge. See [Lambe in Rex](contrib/rex/README.md).
+Rex users can open the dashboard from the command palette, search live and
+archived runs, and show daemon status as a badge. See [Lambe in Rex](contrib/rex/README.md).
 
 For a desktop view of Lambe queues, use [Abacus](https://github.com/andrew-bierman/abacus).
 
@@ -139,13 +140,36 @@ For a desktop view of Lambe queues, use [Abacus](https://github.com/andrew-bierm
 | --- | --- | --- |
 | [Pi](https://github.com/badlogic/pi-mono/tree/main/packages/coding-agent) | default | Reopens its saved workspace session after a restart |
 | Codex | `lambe init -harness codex` | Through the [Codex ACP adapter](https://github.com/agentclientprotocol/codex-acp) |
+| Codex app-server | `lambe init --harness codex-app-server` | Direct stdio protocol |
 | Other ACP agents | `harness: acp` | Named agent or explicit argv, for example OpenCode |
 
 Setup details are in [Agent harnesses](docs/REFERENCE.md#agent-harnesses).
 
+## Kick off work from events
+
+Lambe periodically scans the task store. To dispatch sooner, configure a
+`wake_command` that waits for a task-store notification and exits successfully
+when new work may be ready. Lambe then scans using the usual workflow labels
+and claim checks. The command runs in the task-store directory and Lambe
+restarts it after it exits. Its exit status is the notification. Lambe
+resolves relative executable paths from the config directory. Restart
+Lambe to apply a change to the command.
+
+```yaml
+wake_command: [./bin/wait-for-task-event]
+supervisor:
+  tick_seconds: 30
+```
+
+For CI, alerting, or a webhook receiver, the loopback state API can [enqueue an
+existing task into a named workflow](docs/api/state-api.md#post-apiv1enqueue)
+with an idempotency key. A successful enqueue asks the scheduler to run
+immediately. A producer that already updated the task store can instead
+[request a refresh](docs/api/state-api.md#post-apiv1refresh-is-a-mutating-operator-action).
+
 ## Completion gates
 
-Gates live next to your tasks in `.beads/formulas/` and run when the agent
+Gates live in the configured formula directory and run when the agent
 says it is finished. Three kinds ship today: `shell`, `gh:run`, and `gh:pr`.
 A rejected gate counts as a failed attempt and the task is retried.
 [Run a disposable task](docs/OPERATIONS.md#run-a-disposable-task) walks
@@ -153,7 +177,7 @@ through a throwaway tracker, one task, and a shell gate.
 
 ## More than one machine
 
-Lambe claims work through Beads, so two supervisors can share a tracker
+Lambe claims work through the configured task store, so two supervisors can share a tracker
 without taking the same task.
 
 ## FAQ
@@ -186,9 +210,10 @@ the state directory and descriptors are).
 ## How it relates to other projects
 
 - **[Symphony](https://github.com/openai/symphony)** is the specification
-  Lambe implements, pinned to commit `8001b52`. Lambe adds durable state
+  Lambe targets at commit `8001b52`. See the [conformance audit](docs/SYMPHONY.md).
+  Lambe adds durable state
   and claim fencing on top and is not affiliated with OpenAI.
-- **[Beads](https://github.com/gastownhall/beads)** is the task tracker and
+- **[Beads](https://github.com/gastownhall/beads)** is the default task tracker and
   the source of truth for what is queued and claimed.
 - **[Rex](contrib/rex/README.md)** is a terminal multiplexer Lambe integrates
   with. It is optional.

@@ -10,25 +10,36 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/term"
 
+	"github.com/andrew-bierman/lambe/internal/daemon"
 	"github.com/andrew-bierman/lambe/internal/tracker"
 )
 
 // Run starts the dashboard and blocks until the user quits.
-func Run(ctx context.Context, path string, stall time.Duration, trackerPath string, queue func(string) (string, error), readiness func() ([]tracker.ReadinessRow, error), workflows ...QueueWorkflow) error {
+func Run(ctx context.Context, path string, stall time.Duration, trackerPath string, queue func(string) (string, error), readiness func() ([]tracker.ReadinessRow, error), rename func(id, title string) error, workflows ...QueueWorkflow) error {
 	if stall > 0 {
 		stallAfter = stall
 	}
 	model := New(path)
 	model.trackerPath = trackerPath
 	model.queueTask = queue
+	model.renameTask = rename
 	model.readiness = readiness
 	model.sessionContext = ctx
 	model.queueWorkflows = workflows
 	return run(ctx, model)
 }
 
+// RunSnapshot opens a saved snapshot without connecting to a daemon or task
+// store. Keyboard input comes from the terminal, including when stdin is a pipe.
+func RunSnapshot(ctx context.Context, snapshot daemon.LiveSnapshot, alive bool) error {
+	return run(ctx, newSnapshotModel(snapshot, alive))
+}
+
 func run(ctx context.Context, model *Model) error {
 	if !term.IsTerminal(os.Stdout.Fd()) {
+		if model.snapshotOnly {
+			return errors.New("lambe tui --snapshot needs an interactive terminal on stdout")
+		}
 		return errors.New("lambe tui needs an interactive terminal; use `lambe logs -follow` for pipes")
 	}
 	// Resolve the background before bubbletea owns stdin; the query is bounded.
@@ -36,7 +47,11 @@ func run(ctx context.Context, model *Model) error {
 		dark, ok := detectBackground(os.Stdin, os.Stdout, os.Getenv("TERM"), oscBudget)
 		lipgloss.SetHasDarkBackground(dark || !ok) // silent terminal: dark default
 	}
-	p := tea.NewProgram(model, programOptions(ctx)...)
+	opts := programOptions(ctx)
+	if model.snapshotOnly {
+		opts = append(opts, tea.WithInputTTY())
+	}
+	p := tea.NewProgram(model, opts...)
 	if _, err := p.Run(); err != nil {
 		if errors.Is(err, context.Canceled) {
 			return nil

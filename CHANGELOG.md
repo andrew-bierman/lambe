@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Run a workflow-owned Symphony scheduler with the read-only command tracker and Codex app-server using `lambe run --symphony WORKFLOW.md`.
+- Discover local supervisor queues with `lambe global`, create tasks with `n` in the TUI, and rename open, unassigned tasks on supported stores.
+- Choose a detected harness during setup, configure named harness profiles and command task stores, and wake the daemon on task-store notifications.
+- Open a read-only dashboard from a JSON snapshot with `lambe tui --snapshot FILE`.
+
+### Changed
+
+- Rex daemon sessions and badges are opt-in. Run panes distinguish instances that share a task ID, and the demo is available as a standalone JSON snapshot.
+
 ### Removed
 
 - Retired the standalone LambeDash macOS app. Abacus provides the desktop view of Lambe queues.

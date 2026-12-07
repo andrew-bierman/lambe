@@ -84,11 +84,27 @@ type Gate struct {
 	CheckTimeout time.Duration
 }
 
-// Tracker names one Beads source lambe may consult.
+// Tracker names one configured task store.
 type Tracker struct {
-	Name string
-	Type string // "hub" or "repo"
-	Path string
+	Name       string
+	Type       string // "hub", "repo", or "command"
+	Path       string
+	Command    []string
+	FormulaDir string
+}
+
+// FormulasDir resolves the configured formulas directory or the backend default.
+func (t Tracker) FormulasDir() string {
+	if t.FormulaDir != "" {
+		if filepath.IsAbs(t.FormulaDir) {
+			return t.FormulaDir
+		}
+		return filepath.Join(t.Path, t.FormulaDir)
+	}
+	if t.Type == "command" {
+		return filepath.Join(t.Path, ".lambe", "formulas")
+	}
+	return filepath.Join(t.Path, ".beads", "formulas")
 }
 
 // StateAPI configures the optional local HTTP state surface (Symphony
@@ -110,6 +126,12 @@ type ACP struct {
 	Command []string
 }
 
+// GitIdentity overrides the author and committer for agent subprocesses.
+type GitIdentity struct {
+	Name  string
+	Email string
+}
+
 // NamedWorkflow maps a Beads routing label to a workflow file.
 type NamedWorkflow struct {
 	Name    string
@@ -117,14 +139,20 @@ type NamedWorkflow struct {
 	Path    string
 	GateDir string
 	// Harness optionally overrides the top-level harness for this workflow
-	// ("pi", "codex", or "acp"); empty inherits it.
+	// with a built-in harness or a named profile. Empty inherits it.
 	Harness string
 }
 
 // Config is the fully resolved daemon configuration.
 type Config struct {
+	// SymphonyMode selects the workflow-owned profile for this daemon invocation.
+	SymphonyMode bool
+
 	// WorkspaceRoot overrides the per-issue workspace directory; empty uses the state directory.
 	WorkspaceRoot string
+
+	// WakeCommand waits for a task-store change and exits zero to request a scan.
+	WakeCommand []string
 
 	// Machine names this host for dispatch affinity (lambe/machine:<name>
 	// labels). Empty falls back to the hostname's first label; see Identity.
@@ -138,10 +166,13 @@ type Config struct {
 
 	Supervisor Supervisor
 	Gate       Gate
-	// Harness selects "pi", "codex", or a configurable "acp" backend.
-	Harness  string
-	ACP      ACP
-	Trackers []Tracker
+	// Harness selects a built-in driver or a named harness profile.
+	Harness string
+	ACP     ACP
+	Git     GitIdentity
+	// HarnessProfiles maps user-defined names to agent backends.
+	HarnessProfiles map[string]HarnessProfile
+	Trackers        []Tracker
 	// WorkflowPath is the resolved WORKFLOW.md location: an explicit
 	// workflow_path override if set, otherwise the first existing candidate
 	// from DefaultWorkflowPath's search order.
@@ -150,6 +181,8 @@ type Config struct {
 	// StateAPI configures the local HTTP state surface; disabled by
 	// default.
 	StateAPI StateAPI
+	// RexEnabled opts in to daemon-side Rex sessions and status badges.
+	RexEnabled bool
 	// Labels is the opt-in work lane: when non-empty, the daemon claims
 	// only issues that carry every listed label. An empty slice (the
 	// default) dispatches every ready issue, preserving the pre-filter
@@ -241,6 +274,10 @@ func Load(opts Options) (*Config, error) {
 	cfg := &Config{
 		Harness: harness,
 		ACP:     ACP{Agent: k.String("acp.agent")},
+		Git: GitIdentity{
+			Name:  strings.TrimSpace(k.String("git.name")),
+			Email: strings.TrimSpace(k.String("git.email")),
+		},
 		Supervisor: Supervisor{
 			TickSeconds:        k.Int("supervisor.tick_seconds"),
 			AttemptCap:         k.Int("supervisor.attempt_cap"),
@@ -263,6 +300,7 @@ func Load(opts Options) (*Config, error) {
 		Actor:         strings.TrimSpace(k.String("actor")),
 		WorkflowPath:  strings.TrimSpace(k.String("workflow_path")),
 		WorkspaceRoot: strings.TrimSpace(k.String("workspace.root")),
+		RexEnabled:    k.Bool("rex.enable"),
 		StateAPI: StateAPI{
 			Enable: k.Bool("stateapi.enable"),
 			Addr:   strings.TrimSpace(k.String("stateapi.addr")),
@@ -272,39 +310,67 @@ func Load(opts Options) (*Config, error) {
 	if cfg.ACP.Agent == "" {
 		cfg.ACP.Agent = "opencode"
 	}
-	if raw := k.Get("acp.command"); raw != nil {
-		items, ok := raw.([]any)
-		if !ok {
-			return nil, fmt.Errorf("acp.command must be a YAML list of arguments")
+	if raw := k.Get("wake_command"); raw != nil {
+		command, err := commandArgs("wake_command", raw, opts.File)
+		if err != nil {
+			return nil, err
 		}
-		for i, item := range items {
-			arg, ok := item.(string)
-			if !ok || strings.IndexByte(arg, 0) >= 0 || (i == 0 && strings.TrimSpace(arg) == "") {
-				return nil, fmt.Errorf("acp.command[%d] must be a string without NUL (executable must not be empty)", i)
-			}
-			cfg.ACP.Command = append(cfg.ACP.Command, arg)
-		}
-		if len(items) == 0 {
-			return nil, fmt.Errorf("acp.command must contain an executable")
-		}
-		if strings.ContainsRune(cfg.ACP.Command[0], filepath.Separator) && !filepath.IsAbs(cfg.ACP.Command[0]) {
-			base := "."
-			if opts.File != "" {
-				base = filepath.Dir(opts.File)
-			}
-			absolute, err := filepath.Abs(filepath.Join(base, cfg.ACP.Command[0]))
-			if err != nil {
-				return nil, err
-			}
-			cfg.ACP.Command[0] = absolute
-		}
+		cfg.WakeCommand = command
 	}
+	if raw := k.Get("acp.command"); raw != nil {
+		argv, err := commandArgs("acp.command", raw, opts.File)
+		if err != nil {
+			return nil, err
+		}
+		cfg.ACP.Command = argv
+	}
+	profiles, err := loadHarnessProfiles(k, opts.File)
+	if err != nil {
+		return nil, err
+	}
+	cfg.HarnessProfiles = profiles
 
-	for _, raw := range k.Slices("trackers") {
+	for i, raw := range k.Slices("trackers") {
+		var command []string
+		if raw.Exists("command") {
+			items, ok := raw.Get("command").([]any)
+			if !ok {
+				return nil, fmt.Errorf("trackers[%d].command must be a YAML list of strings", i)
+			}
+			for j, item := range items {
+				arg, ok := item.(string)
+				if !ok || strings.ContainsRune(arg, 0) {
+					return nil, fmt.Errorf("trackers[%d].command[%d] must be a string without NUL", i, j)
+				}
+				command = append(command, arg)
+			}
+		}
+		if raw.Exists("formula_dir") {
+			dir, ok := raw.Get("formula_dir").(string)
+			if !ok || strings.TrimSpace(dir) == "" || strings.ContainsRune(dir, 0) {
+				return nil, fmt.Errorf("trackers[%d].formula_dir must be a non-empty path", i)
+			}
+		}
+		kind, path := raw.String("type"), raw.String("path")
+		if kind == "command" && path != "" {
+			if strings.ContainsRune(path, 0) {
+				return nil, fmt.Errorf("trackers[%d].path must be a path without NUL", i)
+			}
+			if opts.File != "" && !filepath.IsAbs(path) {
+				path = filepath.Join(filepath.Dir(opts.File), path)
+			}
+			var err error
+			path, err = filepath.Abs(path)
+			if err != nil {
+				return nil, fmt.Errorf("resolve trackers[%d].path: %w", i, err)
+			}
+		}
 		cfg.Trackers = append(cfg.Trackers, Tracker{
-			Name: raw.String("name"),
-			Type: raw.String("type"),
-			Path: raw.String("path"),
+			Name:       raw.String("name"),
+			Type:       kind,
+			Path:       path,
+			Command:    command,
+			FormulaDir: raw.String("formula_dir"),
 		})
 	}
 
@@ -348,8 +414,8 @@ func Load(opts Options) (*Config, error) {
 			gateDir = filepath.Join(filepath.Dir(opts.File), gateDir)
 		}
 		workflowHarness := strings.TrimSpace(raw.String("harness"))
-		if !validHarness(workflowHarness) && workflowHarness != "" {
-			return nil, fmt.Errorf("workflow %q: harness must be pi, codex, or acp; got %q", name, workflowHarness)
+		if !cfg.hasHarness(workflowHarness) && workflowHarness != "" {
+			return nil, fmt.Errorf("workflow %q: harness must be pi, codex, acp, codex-app-server, or a configured profile; got %q", name, workflowHarness)
 		}
 		workflowNames[name], workflowLabels[label] = true, true
 		cfg.Workflows = append(cfg.Workflows, NamedWorkflow{Name: name, Label: label, Path: path, GateDir: gateDir, Harness: workflowHarness})
@@ -527,7 +593,9 @@ func validIdentityToken(v string) bool {
 	return !strings.ContainsFunc(v, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })
 }
 
-func validHarness(name string) bool { return name == "pi" || name == "codex" || name == "acp" }
+func validHarness(name string) bool {
+	return name == "pi" || name == "codex" || name == "acp" || name == "codex-app-server"
+}
 
 // HarnessFor returns the harness for an issue carrying the given labels: the
 // matching named workflow's override, else the top-level harness.
@@ -572,8 +640,14 @@ func validate(cfg *Config) []error {
 	if !validIdentityToken(cfg.Actor) {
 		errs = append(errs, fmt.Errorf("actor must not contain whitespace or control characters, got %q", cfg.Actor))
 	}
-	if !validHarness(cfg.Harness) {
-		errs = append(errs, fmt.Errorf("harness must be pi, codex, or acp; got %q", cfg.Harness))
+	if !cfg.hasHarness(cfg.Harness) {
+		errs = append(errs, fmt.Errorf("harness must be pi, codex, acp, codex-app-server, or a configured profile; got %q", cfg.Harness))
+	}
+	if strings.ContainsFunc(cfg.Git.Name, unicode.IsControl) {
+		errs = append(errs, fmt.Errorf("git.name must not contain control characters"))
+	}
+	if strings.ContainsFunc(cfg.Git.Email, unicode.IsControl) {
+		errs = append(errs, fmt.Errorf("git.email must not contain control characters"))
 	}
 
 	s := cfg.Supervisor
@@ -641,8 +715,17 @@ func validate(cfg *Config) []error {
 		} else {
 			names[tr.Name] = true
 		}
-		if tr.Type != "hub" && tr.Type != "repo" {
-			errs = append(errs, fmt.Errorf("tracker %q: type must be \"hub\" or \"repo\", got %q", tr.Name, tr.Type))
+		switch tr.Type {
+		case "hub", "repo":
+			if len(tr.Command) != 0 || tr.FormulaDir != "" {
+				errs = append(errs, fmt.Errorf("tracker %q: command and formula_dir require type command", tr.Name))
+			}
+		case "command":
+			if len(tr.Command) == 0 || strings.TrimSpace(tr.Command[0]) == "" {
+				errs = append(errs, fmt.Errorf("tracker %q: command must start with an executable", tr.Name))
+			}
+		default:
+			errs = append(errs, fmt.Errorf("tracker %q: type must be \"hub\", \"repo\", or \"command\", got %q", tr.Name, tr.Type))
 		}
 		if tr.Path == "" {
 			errs = append(errs, fmt.Errorf("tracker %q: path is required", tr.Name))

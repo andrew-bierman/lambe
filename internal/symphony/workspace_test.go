@@ -22,6 +22,8 @@ func TestSanitizeKey(t *testing.T) {
 		{name: "unicode is replaced", key: "héllo", want: "h-llo-", exact: false},
 		{name: "traversal is neutralized", key: "../../etc/passwd", want: "..-..-etc-passwd-", exact: false},
 		{name: "empty key falls back", key: "///", want: "issue-", exact: false},
+		{name: "current directory is not a key", key: ".", want: "issue-", exact: false},
+		{name: "parent directory is not a key", key: "..", want: "issue-", exact: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -41,6 +43,31 @@ func TestSanitizeKey(t *testing.T) {
 				t.Errorf("SanitizeKey(%q) suffix %q shorter than 64 bits", tt.key, suffix)
 			}
 		})
+	}
+}
+
+func TestWorkspaceRejectsSymlinkAndKeepsRoot(t *testing.T) {
+	t.Parallel()
+	root, outside := t.TempDir(), t.TempDir()
+	m := NewWorkspaceManager(root, nil)
+	key := "ISSUE-42"
+	if err := os.Symlink(outside, filepath.Join(root, key)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Ensure(t.Context(), key, nil); err == nil {
+		t.Fatal("workspace creation accepted a symlink")
+	}
+	if err := m.Remove(t.Context(), key, map[HookName]string{HookBeforeRemove: "touch outside-marker"}); err == nil {
+		t.Fatal("workspace removal accepted a symlink")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "outside-marker")); !os.IsNotExist(err) {
+		t.Fatalf("before_remove touched the symlink target: %v", err)
+	}
+	if err := m.Remove(t.Context(), ".", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, key)); err != nil {
+		t.Fatalf("removing a dot-key removed the workspace root: %v", err)
 	}
 }
 

@@ -27,6 +27,11 @@ of running init again. Codex runs through the maintained
 [Codex ACP adapter](https://github.com/agentclientprotocol/codex-acp); it uses
 the bundled Codex executable unless `CODEX_PATH` selects another one.
 
+Select `harness: codex-app-server` to use Codex's app-server protocol over
+stdio. Lambe launches `codex app-server` in the task workspace, requests a
+workspace-write sandbox and disables interactive approvals. An unattended
+turn that requests user input fails instead of waiting for a response.
+
 Other ACP agents can use a known agent name or an explicit argv:
 
 ```yaml
@@ -44,6 +49,36 @@ claiming work. Backends advertising `session/resume` reopen without replaying ol
 only when Lambe can supply the full task prompt, with a diagnostic. Lambe records the actual
 backend thread before prompting. Pi reopens its saved workspace session.
 
+### Harness profiles and Git identity
+
+Define named profiles when workflows need different commands or settings.
+Set `harness` to a profile name at the top level or on an individual workflow.
+
+```yaml
+harness: review-agent
+harnesses:
+  - name: review-agent
+    driver: acp
+    command: [./bin/review-agent, "--acp"]
+    env: ["REVIEW_MODE=strict"]
+git:
+  name: Lambe Agent
+  email: lambe-agent@example.com
+```
+
+Each profile uses the `pi`, `codex`, `acp`, or `codex-app-server` driver. Omit `command` to
+use the driver's default executable. A custom Pi command receives Lambe's
+RPC mode and session flags before extra arguments. A custom ACP command must
+speak ACP over stdin and stdout. Relative executable paths containing a slash
+resolve from the config file's directory.
+
+The optional `git.name` and `git.email` set both author and committer
+fields for future Git commands run by agents. Profile `env` entries can
+override individual Git environment variables. The daemon inherits the
+process environment, applies the Git settings, then applies profile
+overrides. Restart the daemon after editing these settings. Your Git
+configuration and existing commits are unaffected.
+
 To keep coding workspaces separate from application state, configure a root
 before starting work:
 
@@ -60,7 +95,7 @@ checkpoint are deliberately migrated.
 
 ## Named workflows
 
-Configure multiple workflows in one daemon to use a shared Beads tracker.
+Configure multiple workflows in one daemon to use a shared task store.
 Give each workflow a distinct label and a `WORKFLOW.md` file. Use `gate_dir`
 to select a separate directory of TOML completion gates for each workflow.
 
@@ -110,21 +145,18 @@ workflows:
   - name: Fleet
     label: lambe:babysit
     path: workflows/FLEET.md
-    harness: codex     # pi, codex, or acp (uses the top-level acp: block)
+    harness: codex     # a built-in harness or a named profile
 ```
 
 Startup checks every harness a workflow names before claiming work. A saved
 conversation stays with the harness that created it.
 Their instructions, hooks, and completion gates are saved in the run
 checkpoint at claim time. Edits apply to new runs. When `gate_dir` is omitted,
-the workflow uses the primary tracker's `.beads/formulas` directory.
+the workflow uses the primary tracker's formula directory.
 
 ## Watching agent work
 
-Run `lambe tui -demo` to explore the dashboard with sample active, retrying,
-passed, and failed runs. The demo runs in memory and needs no daemon or tracker.
-
-Queue includes ready and blocked Beads tasks for the configured labels.
+Queue includes ready and blocked tasks for the configured labels.
 Attention surfaces blockers alongside failed or retrying runs. Open a
 blocked task to see the reason and dependency IDs.
 
@@ -148,6 +180,17 @@ lambe logs -issue ISSUE_ID      # inspect one issue
 lambe logs -json                # shared read-only snapshot for scripts and other clients
 lambe logs -json -brief         # the same without agent output, plus per-run AgeSec, Attention {Reason, AgeSec} and LambeVersion
 ```
+
+Read a saved dashboard capture with `lambe tui --snapshot capture.json`, or
+pipe the live JSON into a separate read-only view:
+
+```sh
+lambe logs --json | lambe tui --snapshot -
+```
+
+Snapshot mode uses the capture's timestamp for ages. It keeps navigation and
+filtering available while disabling workspace, queue, and clipboard actions.
+The input limit is 4 MiB and 1,000 run and history entries combined.
 
 Pass the same `-config FILE` to these commands when using a custom configuration.
 
@@ -211,10 +254,12 @@ time. It never prints the bearer token; read the descriptor file itself for
 that, as the state API's client rules describe. See
 [Discovery](api/state-api.md#the-state-dir-command).
 
-In the dashboard's command palette, **Queue an agent task** creates a Beads task in the
-primary tracker with the workflow's configured labels. Enter a task title and
-press Enter to queue it for the running supervisor's next poll. The demo adds
-the task to its in-memory queue. Pick **Show activity chart** for a breakdown
+Press `n` or choose **Queue an agent task** in the command palette to create a
+task with the selected workflow's labels. Enter a title and press Enter to
+queue it for the supervisor's next poll. To update the title of an open,
+unassigned task, select it in the ready queue and choose **Rename selected
+task**. The command tracker must advertise guarded rename support.
+Pick **Show activity chart** for a breakdown
 of current runs and recent attempt outcomes.
 
 The TUI exits with Ctrl-C or `q` (from run details, `q` first returns to the list). Press `?` for a scrollable help overlay listing every key and command for the current view; it is generated from the same key table as the footer hints. Keybindings:
@@ -277,11 +322,12 @@ descriptors; nothing needs to be parsed from configuration or logs.
 
 ### Rex integration
 
-Open the live dashboard or interactive demo from the Rex command palette.
+Open the live dashboard from the Rex command palette.
 On Rex clients with custom UI, **Lambe: Open Run…** searches live and
 archived runs and opens the selected output in its own tab.
-A terminal-hosted daemon can report its state through a Rex program status
-badge. [Install the actions and check compatibility](../contrib/rex/README.md).
+Set `rex.enable: true` in Lambe's config and restart the daemon to opt in to
+Rex sessions and terminal status badges. The palette actions can read state
+and open output independently. [Install the actions and check compatibility](../contrib/rex/README.md).
 
 The private live snapshot keeps owned work visible and trims completed history
 when it reaches 100 issues,
@@ -296,7 +342,7 @@ lambe is built around a small set of seams. What exists today:
 
 | Seam | Default | Alternatives |
 | --- | --- | --- |
-| Tracker | Beads (hub, repo, or in-repo `.beads`) | Linear / GitHub / Jira via the Symphony adapter surface |
+| Tracker | Beads or a [command adapter](TASK-STORE-ADAPTERS.md) | Bundled Linear, GitHub, and Jira adapters |
 | Harness | Pi | Codex through ACP, configurable ACP agents |
 | Store | Embedded Beads local store | — |
 | Gates | `shell`, `gh:run`, `gh:pr` | — |
@@ -321,8 +367,13 @@ available to their own agents, and `lambe status` shows only lambe's own work.
 
 The supervisor dispatches agent workers without waiting for their turns. Set
 `agent.max_concurrent_agents` in `WORKFLOW.md` to cap active workers (default 10);
-`agent.max_turns` sets the turn limit (default 20). Reloading the workflow changes
-the dispatch limit for subsequent work; reducing it leaves existing workers running.
+`agent.max_turns` sets the turn limit (default 20). The optional
+`agent.max_concurrent_agents_by_state` map adds limits by provider-native state.
+State names are trimmed and case-insensitive, and invalid cap entries are ignored.
+Beads claims move into `in_progress`, so use that state to limit active Beads work.
+Reloading the workflow changes future dispatch decisions and leaves existing workers running.
+`agent.max_retry_backoff_ms` sets the failure-retry cap (default 300000, or
+five minutes). Reloading it affects newly scheduled retries.
 The older top-level `max_turns` remains accepted, with `agent.max_turns` taking precedence.
 
 Agent turns use the turn and silence limits above. Hub synchronization, formula
@@ -370,11 +421,10 @@ tool operation, so tasks with external side effects still need idempotent steps.
 
 ## Symphony conformance and divergence
 
-lambe implements the Symphony specification as pinned to `8001b52` and stays
-compatible with other Symphony orchestrators. Where lambe goes further, it does
-so as a durable superset: state survives restarts, and agent ownership is
-fenced through Beads claims so two supervisors can share a tracker without
-double-assigning work.
+Lambe targets the OpenAI Symphony specification at `8001b52`. See the
+[conformance audit](SYMPHONY.md) for implemented behavior, known gaps, and
+validation requirements. Lambe adds durable state and tracker-backed claims
+for deployments that share a queue across supervisors.
 
 ## Recurring responsibilities
 

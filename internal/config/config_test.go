@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -43,7 +44,7 @@ func TestDefaultsApplyWithNoOverrides(t *testing.T) {
 	if cfg.Supervisor.HeartbeatInterval != 150*time.Second {
 		t.Errorf("heartbeat_interval: got %s, want 150s", cfg.Supervisor.HeartbeatInterval)
 	}
-	if len(cfg.Trackers) != 1 || cfg.Trackers[0] != (Tracker{Name: "local", Type: "repo", Path: "."}) {
+	if !reflect.DeepEqual(cfg.Trackers, []Tracker{{Name: "local", Type: "repo", Path: "."}}) {
 		t.Errorf("default tracker: got %+v, want current directory", cfg.Trackers)
 	}
 }
@@ -78,6 +79,27 @@ supervisor:
 	// File beats default.
 	if cfg.Supervisor.TurnTimeout != 2*time.Hour {
 		t.Errorf("file should beat default: turn_timeout got %s, want 2h", cfg.Supervisor.TurnTimeout)
+	}
+}
+
+func TestCommandTrackerConfig(t *testing.T) {
+	file := writeTemp(t, `
+trackers:
+  - name: external
+    type: command
+    path: project
+    command: [./adapter, --option, "value with spaces"]
+    formula_dir: rules
+`)
+	cfg, err := Load(Options{File: file})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := cfg.Trackers[0]
+	wantPath := filepath.Join(filepath.Dir(file), "project")
+	if tr.Path != wantPath || tr.FormulasDir() != filepath.Join(wantPath, "rules") ||
+		!reflect.DeepEqual(tr.Command, []string{"./adapter", "--option", "value with spaces"}) {
+		t.Fatalf("unexpected tracker configuration: %+v", tr)
 	}
 }
 

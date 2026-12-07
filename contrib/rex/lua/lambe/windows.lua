@@ -1,15 +1,13 @@
--- Rex windows and panes for Lambe output. The window label
--- `Lambe · <issue>` is the lookup key shared with clients, so it
--- never changes; the pane label carries the readable title
--- `ISSUE · Workflow · state`. last_titles remembers what this script last
--- set per block, so a pane the user renamed is left alone. It lives as long
--- as the Rex server's config; after a reload nothing is known to be ours,
--- so nothing is renamed (it errs toward never overwriting).
+-- Rex windows and panes for Lambe output. Window labels identify tabs.
+-- Block IDs identify run panes without relying on their user-editable
+-- titles. After a Rex config reload the remembered block IDs and titles
+-- are lost, so we never guess which split was running a given command.
 local host = require("lambe.host")
 
 local M = {}
 
 local last_titles = {}
+local run_keys = {}
 
 -- With `keep_open` the terminal outlives its command, so a finished run's
 -- output stays readable until the user closes the tab. The dashboard closes
@@ -22,15 +20,17 @@ local function terminal_block(command, title, keep_open)
   }
 end
 
-function M.new_terminal_window(label, command, title, keep_open)
+function M.new_terminal_window(label, command, title, keep_open, key)
   local created = host.new_window{ window_label = label, layout = terminal_block(command, title, keep_open) }
   local block = created and created.block_ids and created.block_ids[1]
-  if block ~= nil and title ~= nil then last_titles[block] = title end
+  if block ~= nil then
+    last_titles[block], run_keys[block] = title, key
+  end
 end
 
 -- A split beside `anchor_id` (the block the action ran from; the active
 -- window's focused block when nil).
-function M.new_split(anchor_id, command, title)
+function M.new_split(anchor_id, command, title, key)
   local created = host.new_split{
     anchor_id = anchor_id,
     direction = "horizontal",
@@ -39,7 +39,9 @@ function M.new_split(anchor_id, command, title)
     layout = terminal_block(command, title, true),
   }
   local block = created and created.block_ids and created.block_ids[1]
-  if block ~= nil and title ~= nil then last_titles[block] = title end
+  if block ~= nil then
+    last_titles[block], run_keys[block] = title, key
+  end
 end
 
 -- The first block of a window view's window labeled `label`.
@@ -79,16 +81,12 @@ local function focus_elsewhere(label, own_session)
   end
 end
 
--- The placed pane in this session whose title starts with `ISSUE · ` (or is
--- the bare id): the split-placement counterpart of the window label.
-function M.find_pane(issue)
+-- The placed pane for this run in this session.
+local function find_pane(key)
   local listed = host.list_blocks()
-  local prefix = issue .. " · "
   for _, block in ipairs(listed and listed.blocks or {}) do
-    local label = block.label or ""
-    if block.placement == "placed" and block.block_id ~= nil
-      and (label == issue or label:sub(1, #prefix) == prefix) then
-      return { block_id = block.block_id, block_label = label }
+    if block.placement == "placed" and block.block_id ~= nil and run_keys[block.block_id] == key then
+      return { block_id = block.block_id, block_label = block.label }
     end
   end
 end
@@ -116,9 +114,9 @@ function M.focus_existing(label, title, own_session)
   return true, "`" .. label .. "` is already open in session `" .. tostring(where) .. "`; switch to that session to see it"
 end
 
--- Focus the pane for `issue` if one exists; returns whether it did.
-function M.focus_pane(issue, title)
-  local found = M.find_pane(issue)
+-- Focus the pane for this run if it exists and report whether it did.
+function M.focus_pane(key, title)
+  local found = find_pane(key)
   if found == nil or host.focus_block(found.block_id) == nil then return false end
   M.retitle(found, title)
   return true

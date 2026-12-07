@@ -32,9 +32,11 @@ type helpGroup struct {
 }
 
 func rows(bs ...key.Binding) []helpRow {
-	out := make([]helpRow, len(bs))
-	for i, b := range bs {
-		out[i] = helpRow{b.Help().Key, b.Help().Desc}
+	var out []helpRow
+	for _, b := range bs {
+		if b.Enabled() {
+			out = append(out, helpRow{b.Help().Key, b.Help().Desc})
+		}
 	}
 	return out
 }
@@ -50,11 +52,11 @@ func (k keyMap) helpGroups(v helpView) []helpGroup {
 			helpGroup{"Runs", rows(k.ListDown, k.ListUp, k.PageDown, k.PageUp, k.GoTop, k.GoBottom, k.OpenRun, k.Focus)},
 			helpGroup{"Filter", rows(k.Filter, k.FilterApply, k.FilterCancel)})
 	}
-	groups = append(groups,
-		helpGroup{"Views", rows(k.Views, k.Attention, k.History)},
-		helpGroup{"Actions", rows(k.Copy, k.Open, k.OpenEditor)},
-		helpGroup{"General", rows(k.Refresh, k.Commands, k.Help, k.Close, k.Quit)})
-	return groups
+	groups = append(groups, helpGroup{"Views", rows(k.Views, k.Attention, k.History)})
+	if actions := rows(k.NewTask, k.Copy, k.Open, k.OpenEditor); len(actions) > 0 {
+		groups = append(groups, helpGroup{"Actions", actions})
+	}
+	return append(groups, helpGroup{"General", rows(k.Refresh, k.Commands, k.Help, k.Close, k.Quit)})
 }
 
 func (m *Model) currentHelpView() helpView {
@@ -83,7 +85,9 @@ func (m *Model) helpText(width int) string {
 		return m.help.Styles.FullKey.Render(keys) + pad + m.help.Styles.FullDesc.Render(strings.Join(wrapped, "\n"+strings.Repeat(" ", keyW)))
 	}
 	var out []string
-	for _, g := range m.keys.helpGroups(m.currentHelpView()) {
+	bindings := m.keys
+	bindings.NewTask.SetEnabled(m.canQueueTask())
+	for _, g := range bindings.helpGroups(m.currentHelpView()) {
 		out = append(out, bold.Render(g.title))
 		for _, r := range g.rows {
 			out = append(out, line(r.keys, r.desc))

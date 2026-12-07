@@ -216,8 +216,7 @@ func (t TrackerOrphans) Orphans(ctx context.Context) ([]Orphan, error) {
 	if len(issues) == 0 {
 		return nil, nil
 	}
-	records, bulkErr := t.Tracker.ListByMetadata(ctx, tracker.MetaKind, tracker.KindAttempt)
-	grouped := tracker.GroupAttempts(records)
+	grouped, bulkErr := readAttempts(ctx, t.Tracker)
 	var orphans []Orphan
 	for _, issue := range issues {
 		attempts := grouped[issue.ID]

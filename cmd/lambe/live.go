@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,17 +31,25 @@ func terminalText(text string) string {
 	}, strings.ToValidUTF8(text, "�"))
 }
 
-func runLive(args []string, useTUI bool, _ io.Reader, out io.Writer) error {
+func runLive(args []string, useTUI bool, in io.Reader, out io.Writer) error {
 	command := "lambe logs"
 	if useTUI {
 		command = "lambe tui"
 	}
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	configFile := fs.String("config", "", "config file")
-	var issue string
+	var issue, snapshotSource string
+	var snapshotMode bool
 	var demo, follow, asJSON, brief bool
 	if useTUI {
-		fs.BoolVar(&demo, "demo", false, "open the dashboard with sample runs")
+		fs.BoolVar(&demo, "demo", false, "print the sample dashboard command")
+		fs.Func("snapshot", "read a saved dashboard snapshot from FILE or - for stdin", func(value string) error {
+			if value == "" {
+				return errors.New("snapshot requires a file path or - for stdin")
+			}
+			snapshotSource, snapshotMode = value, true
+			return nil
+		})
 	} else {
 		fs.StringVar(&issue, "issue", "", "show one issue")
 		fs.BoolVar(&follow, "follow", false, "follow live output")
@@ -60,12 +69,31 @@ func runLive(args []string, useTUI bool, _ io.Reader, out io.Writer) error {
 		return usageError{errors.New("--brief needs --json")}
 	}
 	if demo {
+		if *configFile != "" || snapshotMode {
+			return usageError{errors.New("-demo requires lambe tui without -config or -snapshot")}
+		}
+		_, err := fmt.Fprintf(out, "Try the sample dashboard without a task store or agent:\n\n%s\n", snapshotDemoCommand)
+		return err
+	}
+	if snapshotMode {
 		if *configFile != "" {
-			return usageError{errors.New("-demo requires lambe tui without -config")}
+			return usageError{errors.New("--snapshot cannot be combined with --config")}
+		}
+		if snapshotSource != "-" {
+			file, err := os.Open(snapshotSource) // #nosec G304 -- explicit operator-selected snapshot
+			if err != nil {
+				return fmt.Errorf("open snapshot: %w", err)
+			}
+			defer func() { _ = file.Close() }()
+			in = file
+		}
+		snapshot, alive, err := readTUISnapshot(in)
+		if err != nil {
+			return err
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
-		return tui.RunDemo(ctx)
+		return tui.RunSnapshot(ctx, snapshot, alive)
 	}
 	configPath, err := cliConfigPath(*configFile)
 	if err != nil {
@@ -88,15 +116,18 @@ func runLive(args []string, useTUI bool, _ io.Reader, out io.Writer) error {
 			trackerPath = cfg.Trackers[0].Path
 		}
 		var queue func(string) (string, error)
+		var rename func(string, string) error
 		var readiness func() ([]tracker.ReadinessRow, error)
 		var workflows []tui.QueueWorkflow
 		if trackerPath != "" {
+			_, actor := hostIdentity(cfg)
+			rename = liveTaskRenamer(ctx, cfg.Trackers[0], actor)
 			var routes []string
 			for _, route := range cfg.Workflows {
 				routes = append(routes, route.Label)
 			}
 			readiness = func() ([]tracker.ReadinessRow, error) {
-				local, err := tracker.NewLocal("", trackerPath, "")
+				local, err := daemon.OpenTracker(cfg.Trackers[0], "", actor)
 				if err != nil {
 					return nil, err
 				}
@@ -113,8 +144,7 @@ func runLive(args []string, useTUI bool, _ io.Reader, out io.Writer) error {
 				return tracker.QueueReadiness(readCtx, local, every, anyLabels)
 			}
 			create := func(title string, labels []string) (string, error) {
-				_, actor := hostIdentity(cfg)
-				local, err := tracker.NewLocal("", trackerPath, actor)
+				local, err := daemon.OpenTracker(cfg.Trackers[0], "", actor)
 				if err != nil {
 					return "", err
 				}
@@ -127,12 +157,12 @@ func runLive(args []string, useTUI bool, _ io.Reader, out io.Writer) error {
 			for _, route := range cfg.Workflows {
 				workflows = append(workflows, tui.QueueWorkflow{
 					Name:    route.Name,
-					Preview: fmt.Sprintf("%s · %s", cfg.Harness, route.Label),
+					Preview: fmt.Sprintf("%s · %s", cmp.Or(route.Harness, cfg.Harness), route.Label),
 					Queue:   func(title string) (string, error) { return create(title, []string{route.Label}) },
 				})
 			}
 		}
-		return tui.Run(ctx, path, cfg.Supervisor.StallAfter, trackerPath, queue, readiness, workflows...)
+		return tui.Run(ctx, path, cfg.Supervisor.StallAfter, trackerPath, queue, readiness, rename, workflows...)
 	}
 
 	return runLogsFollow(path, cfg.Supervisor.StallAfter, issue, follow, asJSON, brief, out)

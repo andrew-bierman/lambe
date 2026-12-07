@@ -31,6 +31,24 @@ func TestMain(m *testing.M) {
 	)
 }
 
+func TestRexSurfaceRequiresOptIn(t *testing.T) {
+	t.Setenv("REX_SESSION", "session:test")
+	for _, enabled := range []bool{false, true} {
+		d, err := New(Options{
+			Config:   &config.Config{RexEnabled: enabled},
+			StateDir: t.TempDir(),
+			Machine:  "test",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.cancel()
+		if (d.asm.Surface != nil) != enabled {
+			t.Errorf("enabled=%t: surface present=%t", enabled, d.asm.Surface != nil)
+		}
+	}
+}
+
 func TestExecCommandBoundsWaitForInheritedStdout(t *testing.T) {
 	t.Parallel()
 	// The shell exits successfully, but sleep retains its copy of stdout.

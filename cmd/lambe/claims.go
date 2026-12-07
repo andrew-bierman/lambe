@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/andrew-bierman/lambe/internal/daemon"
-	"github.com/andrew-bierman/lambe/internal/tracker"
 )
 
 const claimsUsage = "usage: lambe claims list [--config FILE] | lambe claims release [--config FILE] [--force] ISSUE"
@@ -41,7 +40,7 @@ func runClaims(args []string, out io.Writer) error {
 		return err
 	}
 	_, actor := hostIdentity(cfg)
-	local, err := tracker.NewLocal("", cfg.Trackers[0].Path, actor)
+	local, err := daemon.OpenTracker(cfg.Trackers[0], "", actor)
 	if err != nil {
 		return fmt.Errorf("open tracker %s: %w", cfg.Trackers[0].Name, err)
 	}

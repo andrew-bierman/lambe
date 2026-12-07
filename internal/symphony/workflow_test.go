@@ -39,7 +39,31 @@ func TestParseWorkflow(t *testing.T) {
 				if wf.HookTimeout != DefaultHookTimeout {
 					t.Errorf("HookTimeout = %s, want %s", wf.HookTimeout, DefaultHookTimeout)
 				}
+				if wf.MaxRetryBackoff != 5*time.Minute {
+					t.Errorf("MaxRetryBackoff = %s, want 5m", wf.MaxRetryBackoff)
+				}
 			},
+		},
+		{
+			name:    "retry cap can resolve from the environment",
+			content: "---\nagent:\n  max_retry_backoff_ms: ${RETRY_CAP}\n---\n",
+			env:     map[string]string{"RETRY_CAP": "1729"},
+			check: func(t *testing.T, wf *Workflow) {
+				t.Helper()
+				if wf.MaxRetryBackoff != 1729*time.Millisecond {
+					t.Errorf("MaxRetryBackoff = %s, want 1729ms", wf.MaxRetryBackoff)
+				}
+			},
+		},
+		{
+			name:    "retry cap zero is rejected",
+			content: "---\nagent:\n  max_retry_backoff_ms: 0\n---\n",
+			wantErr: "agent.max_retry_backoff_ms must be a positive integer",
+		},
+		{
+			name:    "retry cap overflow is rejected",
+			content: "---\nagent:\n  max_retry_backoff_ms: 9223372036854775807\n---\n",
+			wantErr: "agent.max_retry_backoff_ms is too large",
 		},
 		{
 			name: "hooks and knobs parse",
@@ -61,6 +85,21 @@ Body {{ attempt }}.
 					t.Errorf("max_turns=%d hook_timeout=%s", wf.MaxTurns, wf.HookTimeout)
 				}
 			},
+		},
+		{
+			name:    "Symphony hook timeout takes precedence over legacy setting",
+			content: "---\nhooks:\n  timeout_ms: 1250\n  before_run: echo ready\nhook_timeout_ms: 1500\n---\n",
+			check: func(t *testing.T, wf *Workflow) {
+				t.Helper()
+				if wf.HookTimeout != 1250*time.Millisecond || wf.Hooks[HookBeforeRun] != "echo ready" {
+					t.Fatalf("timeout = %s, hooks = %v", wf.HookTimeout, wf.Hooks)
+				}
+			},
+		},
+		{
+			name:    "reject a non-object hooks configuration",
+			content: "---\nhooks: shell\n---\n",
+			wantErr: "hooks must be an object",
 		},
 		{
 			name: "hook_timeout_ms that would overflow is rejected",

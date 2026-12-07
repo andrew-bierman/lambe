@@ -220,19 +220,12 @@ func (e *AmbiguityError) Unwrap() error { return ErrAmbiguous }
 // owning daemon removes its own file at shutdown.
 func Resolve(ctx context.Context, stateDir string, sel Selector) (Endpoint, error) {
 	dir := LiveDir(stateDir)
-	matches, err := descriptorPaths(stateDir)
+	endpoints, err := Endpoints(ctx, stateDir)
 	if err != nil {
-		return Endpoint{}, fmt.Errorf("stateapi: enumerate %s: %w", dir, err)
+		return Endpoint{}, err
 	}
 	var live []Endpoint
-	for _, path := range matches {
-		if err := ctx.Err(); err != nil {
-			return Endpoint{}, err
-		}
-		ep, ok := readDescriptor(path)
-		if !ok {
-			continue
-		}
+	for _, ep := range endpoints {
 		if sel.Instance != "" && ep.Instance != sel.Instance {
 			continue
 		}
@@ -253,6 +246,25 @@ func Resolve(ctx context.Context, stateDir string, sel Selector) (Endpoint, erro
 		}
 		return Endpoint{}, &AmbiguityError{Instances: names}
 	}
+}
+
+// Endpoints returns the validated live clients in descriptor order.
+// Its results carry credentials and must never be logged or serialized.
+func Endpoints(ctx context.Context, stateDir string) ([]Endpoint, error) {
+	paths, err := descriptorPaths(stateDir)
+	if err != nil {
+		return nil, fmt.Errorf("stateapi: enumerate %s: %w", LiveDir(stateDir), err)
+	}
+	var endpoints []Endpoint
+	for _, path := range paths {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if endpoint, ok := readDescriptor(path); ok {
+			endpoints = append(endpoints, endpoint)
+		}
+	}
+	return endpoints, nil
 }
 
 // Entry is one discovered descriptor as a listing shows it. It has no token

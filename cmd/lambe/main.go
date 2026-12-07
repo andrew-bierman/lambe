@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -86,19 +87,15 @@ func cliConfigPath(explicit string) (string, error) {
 
 // runDaemon assembles and runs the daemon until a terminating signal.
 func runDaemon(args []string) error {
-	cfg, configPath, err := parseCommon(args)
+	cfg, configPath, err := parseRunConfig(args)
 	if err != nil {
 		return err
 	}
-	if err := requireConfig(configPath); err != nil {
-		return err
+	if cfg.SymphonyMode {
+		return runSymphony(cfg, configPath)
 	}
 	if err := requireLocalTracker(cfg); err != nil {
 		return err
-	}
-	workflowPath := cfg.WorkflowPath
-	if _, err := os.Stat(workflowPath); err != nil {
-		return fmt.Errorf("read %s: %w; create the agent workflow first (see https://github.com/andrew-bierman/lambe#quickstart)", workflowPath, err)
 	}
 
 	if err := daemon.CheckHarness(cfg); err != nil {
@@ -118,9 +115,46 @@ func runDaemon(args []string) error {
 	return d.Run(ctx)
 }
 
-// requireConfig refuses to start the daemon with only implicit defaults:
-// with no config file at all the run would silently supervise an empty
-// setup. `lambe init` is the intended fix.
+func parseRunConfig(args []string) (*config.Config, string, error) {
+	fs := flag.NewFlagSet("lambe run", flag.ContinueOnError)
+	configFile := fs.String("config", "", configFlagHelp)
+	symphonyMode := fs.Bool("symphony", false, "run the workflow-owned Symphony profile")
+	if err := parseFlags(fs, args); err != nil {
+		return nil, "", err
+	}
+	if fs.NArg() > 1 {
+		return nil, "", usageError{fmt.Errorf("expected one workflow path, got %v", fs.Args())}
+	}
+	cfg, configPath, err := loadConfig(*configFile)
+	if err != nil {
+		return nil, "", err
+	}
+	if fs.NArg() == 1 {
+		if len(cfg.Workflows) != 0 {
+			return nil, "", usageError{fmt.Errorf("a positional workflow path cannot be combined with configured named workflows")}
+		}
+		cfg.WorkflowPath = fs.Arg(0)
+	} else if configPath == "" {
+		cfg.WorkflowPath = "WORKFLOW.md"
+	}
+	workflowPath, err := filepath.Abs(cfg.WorkflowPath)
+	if err != nil {
+		return nil, "", fmt.Errorf("resolve workflow path %q: %w", cfg.WorkflowPath, err)
+	}
+	info, err := os.Stat(workflowPath)
+	if err != nil {
+		return nil, "", fmt.Errorf("read %s: %w; create the agent workflow first with lambe init or pass a workflow path", workflowPath, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, "", fmt.Errorf("workflow %s must be a regular file", workflowPath)
+	}
+	cfg.WorkflowPath = workflowPath
+	cfg.SymphonyMode = *symphonyMode
+	return cfg, configPath, nil
+}
+
+// requireConfig reports missing explicitly initialized configuration for
+// subcommands that depend on it.
 func requireConfig(configPath string) error {
 	if configPath != "" {
 		return nil
@@ -236,6 +270,9 @@ func requireLocalTracker(cfg *config.Config) error {
 		return errors.New("no trackers configured; run `lambe init` to create a config")
 	}
 	dir := cfg.Trackers[0].Path
+	if cfg.Trackers[0].Type == "command" {
+		return nil
+	}
 	if dir == "" {
 		dir = "."
 	}
@@ -268,6 +305,7 @@ const workflowTemplate = `---
 # invalid edit is logged and the last-good copy keeps serving. In-flight
 # runs always finish under the revision they claimed.
 hooks:
+  timeout_ms: 60000
   # Runs once, only when the workspace directory is first created.
   # Failure is fatal to creation; creation is retried on a later tick.
   after_create: "git init -q . || true"
@@ -279,7 +317,6 @@ hooks:
   # Runs before workspace deletion. Failures are ignored; cleanup proceeds.
   before_remove: "echo workspace removed"
 max_turns: 20
-hook_timeout_ms: 60000
 ---
 
 You are an autonomous coding agent working the issue "{{ issue }}".
@@ -298,8 +335,8 @@ Working rules:
    tracker in a state a human or the next attempt can pick up.
 `
 
-// formulaTemplate is the starter formula `lambe init` writes to
-// .beads/formulas/keep-tests-green.formula.toml.
+// formulaTemplate is the starter formula `lambe init` writes to the
+// selected task store's formulas directory.
 const formulaTemplate = `# Starter responsibility. Enable its trigger only after configuring the
 # workflow workspace hooks, a repository-specific check, and completion gate.
 # Exit 0 keeps automatic materialization disabled during setup.
@@ -341,31 +378,95 @@ func say(out io.Writer, format string, args ...any) {
 func runInit(args []string, in io.Reader, out io.Writer) error {
 	fs := flag.NewFlagSet("lambe init", flag.ContinueOnError)
 	configFile := fs.String("config", "", "path to write the lambe config to (env LAMBE_CONFIG)")
-	harness := fs.String("harness", "pi", "agent backend: pi, codex, or acp")
+	harness := fs.String("harness", "", "agent backend: pi, codex, acp, or codex-app-server (default pi)")
+	acpAgent := fs.String("acp-agent", "", "known ACP agent executable")
+	acpCommand := fs.String("acp-command", "", "custom ACP launch command as a JSON argv array")
 	nonInteractive := fs.Bool("non-interactive", false, "skip all prompts and use defaults")
 	trackerFlag := fs.String("tracker", "", "adopt the Beads tracker at this path (required to use one above the current directory)")
+	trackerCommand := fs.String("tracker-command", "", "custom task-store adapter command as a JSON argv array")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	if err := noArgs(fs); err != nil {
 		return err
 	}
-	if _, err := daemon.HarnessCommand(&config.Config{Harness: *harness}); err != nil {
-		return usageError{err}
+
+	configPath, err := cliConfigPath(*configFile)
+	if err != nil {
+		return err
+	}
+	if configPath == "" {
+		configPath = config.DefaultPath()
+	}
+	if _, err := os.Lstat(configPath); !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
+			return fmt.Errorf("check config path: %w", err)
+		}
+		return fmt.Errorf("config already exists at %s; edit it directly or pass -config FILE to initialize a different one", configPath)
 	}
 
 	cwd, err := os.Getwd()
 	if err != nil {
 		return err
 	}
-	trackerDir, found, err := resolveInitTracker(cwd, *trackerFlag, *nonInteractive, in, out)
-	if err != nil {
-		return err
+	reader := bufio.NewReader(in)
+	acpOpts := config.ACP{Agent: *acpAgent}
+	if *acpAgent != "" && *acpCommand != "" {
+		return usageError{errors.New("--acp-agent and --acp-command are mutually exclusive")}
 	}
-	if !found {
-		trackerDir, found, err = maybeInitTracker(trackerDir, *nonInteractive, in, out)
+	if *acpCommand != "" {
+		acpOpts.Command, err = initCommand(*acpCommand)
+		if err != nil {
+			return usageError{fmt.Errorf("--acp-command: %w", err)}
+		}
+	}
+	if *acpAgent != "" || *acpCommand != "" {
+		if *harness != "" && *harness != "acp" {
+			return usageError{errors.New("--acp-agent and --acp-command require the acp harness")}
+		}
+		*harness = "acp"
+	}
+	if *harness == "" && !*nonInteractive {
+		*harness, acpOpts, err = chooseInitHarness(reader, out)
+		if err != nil {
+			return usageError{err}
+		}
+	}
+	if *harness == "" {
+		*harness = "pi"
+	}
+	resolveInitExecutable(cwd, acpOpts.Command)
+	if _, err := daemon.HarnessCommand(&config.Config{Harness: *harness, ACP: acpOpts}); err != nil {
+		return usageError{err}
+	}
+
+	if *trackerFlag != "" && *trackerCommand != "" {
+		return usageError{errors.New("--tracker and --tracker-command are mutually exclusive")}
+	}
+	var trackerArgv []string
+	if *trackerCommand != "" {
+		trackerArgv, err = initCommand(*trackerCommand)
+	} else if *trackerFlag == "" && !*nonInteractive {
+		trackerArgv, err = chooseInitTracker(cwd, reader, out)
+	}
+	if err != nil {
+		return usageError{err}
+	}
+
+	resolveInitExecutable(cwd, trackerArgv)
+	trackerDir, trackerType, found := cwd, "command", true
+	formulaSubdir := ".lambe"
+	if len(trackerArgv) == 0 {
+		trackerType, formulaSubdir = "repo", ".beads"
+		trackerDir, found, err = resolveInitTracker(cwd, *trackerFlag, *nonInteractive, reader, out)
 		if err != nil {
 			return err
+		}
+		if !found {
+			trackerDir, found, err = maybeInitTracker(trackerDir, *nonInteractive, reader, out)
+			if err != nil {
+				return err
+			}
 		}
 	}
 	absTracker, err := filepath.Abs(trackerDir)
@@ -373,50 +474,55 @@ func runInit(args []string, in io.Reader, out io.Writer) error {
 		return err
 	}
 
-	configPath := *configFile
-	if configPath == "" {
-		configPath = config.DefaultPath()
-	}
-	if _, err := os.Stat(configPath); err == nil {
-		return fmt.Errorf("config already exists at %s; edit it directly or pass -config FILE to initialize a different one", configPath)
-	}
-	if err := os.MkdirAll(filepath.Dir(configPath), 0o750); err != nil {
-		return fmt.Errorf("create config directory: %w", err)
-	}
 	cfgYAML := fmt.Sprintf("# lambe configuration written by lambe init.\n"+
 		"# See https://github.com/andrew-bierman/lambe for every key.\n"+
-		"harness: %s\n"+
-		"workflow_path: %q\n"+
+		"harness: %s\n", *harness)
+	switch {
+	case len(acpOpts.Command) > 0:
+		argv, _ := json.Marshal(acpOpts.Command) //nolint:errchkjson // A slice of strings always marshals.
+		cfgYAML += fmt.Sprintf("acp:\n  command: %s\n", argv)
+	case acpOpts.Agent != "":
+		cfgYAML += fmt.Sprintf("acp:\n  agent: %q\n", acpOpts.Agent)
+	}
+	cfgYAML += fmt.Sprintf("workflow_path: %q\n"+
 		"trackers:\n"+
 		"  - name: local\n"+
-		"    type: repo\n"+
-		"    path: %q\n", *harness, filepath.Join(absTracker, "WORKFLOW.md"), absTracker)
-	if err := os.WriteFile(configPath, []byte(cfgYAML), 0o600); err != nil {
-		return fmt.Errorf("write config: %w", err)
+		"    type: %s\n"+
+		"    path: %q\n", filepath.Join(absTracker, "WORKFLOW.md"), trackerType, absTracker)
+	if len(trackerArgv) > 0 {
+		argv, _ := json.Marshal(trackerArgv) //nolint:errchkjson // A slice of strings always marshals.
+		cfgYAML += fmt.Sprintf("    command: %s\n", argv)
 	}
-	say(out, "wrote config %s\n", configPath)
 
 	workflowDst := filepath.Join(absTracker, "WORKFLOW.md")
 	if _, err := os.Stat(workflowDst); err == nil {
 		say(out, "kept existing %s\n", workflowDst)
-	} else if err := os.WriteFile(workflowDst, []byte(workflowTemplate), 0o600); err != nil {
+	} else if err := writeInitFile(workflowDst, workflowTemplate); err != nil {
 		return fmt.Errorf("write WORKFLOW.md: %w", err)
 	} else {
 		say(out, "wrote %s\n", workflowDst)
 	}
 
-	formulaDir := filepath.Join(absTracker, ".beads", "formulas")
+	formulaDir := filepath.Join(absTracker, formulaSubdir, "formulas")
 	if err := os.MkdirAll(formulaDir, 0o750); err != nil {
 		return fmt.Errorf("create formulas directory: %w", err)
 	}
 	formulaDst := filepath.Join(formulaDir, "keep-tests-green.formula.toml")
 	if _, err := os.Stat(formulaDst); err == nil {
 		say(out, "kept existing %s\n", formulaDst)
-	} else if err := os.WriteFile(formulaDst, []byte(formulaTemplate), 0o600); err != nil {
+	} else if err := writeInitFile(formulaDst, formulaTemplate); err != nil {
 		return fmt.Errorf("write starter formula: %w", err)
 	} else {
 		say(out, "wrote %s\n", formulaDst)
 	}
+
+	if err := os.MkdirAll(filepath.Dir(configPath), 0o750); err != nil {
+		return fmt.Errorf("create config directory: %w", err)
+	}
+	if err := writeInitFile(configPath, cfgYAML); err != nil {
+		return fmt.Errorf("write config: %w", err)
+	}
+	say(out, "wrote config %s\n", configPath)
 
 	say(out, "\nnext steps:\n")
 	if !found {
@@ -425,10 +531,27 @@ func runInit(args []string, in io.Reader, out io.Writer) error {
 	say(out, "  edit %s to taste (prompt, hooks, gates)\n", workflowDst)
 	say(out, "  add a [gate] completion check to %s (or a separate formula); all gates apply to every task\n", formulaDst)
 	say(out, "  configure the gate before starting: existing ready issues are dispatched automatically; the starter trigger is disabled\n")
-	say(out, "  lambe doctor   # check config, bd, the agent, and stall risks\n")
+	say(out, "  lambe doctor   # check config, the task store, the agent, and stall risks\n")
 	say(out, "  lambe service install   # keep the daemon alive across crashes and reboots (or: lambe run)\n")
-	say(out, "  bd create \"Your task, with acceptance criteria\" --type task  # queue work after configuring the gate\n")
+	if trackerType == "repo" {
+		say(out, "  bd create \"Your task, with acceptance criteria\" --type task  # queue work after configuring the gate\n")
+	} else {
+		say(out, "  queue a task through your configured task store after configuring the gate\n")
+	}
 	say(out, "  lambe status   # print the morning report\n")
+	return nil
+}
+
+func writeInitFile(path, contents string) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- operator-selected setup destination, created exclusively.
+	if err != nil {
+		return err
+	}
+	_, writeErr := io.WriteString(file, contents)
+	closeErr := file.Close()
+	if err := errors.Join(writeErr, closeErr); err != nil {
+		return errors.Join(err, os.Remove(path))
+	}
 	return nil
 }
 
@@ -545,7 +668,7 @@ func requireGates(cfg *config.Config) error {
 	if len(cfg.Trackers) == 0 {
 		return errors.New("no trackers configured; run lambe init or configure a local tracker")
 	}
-	dir := filepath.Join(cfg.Trackers[0].Path, ".beads", "formulas")
+	dir := cfg.Trackers[0].FormulasDir()
 	if len(cfg.Workflows) > 0 {
 		for _, route := range cfg.Workflows {
 			gateDir := cmp.Or(route.GateDir, dir)

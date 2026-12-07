@@ -42,15 +42,17 @@ type Watchdog struct {
 	fired        atomic.Bool
 }
 
-// NewWatchdog arms both timers. maxRun <= 0 leaves only the silence timer
-// armed; silenceAfter must be positive.
+// NewWatchdog arms the requested timers. A non-positive duration disables
+// the corresponding timer.
 func NewWatchdog(maxRun, silenceAfter time.Duration, onExpire func(ExpiryReason)) *Watchdog {
 	w := &Watchdog{
 		silenceAfter: silenceAfter,
 		maxRun:       maxRun,
 		onExpire:     onExpire,
 	}
-	w.silence = time.AfterFunc(silenceAfter, func() { w.expire(ReasonSilence) })
+	if silenceAfter > 0 {
+		w.silence = time.AfterFunc(silenceAfter, func() { w.expire(ReasonSilence) })
+	}
 	if maxRun > 0 {
 		w.deadline = time.AfterFunc(maxRun, func() { w.expire(ReasonDeadline) })
 	}
@@ -59,7 +61,9 @@ func NewWatchdog(maxRun, silenceAfter time.Duration, onExpire func(ExpiryReason)
 
 // FrameSeen resets the silence timer after a valid frame arrived.
 func (w *Watchdog) FrameSeen() {
-	w.silence.Reset(w.silenceAfter)
+	if w.silence != nil {
+		w.silence.Reset(w.silenceAfter)
+	}
 }
 
 // Expired reports whether either timer has already fired.
@@ -70,7 +74,9 @@ func (w *Watchdog) Expired() bool {
 // Stop disarms both timers. It is idempotent and must be called on every path
 // that ends a supervised child so a late expiry cannot fire the ladder.
 func (w *Watchdog) Stop() {
-	w.silence.Stop()
+	if w.silence != nil {
+		w.silence.Stop()
+	}
 	if w.deadline != nil {
 		w.deadline.Stop()
 	}

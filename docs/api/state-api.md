@@ -424,7 +424,7 @@ and `updated_at` (strings, optional, same meaning as on the row).
 
 ### `POST /api/v1/enqueue`
 
-Preview assignment of an existing open, unassigned, unblocked Bead to a
+Preview assignment of an existing open, unassigned, unblocked task to a
 configured named workflow. Supply `{"issue":"proj-42","workflow":"Repo tasks"}`
 with the state API bearer token. The response includes `schema_version`,
 `issue`, `workflow`, `applied`, and `would_add_label`. Preview is the default.

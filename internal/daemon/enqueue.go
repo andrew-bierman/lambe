@@ -125,7 +125,7 @@ func (d *Daemon) finishEnqueue(path string, record enqueueReceipt) (httpstate.En
 		return httpstate.EnqueueResponse{}, err
 	}
 	d.log.Info("workflow enqueue accepted", "issue", record.Issue, "workflow", record.Workflow, "receipt", record.ReceiptID)
-	d.poke()
+	d.scheduleDispatch()
 	return record.EnqueueResponse, nil
 }
 

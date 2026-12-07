@@ -1,5 +1,5 @@
-// Package tracker defines lambe's typed interface to a Beads tracker and the
-// Beads-backed implementation. A tracker is the supervisor's entire state
+// Package tracker defines the supervisor's typed task-store interface and its
+// implementations. A tracker is the supervisor's entire state
 // substrate: the dispatchable work front, claim leases, wake timers, the
 // mutation journal, and lambe's own operational records (attempts, sessions).
 //
@@ -10,6 +10,7 @@ package tracker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 )
@@ -80,8 +81,14 @@ type Issue struct {
 	Metadata map[string]string
 	// Identifier is the human-readable ticket key (spec §4.1.1).
 	Identifier string
+	// NativeRef carries non-secret provider references for internal tool context.
+	NativeRef map[string]json.RawMessage `json:"native_ref,omitempty"`
 	// Description is the issue body, when available.
 	Description string
+	// BranchName is the provider-suggested branch when available.
+	BranchName string `json:"branch_name,omitempty"`
+	// AssigneeID is the provider assignee identifier, independent of Lambe's claim owner.
+	AssigneeID string `json:"assignee_id,omitempty"`
 	// State is the provider-native state name.
 	State State
 	// Priority is lower-is-higher; 0 means unset.
@@ -167,9 +174,11 @@ type Capabilities struct {
 	RetainedTombstones bool
 	// HTTPHeartbeat reports heartbeat and reclaim over the HTTP API.
 	HTTPHeartbeat bool
+	// RenameTask advertises the optional guarded title update of a command adapter.
+	RenameTask bool `json:"rename_task,omitempty"`
 }
 
-// Tracker is lambe's typed view of one Beads tracker.
+// Tracker is Lambe's typed view of a task store.
 type Tracker interface {
 	// Capabilities reports the features this tracker build supports.
 	Capabilities(ctx context.Context) (Capabilities, error)
@@ -209,18 +218,10 @@ type Tracker interface {
 	// create is a no-op returning the existing issue.
 	EnsureIssue(ctx context.Context, key string, spec IssueSpec) (Issue, error)
 
-	// PutAttempt records an attempt as a pinned-id bead. Re-putting the
+	// PutAttempt records an attempt durably. Re-putting the
 	// same session and number is an idempotent update.
 	PutAttempt(ctx context.Context, a Attempt) error
 
 	// Attempts returns the recorded attempts for a session, in order.
 	Attempts(ctx context.Context, sessionID string) ([]Attempt, error)
-
-	// ListByMetadata returns every non-terminal issue carrying the metadata
-	// pair key=value, in one read. It spans the open, in-progress, and
-	// blocked statuses, so a caller can fetch a whole record set (lambe's
-	// attempt beads, via MetaKind and KindAttempt) instead of paying one
-	// query per issue. Group the result with GroupAttempts when the records
-	// are attempts.
-	ListByMetadata(ctx context.Context, key, value string) ([]Issue, error)
 }

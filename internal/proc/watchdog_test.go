@@ -72,6 +72,21 @@ func TestWatchdogDeadlineFires(t *testing.T) {
 	}
 }
 
+func TestWatchdogCanDisableSilenceAndRetainDeadline(t *testing.T) {
+	fired := make(chan proc.ExpiryReason, 1)
+	wd := proc.NewWatchdog(50*time.Millisecond, -1, func(r proc.ExpiryReason) { fired <- r })
+	defer wd.Stop()
+	wd.FrameSeen()
+	select {
+	case reason := <-fired:
+		if reason != proc.ReasonDeadline {
+			t.Fatalf("got %v with silence disabled", reason)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("deadline did not fire with silence disabled")
+	}
+}
+
 func TestWatchdogStopPreventsExpiry(t *testing.T) {
 	fired := make(chan proc.ExpiryReason, 1)
 	wd := proc.NewWatchdog(0, 50*time.Millisecond, func(r proc.ExpiryReason) { fired <- r })

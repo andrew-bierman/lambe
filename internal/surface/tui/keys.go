@@ -35,6 +35,7 @@ type keyMap struct {
 	History      key.Binding
 	Attention    key.Binding
 	Commands     key.Binding
+	NewTask      key.Binding
 	ScrollUp     key.Binding
 	ScrollDn     key.Binding
 	PageUp       key.Binding
@@ -71,6 +72,7 @@ func defaultKeyMap(focus *focusArea) keyMap {
 		Views:        key.NewBinding(key.WithKeys("1", "2", "3"), key.WithHelp("1-3", "queue / attn / history")),
 		Close:        key.NewBinding(key.WithKeys("esc", "q"), key.WithHelp("esc", "close help, palette or chart")),
 		Commands:     key.NewBinding(key.WithKeys(":", "ctrl+p"), key.WithHelp(": / ctrl+p", "command palette")),
+		NewTask:      key.NewBinding(key.WithKeys("n"), key.WithHelp("n", "create a task")),
 		Attention:    key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "attention view")),
 		History:      key.NewBinding(key.WithKeys("h"), key.WithHelp("h", "history view")),
 		Filter: key.NewBinding(

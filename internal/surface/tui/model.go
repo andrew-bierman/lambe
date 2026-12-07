@@ -80,7 +80,10 @@ type Model struct {
 	now            func() time.Time // time source; nil means time.Now
 	demoAt         time.Time
 	demo           bool // RunDemo: keep the sample runs from aging into stalls
+	snapshotOnly   bool // saved data has no live connection or commands
 	queueTask      func(string) (string, error)
+	renameTask     func(id, title string) error
+	unsafeTaskIDs  map[string]bool
 	queueWorkflows []QueueWorkflow
 	queuePending   bool
 	showActivity   bool
@@ -133,6 +136,12 @@ type Model struct {
 type readinessMsg struct {
 	rows []tracker.ReadinessRow
 	err  error
+}
+
+type renameTaskMsg struct {
+	id    string
+	title string
+	err   error
 }
 
 func (m *Model) readReadiness(after time.Duration) tea.Cmd {
@@ -285,7 +294,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.readinessErr = msg.err
 		if msg.err == nil {
 			upcoming := make([]daemon.LiveRun, 0, len(msg.rows))
+			m.unsafeTaskIDs = make(map[string]bool)
 			for _, row := range msg.rows {
+				id := cleanTaskText(row.ID)
+				if id != row.ID {
+					m.unsafeTaskIDs[id] = true
+				}
 				phase := "ready"
 				reason := row.Reason
 				if row.Blocked {
@@ -299,7 +313,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 				}
 				upcoming = append(upcoming, daemon.LiveRun{
-					Progress: symphony.Progress{IssueID: cleanTaskText(row.ID), Title: strings.Join(strings.Fields(cleanTaskText(row.Title)), " "), Phase: phase},
+					Progress: symphony.Progress{IssueID: id, Title: strings.Join(strings.Fields(cleanTaskText(row.Title)), " "), Phase: phase},
 					Tail:     reason,
 				})
 			}
@@ -351,6 +365,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.updatePalette(msg)
 		}
 		return m.handleKey(msg)
+	case renameTaskMsg:
+		if msg.err != nil {
+			return m, m.showToast(msg.err.Error(), true, false)
+		}
+		for i := range m.upcoming {
+			if m.upcoming[i].IssueID == msg.id {
+				m.upcoming[i].Title = cleanTaskText(msg.title)
+				break
+			}
+		}
+		m.setRuns(m.visibleRuns())
+		m.refreshDetail(false)
+		return m, m.showToast("Renamed "+msg.id, false, false)
 	case commandResult:
 		if msg.queued {
 			m.queuePending = false
@@ -442,6 +469,8 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case key.Matches(msg, m.keys.Commands):
 		return m, m.openPalette()
+	case m.canQueueTask() && key.Matches(msg, m.keys.NewTask):
+		return m, m.openNewTask()
 	case key.Matches(msg, m.keys.Refresh):
 		return m, m.readNow(true)
 	case msg.String() == "1":

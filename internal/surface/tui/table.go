@@ -209,8 +209,12 @@ func (m *Model) emptyMessage() []string {
 		return []string{"No past attempts yet.", "Finished runs land here."}
 	case m.showAttention:
 		return []string{"Nothing needs attention.", "Retries and failures show up here."}
+	case m.snapshotOnly:
+		return []string{"No runs in this snapshot."}
+	case m.canQueueTask():
+		return []string{"No runs yet.", "Press n to queue a task."}
 	}
-	return []string{"No runs yet.", "Press : to queue a task."}
+	return []string{"No runs yet."}
 }
 
 // renderTable draws the column header (or filter prompt) and the visible rows,

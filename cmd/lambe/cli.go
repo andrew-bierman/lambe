@@ -49,16 +49,19 @@ Run 'lambe help COMMAND' for details and examples.
 // ("service install") follow their parent and are not listed at top level.
 var helpTopics = []helpTopic{
 	{"init", "set up config, workflow, and starter formula", `usage:
-  lambe init [--config FILE] [--harness pi|codex|acp] [--tracker PATH] [--non-interactive]
+  lambe init [--config FILE] [--harness pi|codex|acp|codex-app-server] [--acp-agent NAME] [--acp-command JSON] [--tracker PATH] [--tracker-command JSON] [--non-interactive]
 
-Writes the lambe config, a WORKFLOW.md and a starter formula for the Beads
-tracker in the current directory. It never writes outside that directory
-tree without --tracker PATH.
+Writes the Lambe config, WORKFLOW.md, and a starter formula. Interactive
+setup detects installed harnesses and a local Beads store, and accepts custom
+ACP and task-store adapter commands.
 
 flags:
   --config FILE       where to write the config (default: the user config path)
-  --harness pi|codex|acp  agent backend (default pi)
-  --tracker PATH      adopt the Beads tracker at PATH (needed to use a tracker above the current directory)
+  --harness pi|codex|acp|codex-app-server  agent backend (non-interactive default: pi)
+  --acp-agent NAME    use a named ACP agent
+  --acp-command JSON  use a custom ACP command (JSON argv array)
+  --tracker PATH      adopt the Beads tracker at PATH
+  --tracker-command JSON  use a task-store adapter command (JSON argv array)
   --non-interactive   never prompt; refuse instead of asking
 
 examples:
@@ -67,17 +70,35 @@ examples:
   lambe init --tracker ~/work/shared-repo
 `},
 	{"run", "run the supervisor daemon until SIGTERM/SIGINT", `usage:
-  lambe run [--config FILE]
+  lambe run [--config FILE] [--symphony] [WORKFLOW.md]
 
 Runs the supervisor loop in the foreground. Logs are JSON lines on stderr.
 Normally started by 'lambe service install' rather than by hand.
+An explicit workflow path takes precedence over workflow_path. Named workflows
+use the configured paths. Without Lambe configuration the default is ./WORKFLOW.md.
 
 flags:
   --config FILE   ` + configFlagHelp + `
+  --symphony      use the workflow-owned tracker and Codex app-server
 
 examples:
   lambe run
   lambe run --config ./lambe.yaml
+  lambe run --config ./lambe.yaml ./workflows/REVIEW.md
+`},
+	{"global", "show queues from local Lambe instances", `usage:
+  lambe global [--json] [--state-dir DIR ...]
+
+Read the ready and blocked tasks from every live instance under the
+selected state directories. Each daemon needs its state API enabled.
+
+flags:
+  --json          emit queues as JSON
+  --state-dir DIR search this state directory (repeatable, defaults to the current state directory)
+
+examples:
+  lambe global
+  lambe global --state-dir ~/.local/state/lambe --state-dir ~/work/queue-state
 `},
 	{"status", "print the morning report", `usage:
   lambe status [--config FILE] [--json]
@@ -281,17 +302,17 @@ examples:
   lambe enqueue --workflow review --apply lambe-abc
 `},
 	{"tui", "interactive dashboard (split panes, scrollback)", `usage:
-  lambe tui [--config FILE | --demo]
+  lambe tui [--config FILE | --snapshot FILE]
 
-Needs an interactive terminal; use 'lambe logs --follow' for pipes.
+Needs an interactive terminal for display. Use --snapshot - to pipe in a
+read-only JSON snapshot, or 'lambe logs --follow' for piped log output.
 
 flags:
   --config FILE   ` + configFlagHelp + `
-  --demo          open the dashboard with sample runs
+  --snapshot FILE open a read-only snapshot; use - to read JSON from stdin
 
 examples:
   lambe tui
-  lambe tui --demo
 `},
 	{"version", "print build information", `usage:
   lambe version [--json]
@@ -377,7 +398,7 @@ func helpRequested(args []string) bool {
 // isCommand reports whether name is a dispatchable command.
 func isCommand(name string) bool {
 	switch name {
-	case "init", "run", "status", "state-dir", "claims", "doctor", "service", "setup", "mcp", "logs", "enqueue", "tui", "version", "completion":
+	case "init", "run", "status", "global", "state-dir", "claims", "doctor", "service", "setup", "mcp", "logs", "enqueue", "tui", "version", "completion":
 		return true
 	}
 	return false
@@ -461,6 +482,8 @@ func dispatch(name string, args []string, in io.Reader, out io.Writer) error {
 		return runSetup(args, hostRexSetupEnv(), out)
 	case "status":
 		return runStatus(args, out)
+	case "global":
+		return runGlobal(args, out)
 	case "state-dir":
 		dir, source := daemon.ResolveStateDir()
 		return runStateDir(args, dir, source, out)

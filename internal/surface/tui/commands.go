@@ -42,6 +42,7 @@ type commandPalette struct {
 	selected  int
 	queueForm bool
 	workflow  QueueWorkflow
+	renameID  string
 }
 
 type commandResult struct {
@@ -93,6 +94,16 @@ func (m *Model) paletteCommands(p *commandPalette) []paletteCommand {
 		{"Show key help", "every key for this view", "?", func() tea.Cmd { m.openHelp(); return nil }},
 	}
 	if run, ok := m.selectedRun(); ok {
+		if m.renameTask != nil && !m.snapshotOnly && !m.unsafeTaskIDs[run.IssueID] && (run.Phase == "ready" || run.Phase == "queued") {
+			cmds = append(cmds, paletteCommand{"Rename selected task", "update its title before an agent claims it", "", func() tea.Cmd {
+				p.renameID = run.IssueID
+				p.input.SetValue(run.Title)
+				p.input.Placeholder = "Task title"
+				p.input.CharLimit = 160
+				m.palette = p
+				return p.input.Focus()
+			}})
+		}
 		cmds = append(cmds,
 			paletteCommand{"Inspect selected run", "focus the detail pane", "enter", func() tea.Cmd { m.setFocus(focusDetail); return nil }},
 			paletteCommand{"Jump to latest output", "scroll details to the bottom", "G", func() tea.Cmd {
@@ -101,10 +112,12 @@ func (m *Model) paletteCommands(p *commandPalette) []paletteCommand {
 				return nil
 			}},
 		)
-		cmds = append(cmds,
-			paletteCommand{"Copy issue ID", "to the clipboard (OSC 52)", "yy", m.copyID},
-			paletteCommand{"Copy last output", "the selected run's output tail", "yo", m.copyOutput},
-		)
+		if !m.snapshotOnly {
+			cmds = append(cmds,
+				paletteCommand{"Copy issue ID", "to the clipboard (OSC 52)", "yy", m.copyID},
+				paletteCommand{"Copy last output", "the selected run's output tail", "yo", m.copyOutput},
+			)
+		}
 		if run.Workspace != "" {
 			cmds = append(cmds,
 				paletteCommand{"Copy workspace path", "to the clipboard (OSC 52)", "yw", m.copyWorkspace},
@@ -124,36 +137,74 @@ func (m *Model) paletteCommands(p *commandPalette) []paletteCommand {
 		}
 	}
 	if m.trackerPath != "" {
-		cmds = append(cmds, paletteCommand{"Open Beads tracker shell", "a shell in the tracker directory", "", func() tea.Cmd {
+		cmds = append(cmds, paletteCommand{"Open task-store shell", "a shell in the task-store directory", "", func() tea.Cmd {
 			return openDirectoryShell(m.trackerPath)
 		}})
 	}
-	if !m.queuePending {
-		choices := m.queueWorkflows
-		if len(choices) == 0 && (m.queueTask != nil || m.path == "") {
-			choices = []QueueWorkflow{{Queue: m.queueTask}}
+	return append(cmds, m.queueCommands(p)...)
+}
+
+func (m *Model) canQueueTask() bool {
+	return !m.snapshotOnly && !m.queuePending &&
+		(len(m.queueWorkflows) > 0 || m.queueTask != nil || m.path == "")
+}
+
+func (m *Model) queueCommands(p *commandPalette) []paletteCommand {
+	if !m.canQueueTask() {
+		return nil
+	}
+	choices := m.queueWorkflows
+	if len(choices) == 0 {
+		choices = []QueueWorkflow{{Queue: m.queueTask}}
+	}
+	cmds := make([]paletteCommand, 0, len(choices))
+	for _, choice := range choices {
+		label := "Queue an agent task"
+		if choice.Name != "" {
+			label = "Queue task · " + choice.Name
 		}
-		for _, choice := range choices {
-			label := "Queue an agent task"
-			if choice.Name != "" {
-				label = "Queue task · " + choice.Name
-			}
-			cmds = append(cmds, paletteCommand{label, "add a task for the daemon to run", "", func() tea.Cmd {
-				p.queueForm = true
-				p.workflow = choice
-				p.input.SetValue("")
-				p.input.Placeholder = "Task title"
-				p.input.CharLimit = 160
-				m.palette = p
-				return nil
-			}})
-		}
+		cmds = append(cmds, paletteCommand{label, "add a task for the daemon to run", "", func() tea.Cmd {
+			p.queueForm = true
+			p.workflow = choice
+			p.input.SetValue("")
+			p.input.Placeholder = "Task title"
+			p.input.CharLimit = 160
+			m.palette = p
+			return p.input.Focus()
+		}})
 	}
 	return cmds
 }
 
+func (m *Model) openNewTask() tea.Cmd {
+	p := &commandPalette{input: textinput.New()}
+	p.input.Prompt = "› "
+	p.input.Placeholder = "Choose a workflow"
+	p.commands = m.queueCommands(p)
+	switch len(p.commands) {
+	case 0:
+		return m.showToast("Task creation is unavailable in this view", true, false)
+	case 1:
+		return p.commands[0].run()
+	default:
+		m.palette = p
+		return p.input.Focus()
+	}
+}
+
 func (m *Model) updatePalette(msg tea.KeyMsg) tea.Cmd {
 	p := m.palette
+	if p.renameID != "" && msg.Type == tea.KeyEnter {
+		title := strings.TrimSpace(p.input.Value())
+		if title == "" {
+			return nil
+		}
+		m.palette = nil
+		rename := m.renameTask
+		return func() tea.Msg {
+			return renameTaskMsg{id: p.renameID, title: title, err: rename(p.renameID, title)}
+		}
+	}
 	if p.queueForm && msg.Type == tea.KeyEnter {
 		title := strings.TrimSpace(p.input.Value())
 		if title == "" {
@@ -171,11 +222,17 @@ func (m *Model) updatePalette(msg tea.KeyMsg) tea.Cmd {
 		matches := p.matches()
 		if len(matches) > 0 {
 			m.palette = nil
-			return matches[p.selected].run()
+			return matches[min(len(matches)-1, max(0, p.selected))].run()
 		}
 	case tea.KeyUp:
+		if p.renameID != "" {
+			return nil
+		}
 		p.selected = max(0, p.selected-1)
 	case tea.KeyDown:
+		if p.renameID != "" {
+			return nil
+		}
 		p.selected = min(p.selected+1, max(0, len(p.matches())-1))
 	default:
 		before := p.input.Value()
@@ -194,16 +251,39 @@ func (m *Model) renderPalette() string {
 	width := max(1, min(56, m.width-4))
 	frame := m.width >= 12 && m.height >= 6
 	p.input.Width = max(1, width-3)
-	lines := []string{
-		headerStyle.Width(width).MaxWidth(width).Render("Commands"),
-		p.input.View(),
+	heading := headerStyle.Width(width).MaxWidth(width)
+	if p.renameID != "" {
+		return m.centerPanel([]string{
+			heading.Render("Rename task"), p.input.View(), dimStyle.Render("Esc cancel  ↵ save"),
+		}, width, frame)
 	}
+	if p.queueForm {
+		title := "Queue an agent task"
+		if p.workflow.Name != "" {
+			title = "Queue task · " + p.workflow.Name
+		}
+		lines := []string{heading.Render(title), p.input.View()}
+		if p.workflow.Preview != "" && m.height >= 8 {
+			lines = append(lines, dimStyle.Render(p.workflow.Preview))
+		}
+		return m.centerPanel(append(lines, dimStyle.Render("Esc cancel  ↵ queue")), width, frame)
+	}
+
+	lines := []string{heading.Render("Commands"), p.input.View()}
 	matches := p.matches()
 	if len(matches) == 0 {
 		lines = append(lines, dimStyle.Render("No matching commands"))
 	}
-	rows := max(1, m.height-5)
-	start := max(0, p.selected-rows+1)
+	showDesc := p.selected < len(matches) && matches[p.selected].desc != "" && m.height >= 10
+	reserved := 3 // heading, input, and key hints
+	if frame {
+		reserved += 2
+	}
+	if showDesc {
+		reserved++
+	}
+	rows := max(1, m.height-reserved)
+	start := min(len(matches), max(0, p.selected-rows+1))
 	for i, command := range matches[start:min(len(matches), start+rows)] {
 		label := command.label
 		if command.hint != "" {
@@ -211,26 +291,15 @@ func (m *Model) renderPalette() string {
 			label += strings.Repeat(" ", pad) + command.hint
 		}
 		if start+i == p.selected {
-			lines = append(lines, headerStyle.Width(width).MaxWidth(width).Render("› "+label))
+			lines = append(lines, heading.Render("› "+label))
 		} else {
 			lines = append(lines, "  "+label)
 		}
 	}
-	if p.selected < len(matches) && matches[p.selected].desc != "" && m.height >= 10 {
+	if showDesc {
 		lines = append(lines, dimStyle.Render(matches[p.selected].desc))
 	}
 	lines = append(lines, dimStyle.Render("↑↓ select   Enter run   Esc close"))
-	if p.queueForm {
-		title := "Queue an agent task"
-		if p.workflow.Name != "" {
-			title = "Queue task · " + p.workflow.Name
-		}
-		lines = []string{headerStyle.Width(width).MaxWidth(width).Render(title), p.input.View()}
-		if p.workflow.Preview != "" && m.height >= 8 {
-			lines = append(lines, dimStyle.Render(p.workflow.Preview))
-		}
-		lines = append(lines, dimStyle.Render("Enter queue   Esc cancel"))
-	}
 	return m.centerPanel(lines, width, frame)
 }
 

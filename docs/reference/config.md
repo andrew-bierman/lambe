@@ -17,19 +17,24 @@ can only be set in the file.
 
 | Key | Type | Default | Environment | Meaning |
 | --- | --- | --- | --- | --- |
-| `harness` | string | pi | `LAMBE_HARNESS` | Agent backend: `pi`, `codex`, or `acp`. |
+| `harness` | string | pi | `LAMBE_HARNESS` | Agent backend: `pi`, `codex`, `acp`, `codex-app-server`, or a named harness profile. |
+| `harnesses` | list | unset | file only | Named harness profiles with `name`, `driver` (`pi`, `codex`, `acp`, or `codex-app-server`), optional `command` argv, and optional `env` entries in `KEY=value` form. |
 | `machine` | string | hostname's first label | `LAMBE_MACHINE` | Dispatch affinity name for this host (`lambe/machine:<name>` labels). Must be distinct per host sharing a tracker. |
 | `actor` | string | `lambe@<machine>` | `LAMBE_ACTOR` | Tracker identity stamped on claims and heartbeats. Every host sharing one tracker needs a distinct actor; `lambe doctor` prints the resolved value. |
 | `workflow_path` | string | first existing `WORKFLOW.md` candidate | file only | Explicit location of the default `WORKFLOW.md`. Relative paths are not resolved against the config file. |
+| `wake_command` | list | unset | file only | Optional task-store notification command. Wait for a change, then exit zero to request an immediate scan; periodic scans continue. Relative executable paths resolve from the config directory. |
 | `workspace.root` | string | under the state directory | `LAMBE_WORKSPACE_ROOT` | Directory for per-issue workspaces. A relative path is resolved against the config file's directory. |
 | `labels` | list | unset | file only | Opt-in work lane: claim only issues carrying every listed label. Cannot be combined with `workflows`. |
-| `trackers` | list | one repo tracker `local` at `.` | file only | Beads sources lambe may use; each item has `name`, `type` (`hub` or `repo`) and `path`. Only the first is supervised. |
+| `trackers` | list | one repo tracker `local` at `.` | file only | Task stores with `name`, `type` (`hub`, `repo`, or `command`) and `path`. Command stores also require `command` argv and support `formula_dir`. Only the first is supervised. |
 | `workflows` | list | unset | file only | Named workflows; each item has `name`, `label`, `path`, and optional `gate_dir` and `harness`. See Named workflows in REFERENCE.md. |
 | `acp.agent` | string | opencode | `LAMBE_ACP_AGENT` | Known ACP agent to run when `harness: acp`. |
 | `acp.command` | list | unset | file only | Explicit argv for the ACP agent; takes precedence over `acp.agent`. A relative executable path is resolved against the config file's directory. |
+| `git.name` | string | unset | `LAMBE_GIT_NAME` | Git author and committer name for agent subprocesses. Empty preserves inherited Git settings. |
+| `git.email` | string | unset | `LAMBE_GIT_EMAIL` | Git author and committer email for agent subprocesses. Empty preserves inherited Git settings. |
 | `gate.check_timeout` | duration | `silence_timeout / 2`, minimum 1m | `LAMBE_GATE_CHECK_TIMEOUT` | Bound on each external gate check (a test run, a CI poll), independent of the silence timeout. Raise it for slow suites. |
-| `stateapi.enable` | boolean | false | `LAMBE_STATEAPI_ENABLE` | Serve the bearer-guarded read-only state API on loopback. Off means no listener exists. |
+| `stateapi.enable` | boolean | false | `LAMBE_STATEAPI_ENABLE` | Serve bearer-authenticated state reads and operator actions on loopback. Off means no listener exists. |
 | `stateapi.addr` | string | 127.0.0.1:0 | `LAMBE_STATEAPI_ADDR` | Loopback `host:port` to bind; port 0 picks an ephemeral port. Non-loopback addresses are rejected. |
+| `rex.enable` | boolean | false | `LAMBE_REX_ENABLE` | Opt in to daemon-side Rex sessions and status badges. Rex palette actions can read Lambe state without it. |
 | `supervisor.tick_seconds` | integer | 10 | `LAMBE_SUPERVISOR_TICK_SECONDS` | Supervisor loop cadence in seconds. |
 | `supervisor.attempt_cap` | integer | 8 | `LAMBE_SUPERVISOR_ATTEMPT_CAP` | Most attempts per work item before it becomes needs-human. Must be at least 1. |
 | `supervisor.silence_timeout` | duration | 10m | `LAMBE_SUPERVISOR_SILENCE_TIMEOUT` | No agent output for this long: the watchdog probes, then kills the run. |

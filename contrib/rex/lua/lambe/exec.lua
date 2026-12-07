@@ -1,6 +1,6 @@
 -- Building and running `lambe` invocations. Every live invocation passes
 -- the same -config, binary, and state directory, so they all read the same
--- daemon state. Demo mode uses sample data.
+-- daemon state.
 local host = require("lambe.host")
 local errors = require("lambe.errors")
 
@@ -27,13 +27,15 @@ end
 -- server's environment, then lambe.config.lua, then Lambe's defaults.
 function M.bin() return first_set(host.getenv("LAMBE_REX_BIN"), settings.bin, "lambe") end
 
--- A spec is {argv, env}: the program and arguments, and variables to set.
+-- A spec carries the launch argv and environment and, for live commands,
+-- the config and state directory used for run output identity.
 function M.command(sub, config, live)
   local argv = { M.bin() }
   for _, arg in ipairs(sub) do argv[#argv + 1] = arg end
   local env = {}
+  local instance_config, instance_state
   if live then
-    local cfg = first_set(config, host.getenv("LAMBE_REX_CONFIG"), settings.config)
+    local cfg = first_set(config, host.getenv("LAMBE_REX_CONFIG"), settings.config, host.getenv("LAMBE_CONFIG"))
     if cfg ~= "" then
       argv[#argv + 1] = "-config"
       argv[#argv + 1] = cfg
@@ -41,22 +43,11 @@ function M.command(sub, config, live)
     -- The daemon's state directory decides which snapshot `lambe logs`
     -- reads; a daemon started under launchd or systemd must be read with
     -- the same value.
-    local state_dir = first_set(host.getenv("LAMBE_REX_STATE_DIR"), settings.state_dir)
+    local state_dir = first_set(host.getenv("LAMBE_REX_STATE_DIR"), settings.state_dir, host.getenv("LAMBE_STATE_DIR"))
     if state_dir ~= "" then env.LAMBE_STATE_DIR = state_dir end
+    instance_config, instance_state = cfg, state_dir
   end
-  return { argv = argv, env = env }
-end
-
--- Terminal block commands have no env option, so the variables go through
--- env(1) there.
-function M.terminal_argv(spec)
-  local out = {}
-  if next(spec.env) ~= nil then
-    out[1] = "env"
-    for name, value in pairs(spec.env) do out[#out + 1] = name .. "=" .. value end
-  end
-  for _, arg in ipairs(spec.argv) do out[#out + 1] = arg end
-  return out
+  return { argv = argv, env = env, config = instance_config, state_dir = instance_state }
 end
 
 -- rex.exec starts programs with a minimal PATH (/usr/bin:/bin:...), so a
@@ -74,15 +65,28 @@ local function login_shell()
   return "/bin/sh"
 end
 
+local function launch_argv(argv)
+  if argv[1]:find("/", 1, true) then return argv end
+  local wrapped = { login_shell(), "-l", "-c", 'exec "$@"', "lambe" }
+  for _, arg in ipairs(argv) do wrapped[#wrapped + 1] = arg end
+  return wrapped
+end
+
+-- Terminal blocks have no env option, so pass variables through env(1).
+-- Use the same login-shell lookup as the palette's snapshot reads.
+function M.terminal_argv(spec)
+  local out = {}
+  if next(spec.env) ~= nil then
+    out[1] = "env"
+    for name, value in pairs(spec.env) do out[#out + 1] = name .. "=" .. value end
+  end
+  for _, arg in ipairs(launch_argv(spec.argv)) do out[#out + 1] = arg end
+  return out
+end
+
 -- Run a spec and return rex.exec's result table; raise when it cannot start.
 function M.run(spec, timeout)
-  local argv = spec.argv
-  if not argv[1]:find("/", 1, true) then
-    local wrapped = { login_shell(), "-l", "-c", 'exec "$@"', "lambe" }
-    for _, arg in ipairs(argv) do wrapped[#wrapped + 1] = arg end
-    argv = wrapped
-  end
-  local result, err = host.exec(argv, { timeout = timeout, env = next(spec.env) ~= nil and spec.env or nil })
+  local result, err = host.exec(launch_argv(spec.argv), { timeout = timeout, env = next(spec.env) ~= nil and spec.env or nil })
   if result == nil then
     errors.fail("could not start `" .. M.bin() .. "`; set bin in lambe.config.lua or LAMBE_REX_BIN", err)
   end

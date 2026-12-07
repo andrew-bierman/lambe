@@ -9,9 +9,7 @@ Type **Lambe** in the Rex command palette:
 | Action | What it does |
 | --- | --- |
 | **Lambe: Open Dashboard** | Opens `lambe tui` for this host's daemon. |
-| **Lambe: Open Demo** | Opens the dashboard with sample runs. |
-| **Lambe: Choose Dashboard…** | Native picker for the two above. |
-| **Lambe: Open Run…** | Native picker over current and archived runs, one row per issue. Runs that need you come first (`▲`), then live runs (`●`, or `◌` for the last state of a stopped daemon), then archived ones (`○`). Rows show the title, workflow, a plain-language phase, and attempt and turn only once they are above their starting value; the picker title names the machine and how many runs need you. Choosing a run opens `lambe logs -issue ID -follow` in a tab whose window label is `Lambe · ID` and whose pane is titled `ID · Workflow · state`, or focuses that tab if it is already open (see [Tab titles](#tab-titles)). With nothing to list it says why (daemon stopped, no runs yet, no runs for that workflow). |
+| **Lambe: Open Run…** | Native picker over current and archived runs, one row per issue. Runs that need you come first (`▲`), then live runs (`●`, or `◌` for the last state of a stopped daemon), then archived ones (`○`). Rows show the title, workflow, a plain-language phase, and attempt and turn only once they are above their starting value; the picker title names the machine and how many runs need you. Choosing a run opens `lambe logs -issue ID -follow` in a [run tab](#where-output-opens) whose pane is titled `ID · Workflow · state`, or focuses that tab if it is already open (see [Tab titles](#tab-titles)). With nothing to list it says why (daemon stopped, no runs yet, no runs for that workflow). |
 | **Lambe: Needs You…** | The same picker restricted to runs waiting on a human: gate escalation, failed gates, interrupted, retrying or waiting to retry, stalled (silent past `supervisor.stall_after`), or any run lambe flags with an `Attention` reason. Replies "Nothing needs you right now." when the list is empty. |
 | **Lambe: Open Run by Workflow…** | Pick a workflow, then one of its runs. Skips the first step when only one workflow has runs. |
 | **Lambe: Switch Host…** | Opens Rex's host picker. Rex runs the actions on the host the app is connected to, so switch to the machine running your agents, then use **Open Run…**. |
@@ -31,7 +29,7 @@ The plugin gates on the Rex **API revision** the server reports
 (`rex api call server.version`), never on the preview name. Install it on every
 Rex host; each host is judged by its own server.
 
-| Rex preview | API revision | Dashboard, demo, check | Run output (tab or split) | Pickers (Open Run, Needs You, by Workflow) | Verified |
+| Rex preview | API revision | Dashboard and setup check | Run output (tab or split) | Pickers (Open Run, Needs You, by Workflow) | Verified |
 | --- | --- | --- | --- | --- | --- |
 | preview.16 | 13 | yes | yes | no, falls back to the dashboard | schemas not captured; stub profile `p16` approximates revision 14 |
 | preview.19 | 14 | yes | yes | no, falls back to the dashboard | schemas captured from a real server, stub profile `p19` |
@@ -78,7 +76,9 @@ return {
 Use `config` and `state_dir` when the daemon runs from a service unit with
 its own settings, so the picker never disagrees with the dashboard.
 `LAMBE_REX_BIN`, `LAMBE_REX_CONFIG`, and `LAMBE_REX_STATE_DIR` in the Rex
-server's environment take precedence.
+server's environment take precedence over these settings. If neither Rex
+override nor setting selects a config or state directory, Lambe's usual
+`LAMBE_CONFIG` and `LAMBE_STATE_DIR` environment variables apply.
 
 `rex do lambe_check` runs in the server's own environment and returns a report
 (plugin version, API revision, whether pickers are available, the binary in
@@ -131,21 +131,30 @@ Rex's config directory (the directory of `$REX_CONFIG`, else
 
 ## Where output opens
 
-By default a run opens in a tab of its own, labeled `Lambe · ID`. Set
-`placement = "split"` in `lambe.config.lua`, or pass `placement=split` to
-`lambe_open_run`, `lambe_needs_you`, or `lambe_open_workflow_run` (for example
-`rex do lambe_open_run issue=ac-123 placement=split`), to open it as a split
-beside the pane you ran the action from. A split is found again by its pane
-title (`ID · Workflow · state`), so picking the run twice focuses the same
-pane. If a tab for the run is already open in another session on the same
-server, the action focuses it there and says which session holds it instead of
-opening a duplicate. Run output stays on screen after the run finishes until
-you close the tab.
+A run opens in a tab of its own by default. Tabs using Lambe's implicit
+config and state directory keep the `Lambe · ID` label used by Abacus and
+other clients. When a config or state directory is specified, the tab
+includes a short instance identifier so two instances with the same issue ID
+stay separate.
+Use the Rex action with the intended `config` to open a run from an
+alternate instance.
+
+Set `placement = "split"` in `lambe.config.lua`, or pass `placement=split`
+to `lambe_open_run`, `lambe_needs_you`, or `lambe_open_workflow_run`. For
+example, `rex do lambe_open_run issue=ac-123 placement=split` opens the output
+beside the pane you ran the action from. Choosing the same run again
+focuses its split even if you renamed the pane. After a Rex config reload
+the integration opens a fresh split because it can no longer identify the
+previous one.
+
+If a matching tab already lives in another session on the same server,
+the action focuses it there and says which session holds it. Run output
+stays on screen after the command finishes until you close the tab.
 
 ## Tab titles
 
-The window label `Lambe · ID` lets the palette and other clients find an
-existing run tab, so it never changes. The pane inside is titled
+The window label stays stable so the palette can find the tab again. The pane
+inside is titled
 `ID · Workflow · state`. When you pick a run whose tab is already open, the
 title is refreshed to the run's current state, but only if the pane still has
 the title Lambe last set. A pane you renamed is never touched. Lambe remembers
@@ -169,7 +178,18 @@ rex -S my-host do lambe_open_run issue=ac-123
 
 ## Daemon status
 
-When `lambe run` runs in a Rex terminal, it reports run status to Rex with
+Set `rex.enable: true` in Lambe's config to opt into automatic Rex sessions
+and daemon status badges:
+
+```yaml
+rex:
+  enable: true
+```
+
+The Rex palette actions work independently of this setting once installed.
+
+When the integration is enabled and `lambe run` runs in a Rex terminal, it
+reports run status to Rex with
 OSC 7501 (the Program Status Protocol). Rex shows it in the session picker and
 on the tab headers of unfocused tabs. Each run reports under its own record,
 `lambe/<issue>`, titled with the issue id, so several runs never overwrite one
@@ -260,8 +280,6 @@ picker title says `on <machine>`.
 Lua error) and `rex actions | grep lambe`. Rex loads one `init.lua`; make sure
 it calls `dofile` on `lambe.lua`.
 
-**`lambe tui -demo` rejects `-config`.** The demo never takes a config; it
-uses sample data.
 
 ## Developing
 
