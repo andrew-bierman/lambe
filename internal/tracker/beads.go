@@ -130,23 +130,23 @@ func (b *Beads) Capabilities(ctx context.Context) (Capabilities, error) {
 // parseBdVersion pulls major and minor from strings like
 // "bd version 1.3.4 (7ef2fd05e)".
 func parseBdVersion(s string) (int, int, bool) {
+	parts := strings.Split(bdVersionField(s), ".")
+	if len(parts) < 2 {
+		return 0, 0, false
+	}
+	maj, err1 := strconv.Atoi(parts[0])
+	minor, err2 := strconv.Atoi(parts[1])
+	return maj, minor, err1 == nil && err2 == nil
+}
+
+func bdVersionField(s string) string {
 	fields := strings.Fields(s)
 	for i := 0; i < len(fields)-1; i++ {
-		if fields[i] != "version" {
-			continue
+		if fields[i] == "version" {
+			return fields[i+1]
 		}
-		parts := strings.Split(fields[i+1], ".")
-		if len(parts) < 2 {
-			return 0, 0, false
-		}
-		maj, err1 := strconv.Atoi(parts[0])
-		minor, err2 := strconv.Atoi(parts[1])
-		if err1 != nil || err2 != nil {
-			return 0, 0, false
-		}
-		return maj, minor, true
 	}
-	return 0, 0, false
+	return ""
 }
 
 // Dispatchable implements Tracker. The empty query must not touch the

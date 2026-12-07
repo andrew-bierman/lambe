@@ -19,14 +19,10 @@ func (l *Local) RenameTask(ctx context.Context, id, title string) error {
 	if err != nil {
 		return err
 	}
-	_, err = l.shell.run(ctx, LaneWrite, []string{
+	return l.guardedTaskUpdate(ctx, []string{
 		"update", id, "--title=" + title,
 		"--if-status", StatusOpen.String(), "--if-assignee", "", "--json",
 	})
-	if classified := classifyExit(err); classified != nil {
-		return classified
-	}
-	return err
 }
 
 // RenameTask uses the adapter's optional atomic title update.
@@ -50,10 +46,17 @@ func (c *Command) RenameTask(ctx context.Context, id, title string) error {
 	}{id, title, StatusOpen, ""})
 }
 
-func validatedTaskTitle(id, title string) (string, error) {
+func validateTaskID(id string) error {
 	if strings.TrimSpace(id) == "" || strings.HasPrefix(id, "-") ||
 		!utf8.ValidString(id) || strings.ContainsFunc(id, unicode.IsControl) {
-		return "", fmt.Errorf("invalid task ID %q", id)
+		return fmt.Errorf("invalid task ID %q", id)
+	}
+	return nil
+}
+
+func validatedTaskTitle(id, title string) (string, error) {
+	if err := validateTaskID(id); err != nil {
+		return "", err
 	}
 	title = strings.TrimSpace(title)
 	if title == "" || !utf8.ValidString(title) || strings.ContainsFunc(title, unicode.IsControl) {

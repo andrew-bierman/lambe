@@ -90,3 +90,48 @@ func TestNarrowTaskFormsRenderAfterSelectingADeepCommand(t *testing.T) {
 		})
 	}
 }
+
+func TestTaskRemovalRequiresCapturedID(t *testing.T) {
+	t.Parallel()
+	m := New("live.json")
+	var removed string
+	m.taskActions = TaskActions{RemoveLabel: "Delete", Remove: func(id string) error {
+		removed = id
+		return nil
+	}}
+	m.Update(readinessMsg{rows: []tracker.ReadinessRow{{ID: "task-1"}, {ID: "task-2"}}})
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 10})
+	m.Update(runes(":"))
+	var remove func() tea.Cmd
+	for _, command := range m.palette.commands {
+		if command.label == "Delete selected task" {
+			remove = command.run
+			break
+		}
+	}
+	if remove == nil {
+		t.Fatal("eligible store did not expose delete")
+	}
+	remove()
+	if !strings.Contains(plain(m.View()), "Type task-1 to confirm") {
+		t.Fatal("confirmation omitted task identity")
+	}
+	m.palette.input.SetValue("task-2")
+	if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter}); cmd != nil || removed != "" {
+		t.Fatal("wrong confirmation was accepted")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.palette != nil || removed != "" {
+		t.Fatal("cancel did not leave the task untouched")
+	}
+	remove()
+	m.list.Select(1)
+	m.palette.input.SetValue("task-1")
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil || m.palette != nil {
+		t.Fatal("exact confirmation did not submit once")
+	}
+	if result := cmd().(commandResult); result.err != nil || removed != "task-1" {
+		t.Fatalf("confirmation targeted %q: %v", removed, result.err)
+	}
+}

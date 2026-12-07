@@ -27,6 +27,15 @@ type Plan struct {
 
 // Prepare validates a workflow and an issue before changing the tracker.
 func Prepare(ctx context.Context, cfg *config.Config, tr tracker.Tracker, id, name string) (Plan, error) {
+	return prepare(ctx, cfg, tr, id, name, false)
+}
+
+// PrepareMove checks the destination while allowing an existing workflow label.
+func PrepareMove(ctx context.Context, cfg *config.Config, tr tracker.Tracker, id, name string) (Plan, error) {
+	return prepare(ctx, cfg, tr, id, name, true)
+}
+
+func prepare(ctx context.Context, cfg *config.Config, tr tracker.Tracker, id, name string, move bool) (Plan, error) {
 	if id == "" || strings.HasPrefix(id, "-") {
 		return Plan{}, fmt.Errorf("%w: invalid task ID %q", ErrInvalid, id)
 	}
@@ -47,11 +56,11 @@ func Prepare(ctx context.Context, cfg *config.Config, tr tracker.Tracker, id, na
 	if err != nil {
 		return Plan{}, err
 	}
-	if len(issues) != 1 || issues[0].Status != tracker.StatusOpen || issues[0].Assignee != "" || len(issues[0].BlockedBy) != 0 {
+	if len(issues) != 1 || issues[0].ID != id || issues[0].Status != tracker.StatusOpen || issues[0].Assignee != "" || len(issues[0].BlockedBy) != 0 {
 		return Plan{}, fmt.Errorf("%w: task %s must be open, unassigned, and unblocked", ErrInvalid, id)
 	}
 	for _, route := range cfg.Workflows {
-		if route.Label != chosen.Label && slices.Contains(issues[0].Labels, route.Label) {
+		if !move && route.Label != chosen.Label && slices.Contains(issues[0].Labels, route.Label) {
 			return Plan{}, fmt.Errorf("%w: task %s already has a different workflow label %q", ErrInvalid, id, route.Label)
 		}
 	}

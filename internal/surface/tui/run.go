@@ -14,8 +14,15 @@ import (
 	"github.com/andrew-bierman/lambe/internal/tracker"
 )
 
+// TaskActions holds optional guarded task operations for the selected store.
+type TaskActions struct {
+	Move        func(id, workflow string) error
+	Remove      func(id string) error
+	RemoveLabel string
+}
+
 // Run starts the dashboard and blocks until the user quits.
-func Run(ctx context.Context, path string, stall time.Duration, trackerPath string, queue func(string) (string, error), readiness func() ([]tracker.ReadinessRow, error), rename func(id, title string) error, workflows ...QueueWorkflow) error {
+func Run(ctx context.Context, path string, stall time.Duration, trackerPath string, queue func(string) (string, error), readiness func() ([]tracker.ReadinessRow, error), rename func(id, title string) error, taskActions TaskActions, workflows ...QueueWorkflow) error {
 	if stall > 0 {
 		stallAfter = stall
 	}
@@ -23,6 +30,7 @@ func Run(ctx context.Context, path string, stall time.Duration, trackerPath stri
 	model.trackerPath = trackerPath
 	model.queueTask = queue
 	model.renameTask = rename
+	model.taskActions = taskActions
 	model.readiness = readiness
 	model.sessionContext = ctx
 	model.queueWorkflows = workflows
