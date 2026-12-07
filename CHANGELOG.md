@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-07
+
 ### Added
 
 - Run a workflow-owned Symphony scheduler with the read-only command tracker and Codex app-server using `lambe run --symphony WORKFLOW.md`.
@@ -353,6 +355,7 @@ Thanks to @harryhawwy69 (#97, #99, #100, #128, #129) and @avaldivieso-meraki for
 - Documentation and CI.
 
 [Unreleased]: https://github.com/andrew-bierman/lambe/compare/v0.14.0...HEAD
+[0.15.0]: https://github.com/andrew-bierman/lambe/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/andrew-bierman/lambe/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/andrew-bierman/lambe/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/andrew-bierman/lambe/compare/v0.11.1...v0.12.0
