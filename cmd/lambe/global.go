@@ -15,22 +15,30 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/andrew-bierman/lambe/internal/config"
 	"github.com/andrew-bierman/lambe/internal/daemon"
 	"github.com/andrew-bierman/lambe/internal/httpstate"
 	"github.com/andrew-bierman/lambe/internal/stateapi"
 )
 
 type globalQueue struct {
-	StateDir string                  `json:"state_dir"`
-	Instance string                  `json:"instance"`
-	Machine  string                  `json:"machine,omitempty"`
-	Rows     []httpstate.QueueRowDTO `json:"rows"`
-	Error    string                  `json:"error,omitempty"`
+	StateDir string `json:"state_dir"`
+	Instance string `json:"instance"`
+	Machine  string `json:"machine,omitempty"`
+	// ConfigPath is the config file the daemon loaded. ProjectDir is the
+	// project folder when that file is a project-level .lambe/config.yaml,
+	// and empty for a user-level or unknown config (the queue is then not
+	// tied to one folder; see docs/OPERATIONS.md).
+	ConfigPath string                  `json:"config_path,omitempty"`
+	ProjectDir string                  `json:"project_dir,omitempty"`
+	Rows       []httpstate.QueueRowDTO `json:"rows"`
+	Error      string                  `json:"error,omitempty"`
 }
 
 func runGlobal(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("lambe global", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "print all discovered queues as JSON")
+	onlyProject := fs.Bool("project", false, "only queues of the project that holds the current directory")
 	var dirs []string
 	fs.Func("state-dir", "directory to discover (repeatable; defaults to the current Lambe state dir)", func(path string) error {
 		if path == "" {
@@ -53,6 +61,11 @@ func runGlobal(args []string, out io.Writer) error {
 	queues, err := discoverQueues(ctx, dirs)
 	if err != nil {
 		return err
+	}
+	if *onlyProject {
+		if queues, err = queuesOfCurrentProject(queues); err != nil {
+			return err
+		}
 	}
 	if *asJSON {
 		return json.NewEncoder(out).Encode(queues)
@@ -79,6 +92,31 @@ func runGlobal(args []string, out io.Writer) error {
 		}
 	}
 	return table.Flush()
+}
+
+// queuesOfCurrentProject keeps the queues whose daemon loaded this project's
+// own config file.
+func queuesOfCurrentProject(queues []globalQueue) ([]globalQueue, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	home, _ := os.UserHomeDir()
+	file, err := config.FindProject(cwd, home)
+	if err != nil {
+		return nil, err
+	}
+	if file == "" {
+		return nil, usageError{fmt.Errorf("--project needs a project config (%s at or below your home)", config.ProjectConfigRel)}
+	}
+	want := projectDirOf(file)
+	kept := []globalQueue{}
+	for _, q := range queues {
+		if q.ProjectDir == want {
+			kept = append(kept, q)
+		}
+	}
+	return kept, nil
 }
 
 func globalCell(value string) string { return strings.Join(strings.Fields(terminalText(value)), " ") }
@@ -119,6 +157,7 @@ func discoverQueues(ctx context.Context, dirs []string) ([]globalQueue, error) {
 	for i, endpoint := range endpoints {
 		group.Go(func() error {
 			queue := globalQueue{StateDir: endpoint.dir, Instance: endpoint.Instance, Rows: []httpstate.QueueRowDTO{}}
+			queue.ConfigPath, queue.ProjectDir = canonicalConfigPath(endpoint.ConfigPath)
 			client, err := stateapi.NewClient(endpoint.Endpoint, stateapi.WithAttempts(1))
 			if err == nil {
 				var response httpstate.QueueResponse
@@ -136,4 +175,16 @@ func discoverQueues(ctx context.Context, dirs []string) ([]globalQueue, error) {
 	}
 	_ = group.Wait()
 	return queues, nil
+}
+
+// canonicalConfigPath returns the daemon's config path and its project folder,
+// resolving links so it compares equal to what FindProject returns.
+func canonicalConfigPath(path string) (cfgPath, project string) {
+	if path == "" {
+		return "", ""
+	}
+	if r, err := filepath.EvalSymlinks(path); err == nil {
+		path = r
+	}
+	return path, projectDirOf(path)
 }

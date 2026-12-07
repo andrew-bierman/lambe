@@ -20,7 +20,7 @@ const (
 )
 
 // configFlagHelp is the one wording of the shared --config flag.
-const configFlagHelp = "path to the lambe config file (env LAMBE_CONFIG; default: the user config path)"
+const configFlagHelp = "path to the lambe config file (env LAMBE_CONFIG; default: ./.lambe/config.yaml or a parent project, else the user config path)"
 
 // helpTopic is one `lambe help` page.
 type helpTopic struct {
@@ -37,7 +37,7 @@ exit codes:
   3  lambe run: another lambe daemon already holds the instance lock
 
 environment:
-  LAMBE_CONFIG     default for --config
+  LAMBE_CONFIG     default for --config (beats a project .lambe/config.yaml)
   LAMBE_STATE_DIR  state directory (see lambe state-dir)
   NO_COLOR         lambe prints plain text; it never emits color escapes
 
@@ -49,7 +49,7 @@ Run 'lambe help COMMAND' for details and examples.
 // ("service install") follow their parent and are not listed at top level.
 var helpTopics = []helpTopic{
 	{"init", "set up config, workflow, and starter formula", `usage:
-  lambe init [--config FILE] [--harness pi|codex|acp|codex-app-server] [--acp-agent NAME] [--acp-command JSON] [--tracker PATH] [--tracker-command JSON] [--non-interactive]
+  lambe init [--config FILE | --project | --global] [--harness pi|codex|acp|codex-app-server] [--acp-agent NAME] [--acp-command JSON] [--tracker PATH] [--tracker-command JSON] [--non-interactive]
 
 Writes the Lambe config, WORKFLOW.md, and a starter formula. Interactive
 setup detects installed harnesses and a local Beads store, and accepts custom
@@ -57,6 +57,8 @@ ACP and task-store adapter commands.
 
 flags:
   --config FILE       where to write the config (default: the user config path)
+  --project           write ./.lambe/config.yaml, this project only
+  --global            write the user config path even inside a project
   --harness pi|codex|acp|codex-app-server  agent backend (non-interactive default: pi)
   --acp-agent NAME    use a named ACP agent
   --acp-command JSON  use a custom ACP command (JSON argv array)
@@ -87,13 +89,17 @@ examples:
   lambe run --config ./lambe.yaml ./workflows/REVIEW.md
 `},
 	{"global", "show queues from local Lambe instances", `usage:
-  lambe global [--json] [--state-dir DIR ...]
+  lambe global [--json] [--project] [--state-dir DIR ...]
 
 Read the ready and blocked tasks from every live instance under the
 selected state directories. Each daemon needs its state API enabled.
+This is the machine-wide view; --project narrows it to the daemons that
+loaded this project's .lambe/config.yaml. JSON queues carry config_path and,
+for project-level configs, project_dir.
 
 flags:
   --json          emit queues as JSON
+  --project       only queues of the project that holds the current directory
   --state-dir DIR search this state directory (repeatable, defaults to the current state directory)
 
 examples:
@@ -113,6 +119,42 @@ flags:
 examples:
   lambe status
   lambe status --json | jq '.needs_human'
+`},
+	{"config", "show which config file is in effect (project or user level)", `usage:
+  lambe config path [--config FILE] [--json]
+  lambe config show [--global | --project | --config FILE] [--json]
+
+Lambe reads one config file. Highest precedence first: --config, then
+LAMBE_CONFIG, then a project file (.lambe/config.yaml at or above the working
+directory, never at or above your home), then the user file. The chosen file is
+used whole; a project file replaces the user file, it does not merge with it.
+A project file must be a regular file you own that nobody else can write.
+
+path prints the paths and which level chose the file. show also loads it and
+prints its summary. --global and --project look at one level only. Both are
+read-only. Create a project config with: lambe init --project
+
+flags:
+  --global        use only the user-level file
+  --project       use only the project-level file
+  --config FILE   ` + configFlagHelp + `
+  --json          print JSON
+
+examples:
+  lambe config path
+  lambe config show --project --json
+`},
+	{"config path", "print the config file paths and the level in effect", `usage:
+  lambe config path [--config FILE] [--json]
+
+examples:
+  lambe config path
+`},
+	{"config show", "load the config in effect and print its summary", `usage:
+  lambe config show [--global | --project | --config FILE] [--json]
+
+examples:
+  lambe config show --project
 `},
 	{"state-dir", "print the state directory and live state API descriptors", `usage:
   lambe state-dir [--json]
@@ -398,7 +440,7 @@ func helpRequested(args []string) bool {
 // isCommand reports whether name is a dispatchable command.
 func isCommand(name string) bool {
 	switch name {
-	case "init", "run", "status", "global", "state-dir", "claims", "doctor", "service", "setup", "mcp", "logs", "enqueue", "tui", "version", "completion":
+	case "init", "run", "status", "global", "state-dir", "config", "claims", "doctor", "service", "setup", "mcp", "logs", "enqueue", "tui", "version", "completion":
 		return true
 	}
 	return false
@@ -484,6 +526,8 @@ func dispatch(name string, args []string, in io.Reader, out io.Writer) error {
 		return runStatus(args, out)
 	case "global":
 		return runGlobal(args, out)
+	case "config":
+		return runConfig(args, out)
 	case "state-dir":
 		dir, source := daemon.ResolveStateDir()
 		return runStateDir(args, dir, source, out)

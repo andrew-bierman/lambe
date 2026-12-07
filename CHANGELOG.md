@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Discover local supervisor queues with `lambe global`, create tasks with `n` in the TUI, and rename open, unassigned tasks on supported stores.
 - Choose a detected harness during setup, configure named harness profiles and command task stores, and wake the daemon on task-store notifications.
 - Open a read-only dashboard from a JSON snapshot with `lambe tui --snapshot FILE`.
+- Keep a project-level config in `.lambe/config.yaml`. It beats the user config (and loses to `--config` and `LAMBE_CONFIG`). Inspect it with `lambe config path|show [--global|--project]`, create it with `lambe init --project`.
+- `lambe global --json` reports each queue's `config_path` and `project_dir`, and `lambe global --project` narrows the machine-wide list to the current project.
 
 ### Changed
 
