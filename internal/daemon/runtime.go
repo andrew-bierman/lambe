@@ -21,7 +21,7 @@ func launchCommand(cfg *config.Config) ([]string, error) {
 	}
 	bin, err := exec.LookPath(argv[0])
 	if err != nil {
-		return nil, fmt.Errorf("cannot find agent executable %q: %w; install the harness or configure its command", argv[0], err)
+		return nil, fmt.Errorf("cannot find agent executable %q: %w; searched PATH=%s; install the harness, set its command in the config, or (for a launchd/systemd service) reinstall from a shell where it works: lambe service install --force [--path DIR]", argv[0], err, os.Getenv("PATH"))
 	}
 	if argv[0] != "codex-acp" || len(cfg.Profile(cfg.Harness).Command) > 0 {
 		return argv, nil

@@ -259,14 +259,14 @@ func TestDoctorServiceChecks(t *testing.T) {
 		}
 		return "bd version 1.4.0\n", nil
 	}
-	if got := checkService(context.Background(), f.env, f.configPath); got.Status != statusFail {
+	if got := checkService(context.Background(), f.env, f.configPath, f.cfg); got.Status != statusFail {
 		t.Errorf("inactive unit = %q, want fail", got.Status)
 	}
 	state = "active"
-	if got := checkService(context.Background(), f.env, f.configPath); got.Status != statusOK {
+	if got := checkService(context.Background(), f.env, f.configPath, f.cfg); got.Status != statusOK {
 		t.Errorf("active unit = %+v, want ok", got)
 	}
-	if got := checkService(context.Background(), f.env, "/some/other.yaml"); got.Status != statusWarn {
+	if got := checkService(context.Background(), f.env, "/some/other.yaml", f.cfg); got.Status != statusWarn {
 		t.Errorf("config mismatch = %q, want warn", got.Status)
 	}
 }
@@ -522,5 +522,63 @@ func TestCheckBDLatencySkipsServerMode(t *testing.T) {
 	}
 	if got := checkBDLatency(t.Context(), e, cfg); got != nil {
 		t.Fatalf("got %+v, want no result", got)
+	}
+}
+
+func TestParseUnit(t *testing.T) {
+	t.Parallel()
+	plist, err := renderUnit("launchd", unitParams{Binary: "/b/lambe", Config: "/c/a&b.yaml", Path: "/x:/y", Log: "/l", Label: "l"})
+	must(t, err)
+	systemd, err := renderUnit("systemd", unitParams{Binary: "/b/lambe", Config: "/c/cfg.yaml", Path: "/x:/y"})
+	must(t, err)
+	for _, tc := range []struct{ name, unit, cfg, path string }{
+		{"plist", plist, "/c/a&b.yaml", "/x:/y"},
+		{"systemd", systemd, "/c/cfg.yaml", "/x:/y"},
+		{"handwritten", "<string>-config</string>\n<string>/h/lambe.yaml</string>", "/h/lambe.yaml", ""},
+	} {
+		cfg, path := parseUnit(tc.unit)
+		if cfg != tc.cfg || path != tc.path {
+			t.Errorf("%s: got (%q, %q), want (%q, %q)", tc.name, cfg, path, tc.cfg, tc.path)
+		}
+	}
+}
+
+func TestDoctorServiceReportsUnitConfigAndPATH(t *testing.T) {
+	t.Parallel()
+	f := newDoctorFixture(t, "")
+	f.env.sys.Run = func(_ context.Context, name string, _ ...string) (string, error) { return "active\n", nil }
+	unitPath := f.env.sys.unitPath("systemd", "")
+	must(t, os.MkdirAll(filepath.Dir(unitPath), 0o750))
+	write := func(cfg, path string) {
+		unit, err := renderUnit("systemd", unitParams{Binary: "/b/lambe", Config: cfg, Path: path})
+		must(t, err)
+		must(t, os.WriteFile(unitPath, []byte(unit), 0o600))
+	}
+
+	write(f.configPath+"-other", "/usr/bin") // prefix of the real path must not count as a match
+	got := checkService(context.Background(), f.env, f.configPath, f.cfg)
+	if got.Status != statusWarn || !strings.Contains(got.Detail, f.configPath+"-other") || !strings.Contains(got.Fix, "--config "+f.configPath+"-other") {
+		t.Errorf("config drift = %+v", got)
+	}
+
+	dir := t.TempDir()
+	write(f.configPath, dir)
+	argv, err := daemon.HarnessCommand(f.cfg)
+	must(t, err)
+	harness := argv[0]
+	if got := checkService(context.Background(), f.env, f.configPath, f.cfg); got.Status != statusWarn || !strings.Contains(got.Detail, dir) {
+		t.Errorf("harness missing from unit PATH = %+v", got)
+	}
+	must(t, os.WriteFile(filepath.Join(dir, harness), []byte("#!/bin/sh\n"), 0o700))
+	if got := checkService(context.Background(), f.env, f.configPath, f.cfg); got.Status != statusOK {
+		t.Errorf("harness on unit PATH = %+v, want ok", got)
+	}
+}
+
+func TestServicePATHExtra(t *testing.T) {
+	t.Parallel()
+	got := servicePATH(t.TempDir(), nil, "/opt/custom:/usr/bin")
+	if !strings.Contains(got, "/opt/custom") || strings.Count(got, "/usr/bin:")+strings.Count(got, "/usr/bin") > 2 {
+		t.Errorf("PATH = %q", got)
 	}
 }

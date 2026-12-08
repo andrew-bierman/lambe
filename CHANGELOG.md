@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `lambe doctor` names the config file a service unit actually runs when it differs from the one checked, and gives both ways to resolve it instead of only `service install --force`. It also warns when the harness executable is missing from the unit's own PATH.
+- The "cannot find agent executable" error lists the PATH that was searched and how to fix it for a launchd/systemd service.
+
+### Added
+
+- `lambe service install --path DIR[:DIR]` appends extra directories to the unit's PATH.
+
 ## [0.15.0] - 2026-12-07
 
 ### Added

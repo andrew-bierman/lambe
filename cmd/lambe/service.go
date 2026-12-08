@@ -291,6 +291,7 @@ func runService(args []string, e sysEnv, out io.Writer) error {
 	dryRun := fs.Bool("dry-run", false, "print the unit and its destination without writing anything (install)")
 	noStart := fs.Bool("no-start", false, "write the unit but do not load/start it (install)")
 	force := fs.Bool("force", false, "replace a different existing unit (install)")
+	extraPath := fs.String("path", "", "extra directories (colon-separated) appended to the unit's PATH (install)")
 	label := fs.String("label", "", "launchd label / systemd unit name instead of "+launchdLabel+" / lambe (isolated installs)")
 	if err := parseFlags(fs, args[1:]); err != nil {
 		return err
@@ -314,7 +315,7 @@ func runService(args []string, e sysEnv, out io.Writer) error {
 
 	switch args[0] {
 	case "install":
-		return serviceInstall(ctx, e, out, mgr, *root, *configFile, *dryRun, *noStart || !live, *force)
+		return serviceInstall(ctx, e, out, mgr, *root, *configFile, *extraPath, *dryRun, *noStart || !live, *force)
 	case "status":
 		st := queryService(ctx, e, mgr, *root, live)
 		say(out, "manager: %s\nunit:    %s\nstatus:  %s\n", st.Manager, st.Path, st.Detail)
@@ -328,7 +329,7 @@ func runService(args []string, e sysEnv, out io.Writer) error {
 	return fmt.Errorf("unknown service command %q; choose install, status, or uninstall", args[0])
 }
 
-func serviceInstall(ctx context.Context, e sysEnv, out io.Writer, mgr, root, configFile string, dryRun, noStart, force bool) error {
+func serviceInstall(ctx context.Context, e sysEnv, out io.Writer, mgr, root, configFile, extraPath string, dryRun, noStart, force bool) error {
 	bin, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("locate lambe binary: %w", err)
@@ -355,7 +356,7 @@ func serviceInstall(ctx context.Context, e sysEnv, out io.Writer, mgr, root, con
 	} else if !dryRun || !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("config %s: %w; run `lambe init` first (or pass -config FILE)", cfgPath, err)
 	}
-	unit, err := renderUnit(mgr, unitParams{Binary: bin, Config: cfgPath, Path: servicePATH(e.Home, cfg), Log: e.logPath(), Label: e.unitName("launchd"), StateDir: os.Getenv("LAMBE_STATE_DIR")})
+	unit, err := renderUnit(mgr, unitParams{Binary: bin, Config: cfgPath, Path: servicePATH(e.Home, cfg, extraPath), Log: e.logPath(), Label: e.unitName("launchd"), StateDir: os.Getenv("LAMBE_STATE_DIR")})
 	if err != nil {
 		return err
 	}
@@ -452,7 +453,7 @@ func serviceUninstall(ctx context.Context, e sysEnv, out io.Writer, mgr, root st
 // copy of the installer's PATH (which carries session-specific temp
 // directories): just the system and user bin directories, plus wherever the
 // tools the daemon shells out to are installed right now.
-func servicePATH(home string, cfg *config.Config) string {
+func servicePATH(home string, cfg *config.Config, extra string) string {
 	dirs := []string{filepath.Join(home, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"}
 	if shims := filepath.Join(home, ".local", "share", "mise", "shims"); dirExists(shims) {
 		dirs = append(dirs, shims)
@@ -462,9 +463,13 @@ func servicePATH(home string, cfg *config.Config) string {
 			dirs = append(dirs, filepath.Dir(p))
 		}
 	}
+	dirs = append(dirs, filepath.SplitList(extra)...)
 	seen := map[string]bool{}
 	var uniq []string
 	for _, d := range dirs {
+		if d == "" {
+			continue
+		}
 		if !seen[d] {
 			seen[d] = true
 			uniq = append(uniq, d)
@@ -500,6 +505,37 @@ func serviceTools(cfg *config.Config) []string {
 		tools = append(tools, cfg.WakeCommand[0])
 	}
 	return tools
+}
+
+var (
+	unitConfigRe = regexp.MustCompile(`(?s)-{1,2}config(?:</string>\s*<string>|\s+)"?([^"<\n]+)`)
+	unitPathRe   = regexp.MustCompile(`(?s)(?:<key>PATH</key>\s*<string>|Environment="?PATH=)([^"<\n]+)`)
+)
+
+// parseUnit extracts the config file and PATH a generated or hand-written
+// launchd/systemd unit runs the daemon with; either is "" when absent.
+func parseUnit(unit string) (config, path string) {
+	unesc := func(m []string) string {
+		if len(m) < 2 {
+			return ""
+		}
+		return strings.NewReplacer("%%", "%", "$$", "$").Replace(html.UnescapeString(strings.TrimSpace(m[1])))
+	}
+	return unesc(unitConfigRe.FindStringSubmatch(unit)), unesc(unitPathRe.FindStringSubmatch(unit))
+}
+
+// lookPathIn finds an executable on an explicit PATH list, as the service
+// manager's minimal environment would.
+func lookPathIn(file, pathList string) bool {
+	if strings.ContainsRune(file, filepath.Separator) {
+		return true
+	}
+	for _, dir := range filepath.SplitList(pathList) {
+		if info, err := os.Stat(filepath.Join(dir, file)); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func dirExists(p string) bool {
