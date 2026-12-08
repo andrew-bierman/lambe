@@ -546,7 +546,7 @@ func TestParseUnit(t *testing.T) {
 func TestDoctorServiceReportsUnitConfigAndPATH(t *testing.T) {
 	t.Parallel()
 	f := newDoctorFixture(t, "")
-	f.env.sys.Run = func(_ context.Context, name string, _ ...string) (string, error) { return "active\n", nil }
+	f.env.sys.Run = func(context.Context, string, ...string) (string, error) { return "active\n", nil }
 	unitPath := f.env.sys.unitPath("systemd", "")
 	must(t, os.MkdirAll(filepath.Dir(unitPath), 0o750))
 	write := func(cfg, path string) {
@@ -569,7 +569,8 @@ func TestDoctorServiceReportsUnitConfigAndPATH(t *testing.T) {
 	if got := checkService(context.Background(), f.env, f.configPath, f.cfg); got.Status != statusWarn || !strings.Contains(got.Detail, dir) {
 		t.Errorf("harness missing from unit PATH = %+v", got)
 	}
-	must(t, os.WriteFile(filepath.Join(dir, harness), []byte("#!/bin/sh\n"), 0o700))
+	must(t, os.WriteFile(filepath.Join(dir, harness), []byte("#!/bin/sh\n"), 0o600))
+	must(t, os.Chmod(filepath.Join(dir, harness), 0o700)) // #nosec G302 -- test fixture must be executable
 	if got := checkService(context.Background(), f.env, f.configPath, f.cfg); got.Status != statusOK {
 		t.Errorf("harness on unit PATH = %+v, want ok", got)
 	}
