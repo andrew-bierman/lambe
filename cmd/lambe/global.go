@@ -203,7 +203,7 @@ func discoverQueues(ctx context.Context, dirs []string) ([]globalQueue, error) {
 	for _, source := range sources {
 		group.Go(func() error {
 			queue := &queues[source.index]
-			queue.ConfigPath, queue.ProjectDir = canonicalConfigPath(source.Endpoint.ConfigPath)
+			queue.ConfigPath, queue.ProjectDir = canonicalConfigPath(source.ConfigPath)
 			queue.Error = "could not read queue"
 			client, err := stateapi.NewClient(source.Endpoint, stateapi.WithAttempts(1))
 			if err != nil {
