@@ -188,7 +188,7 @@ func diagnose(ctx context.Context, e doctorEnv, configFile string) []checkResult
 	rs = append(rs, checkIdentity(e, cfg))
 	rs = append(rs, checkDaemon(e, cfg)...)
 	rs = append(rs, checkOrphanClaims(e, cfg)...)
-	rs = append(rs, checkService(ctx, e, path))
+	rs = append(rs, checkService(ctx, e, path, cfg))
 	rs = append(rs, checkStateAPI(ctx, e, cfg))
 	rs = append(rs, checkRex(ctx, e))
 	return rs
@@ -540,7 +540,7 @@ func checkLoop(e doctorEnv, cfg *config.Config, snap daemon.LiveSnapshot) checkR
 
 // checkService reports whether the OS keeps the daemon alive and whether
 // the installed unit still matches this config.
-func checkService(ctx context.Context, e doctorEnv, configPath string) checkResult {
+func checkService(ctx context.Context, e doctorEnv, configPath string, cfg *config.Config) checkResult {
 	r := checkResult{Name: "service"}
 	mgr, err := e.sys.managerFor("")
 	if err != nil {
@@ -556,12 +556,29 @@ func checkService(ctx context.Context, e doctorEnv, configPath string) checkResu
 	case !st.Running:
 		r.Status, r.Detail = statusFail, st.Detail
 		r.Fix = "`lambe service install --force` to reload it, then check " + e.sys.logPath()
-	case !strings.Contains(st.Unit, configPath):
-		r.Status = statusWarn
-		r.Detail = st.Detail + ", but its unit points at a different config than " + configPath
-		r.Fix = "`lambe service install --force`"
 	default:
+		unitConfig, unitPATH := parseUnit(st.Unit)
+		if unitConfig != "" && filepath.Clean(unitConfig) != filepath.Clean(configPath) {
+			r.Status = statusWarn
+			r.Detail = st.Detail + ", but the unit runs " + unitConfig + " and this check used " + configPath
+			r.Fix = "if the unit's config is the intended one, check it with `lambe doctor --config " + unitConfig + "`; otherwise `lambe service install --force --config " + configPath + "`"
+			return r
+		}
 		r.Status, r.Detail = statusOK, st.Detail+" ("+st.Path+")"
+		if cfg == nil || unitPATH == "" {
+			return r
+		}
+		for _, name := range cfg.Harnesses() {
+			one := *cfg
+			one.Harness = name
+			argv, err := daemon.HarnessCommand(&one)
+			if err == nil && !lookPathIn(argv[0], unitPATH) {
+				r.Status = statusWarn
+				r.Detail = fmt.Sprintf("%s, but %q is not on the unit's PATH (%s)", st.Detail, argv[0], unitPATH)
+				r.Fix = "`lambe service install --force` from a shell where it works, or add its directory with `--path DIR`"
+				break
+			}
+		}
 	}
 	return r
 }

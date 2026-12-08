@@ -132,6 +132,12 @@ lambe service status                 # unit file + launchd/systemd state
 lambe service uninstall
 ```
 
+`--path DIR[:DIR]` appends directories to the unit's PATH for tools installed
+somewhere the installer cannot see. `lambe doctor` compares the unit's config
+and PATH with what it checked: a unit that runs a different config is reported
+with that config's path (check it with `lambe doctor --config FILE`, or
+reinstall with `--force`), and a harness missing from the unit's PATH is a warning.
+
 `--label NAME` installs under another launchd label / systemd unit name
 (`dev.me.lambe-test`, `lambe-test.service`) with its own log file, for a second
 or throwaway daemon; pass the same flag to `status` and `uninstall`, and
