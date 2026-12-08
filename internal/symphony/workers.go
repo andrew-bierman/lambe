@@ -66,7 +66,7 @@ func (l *Loop) start(ctx context.Context, s *session, kind RetryKind) {
 		// A resumed Lambe checkpoint can retain its old gate retry.
 		kind = RetryFailure
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	workerCtx, cancel := context.WithCancel(ctx)
 	copySession := *s
 	w := &worker{loop: l, session: &copySession, cancel: cancel, done: make(chan struct{}), state: issueState(s.issue)}
 	l.active[s.issue.ID] = w
@@ -81,12 +81,12 @@ func (l *Loop) start(ctx context.Context, s *session, kind RetryKind) {
 			}
 		}()
 		if kind == RetryGate {
-			w.evaluateGate(ctx, w.session, w.session.gateOutput, logging.WithIssue(l.Log, s.issue.ID))
+			w.evaluateGate(workerCtx, w.session, w.session.gateOutput, logging.WithIssue(l.Log, s.issue.ID))
 		} else {
-			w.runAttempt(ctx, w.session, kind == RetryFailure)
+			w.runAttempt(workerCtx, ctx, w.session, kind == RetryFailure)
 		}
-		if ctx.Err() != nil {
-			l.closeRunnerSession(ctx, s.issue.ID)
+		if workerCtx.Err() != nil {
+			l.closeRunnerSession(workerCtx, s.issue.ID)
 		}
 	}()
 }

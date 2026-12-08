@@ -117,11 +117,13 @@ func runLive(args []string, useTUI bool, in io.Reader, out io.Writer) error {
 		}
 		var queue func(string) (string, error)
 		var rename func(string, string) error
+		var taskActions tui.TaskActions
 		var readiness func() ([]tracker.ReadinessRow, error)
 		var workflows []tui.QueueWorkflow
 		if trackerPath != "" {
 			_, actor := hostIdentity(cfg)
 			rename = liveTaskRenamer(ctx, cfg.Trackers[0], actor)
+			taskActions = liveTaskActions(ctx, cfg, actor)
 			var routes []string
 			for _, route := range cfg.Workflows {
 				routes = append(routes, route.Label)
@@ -162,7 +164,7 @@ func runLive(args []string, useTUI bool, in io.Reader, out io.Writer) error {
 				})
 			}
 		}
-		return tui.Run(ctx, path, cfg.Supervisor.StallAfter, trackerPath, queue, readiness, rename, workflows...)
+		return tui.Run(ctx, path, cfg.Supervisor.StallAfter, trackerPath, queue, readiness, rename, taskActions, workflows...)
 	}
 
 	return runLogsFollow(path, cfg.Supervisor.StallAfter, issue, follow, asJSON, brief, out)

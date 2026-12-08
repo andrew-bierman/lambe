@@ -121,6 +121,15 @@ func TestSymphonyReconciliationPreservesNonterminalWorkspaces(t *testing.T) {
 				t.Parallel()
 				f := newFixture(t, "work {{ issue }}", failTurn)
 				enableSymphonyFixture(f)
+				if phase == "active" && tc.wantRemoved {
+					body := "---\nhooks:\n  after_run: touch ../after-cancel\n---\nwork {{ issue.title }}"
+					if err := os.WriteFile(f.wfPath, []byte(body), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					if err := f.loader.Reload(); err != nil {
+						t.Fatal(err)
+					}
+				}
 				if phase == "active" {
 					started := make(chan struct{})
 					f.loop.Runner = turnFunc(func(ctx context.Context, _ TurnRequest) (TurnResult, error) {
@@ -150,6 +159,11 @@ func TestSymphonyReconciliationPreservesNonterminalWorkspaces(t *testing.T) {
 				f.tr.mu.Unlock()
 				if err := f.loop.Tick(t.Context()); err != nil {
 					t.Fatal(err)
+				}
+				if phase == "active" && tc.wantRemoved {
+					if _, err := os.Stat(filepath.Join(f.spaces.Root, "after-cancel")); err != nil {
+						t.Fatalf("after_run was skipped for an interrupted worker: %v", err)
+					}
 				}
 				workspace := f.workspaceDir(f.loop.workspaceKey(issue))
 				if _, err := os.Stat(workspace); (tc.wantRemoved && !os.IsNotExist(err)) || (!tc.wantRemoved && err != nil) {
@@ -239,5 +253,32 @@ func TestSymphonyBlocksNewDispatchWhileWorkflowIsInvalid(t *testing.T) {
 	calls := f.runner.recorded()
 	if len(calls) != 1 || !strings.HasPrefix(calls[0].Prompt, "Updated") {
 		t.Fatalf("dispatch did not resume with the valid workflow: %+v", calls)
+	}
+}
+
+func TestSymphonyFailureIncrementsContinuationRetry(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, "", settle, failTurn, settle)
+	enableSymphonyFixture(f)
+	body := "---\nagent:\n  max_turns: 1\n---\n{% if attempt == nil %}initial{% else %}retry {{ attempt }}{% endif %}"
+	if err := os.WriteFile(f.wfPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.loader.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	var failureNumber int
+	f.loop.FailureDelay = func(attempt int) time.Duration {
+		failureNumber = attempt
+		return 0
+	}
+	for range 3 {
+		if err := f.loop.Tick(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := f.runner.recorded()
+	if len(calls) != 3 || calls[0].Prompt != "initial" || calls[1].Prompt != "retry 1" || calls[2].Prompt != "retry 2" || failureNumber != 2 {
+		t.Fatalf("retry prompts = %+v, backoff ordinal = %d", calls, failureNumber)
 	}
 }

@@ -84,9 +84,13 @@ type Workflow struct {
 	CodexReadTimeout  time.Duration
 	CodexTurnTimeout  time.Duration
 	CodexStallTimeout time.Duration
-	Revision          Revision
-	Name              string
-	GateSpec          json.RawMessage
+	// Codex policy overrides retain the JSON shapes defined by the app server.
+	CodexApprovalPolicy    json.RawMessage
+	CodexThreadSandbox     string
+	CodexTurnSandboxPolicy json.RawMessage
+	Revision               Revision
+	Name                   string
+	GateSpec               json.RawMessage
 }
 
 // EnvLookup resolves an environment variable name to its value, reporting
@@ -157,7 +161,7 @@ func ParseWorkflow(content []byte, env EnvLookup) (*Workflow, error) {
 	}
 	if validHooks {
 		for key, val := range hooksRaw {
-			if key == "timeout_ms" {
+			if key == "timeout_ms" || val == nil && hookNames[HookName(key)] {
 				continue
 			}
 			name := HookName(key)

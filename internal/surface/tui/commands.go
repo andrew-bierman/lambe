@@ -37,12 +37,15 @@ type QueueWorkflow struct {
 }
 
 type commandPalette struct {
-	input     textinput.Model
-	commands  []paletteCommand
-	selected  int
-	queueForm bool
-	workflow  QueueWorkflow
-	renameID  string
+	input         textinput.Model
+	commands      []paletteCommand
+	selected      int
+	queueForm     bool
+	workflow      QueueWorkflow
+	renameID      string
+	confirmID     string
+	confirmLabel  string
+	confirmRemove func(string) error
 }
 
 type commandResult struct {
@@ -94,7 +97,12 @@ func (m *Model) paletteCommands(p *commandPalette) []paletteCommand {
 		{"Show key help", "every key for this view", "?", func() tea.Cmd { m.openHelp(); return nil }},
 	}
 	if run, ok := m.selectedRun(); ok {
-		if m.renameTask != nil && !m.snapshotOnly && !m.unsafeTaskIDs[run.IssueID] && (run.Phase == "ready" || run.Phase == "queued") {
+		editable := !m.snapshotOnly && !m.showHistory && !m.unsafeTaskIDs[run.IssueID] &&
+			(run.Phase == "ready" || run.Phase == "queued")
+		if editable {
+			cmds = append(cmds, m.taskMutationCommands(run.IssueID)...)
+		}
+		if editable && m.renameTask != nil {
 			cmds = append(cmds, paletteCommand{"Rename selected task", "update its title before an agent claims it", "", func() tea.Cmd {
 				p.renameID = run.IssueID
 				p.input.SetValue(run.Title)
@@ -142,6 +150,41 @@ func (m *Model) paletteCommands(p *commandPalette) []paletteCommand {
 		}})
 	}
 	return append(cmds, m.queueCommands(p)...)
+}
+
+func (m *Model) taskMutationCommands(id string) []paletteCommand {
+	var cmds []paletteCommand
+	if move := m.taskActions.Move; move != nil && len(m.queueWorkflows) > 1 {
+		cmds = append(cmds, paletteCommand{"Move selected task", "change its workflow before dispatch", "", func() tea.Cmd {
+			p := &commandPalette{input: textinput.New()}
+			p.input.Prompt = "› "
+			p.input.Placeholder = "Destination workflow"
+			for _, workflow := range m.queueWorkflows {
+				p.commands = append(p.commands, paletteCommand{
+					"Move to " + workflow.Name, workflow.Preview, "", func() tea.Cmd {
+						return func() tea.Msg {
+							return commandResult{status: "Moved " + id + " to " + workflow.Name, err: move(id, workflow.Name)}
+						}
+					},
+				})
+			}
+			m.palette = p
+			return p.input.Focus()
+		}})
+	}
+	if remove := m.taskActions.Remove; remove != nil {
+		label := m.taskActions.RemoveLabel
+		cmds = append(cmds, paletteCommand{label + " selected task", "requires exact task ID confirmation", "", func() tea.Cmd {
+			p := &commandPalette{
+				input: textinput.New(), confirmID: id, confirmLabel: label, confirmRemove: remove,
+			}
+			p.input.Prompt = "› "
+			p.input.Placeholder = "Task ID"
+			m.palette = p
+			return p.input.Focus()
+		}})
+	}
+	return cmds
 }
 
 func (m *Model) canQueueTask() bool {
@@ -194,6 +237,15 @@ func (m *Model) openNewTask() tea.Cmd {
 
 func (m *Model) updatePalette(msg tea.KeyMsg) tea.Cmd {
 	p := m.palette
+	if p.confirmID != "" && msg.Type == tea.KeyEnter {
+		if p.input.Value() != p.confirmID {
+			return nil
+		}
+		m.palette = nil
+		return func() tea.Msg {
+			return commandResult{status: p.confirmLabel + " request applied to " + p.confirmID, err: p.confirmRemove(p.confirmID)}
+		}
+	}
 	if p.renameID != "" && msg.Type == tea.KeyEnter {
 		title := strings.TrimSpace(p.input.Value())
 		if title == "" {
@@ -225,12 +277,12 @@ func (m *Model) updatePalette(msg tea.KeyMsg) tea.Cmd {
 			return matches[min(len(matches)-1, max(0, p.selected))].run()
 		}
 	case tea.KeyUp:
-		if p.renameID != "" {
+		if p.renameID != "" || p.confirmID != "" {
 			return nil
 		}
 		p.selected = max(0, p.selected-1)
 	case tea.KeyDown:
-		if p.renameID != "" {
+		if p.renameID != "" || p.confirmID != "" {
 			return nil
 		}
 		p.selected = min(p.selected+1, max(0, len(p.matches())-1))
@@ -252,6 +304,12 @@ func (m *Model) renderPalette() string {
 	frame := m.width >= 12 && m.height >= 6
 	p.input.Width = max(1, width-3)
 	heading := headerStyle.Width(width).MaxWidth(width)
+	if p.confirmID != "" {
+		return m.centerPanel([]string{
+			heading.Render(p.confirmLabel + " task"), valueStyle.Render("Type " + p.confirmID + " to confirm"),
+			p.input.View(), dimStyle.Render("Esc cancel  ↵ confirm"),
+		}, width, frame)
+	}
 	if p.renameID != "" {
 		return m.centerPanel([]string{
 			heading.Render("Rename task"), p.input.View(), dimStyle.Render("Esc cancel  ↵ save"),

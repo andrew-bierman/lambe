@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `lambe global` shows active work from local supervisors alongside available readiness rows.
+- The TUI can move open, unassigned tasks between named workflows on supported stores and confirm task closure or deletion.
+- The Symphony profile renders typed Liquid prompts and passes workflow policy overrides to the Codex app-server.
+
 - Run a workflow-owned Symphony scheduler with the read-only command tracker and Codex app-server using `lambe run --symphony WORKFLOW.md`.
 - Discover local supervisor queues with `lambe global`, create tasks with `n` in the TUI, and rename open, unassigned tasks on supported stores.
 - Choose a detected harness during setup, configure named harness profiles and command task stores, and wake the daemon on task-store notifications.

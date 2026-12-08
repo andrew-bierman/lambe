@@ -500,6 +500,7 @@ type session struct {
 	issue         tracker.Issue
 	wf            *Workflow
 	attempt       int
+	nativeRetry   int // zero on first dispatch; independent of Lambe attempts
 	turn          int
 	thread        string
 	threadHarness string
@@ -516,7 +517,7 @@ type session struct {
 	gateErrors int
 }
 
-type capacityRelease struct {
+type claimRelease struct {
 	id       string
 	previous *checkpoint
 }
@@ -581,11 +582,11 @@ type Loop struct {
 	ContinuationDelay time.Duration
 	Log               *slog.Logger
 
-	sessions          map[string]*session
-	retries           *Queue
-	active            map[string]*worker
-	overCapacityClaim *capacityRelease
-	wakeups           chan struct{}
+	sessions            map[string]*session
+	retries             *Queue
+	active              map[string]*worker
+	pendingClaimRelease *claimRelease
+	wakeups             chan struct{}
 }
 
 // NewLoop assembles the loop with spec defaults: dispatch reads the ready
@@ -622,8 +623,12 @@ func (l *Loop) NextRetryAt() (time.Time, bool) { return l.retries.nextAt() }
 
 // failureDelay resolves the configured or default failure backoff.
 func (l *Loop) failureDelay(s *session) time.Duration {
+	attempt := s.attempt
+	if l.SymphonyProfile {
+		attempt = s.nativeRetry + 1
+	}
 	if l.FailureDelay != nil {
-		return l.FailureDelay(s.attempt)
+		return l.FailureDelay(attempt)
 	}
 	retryCap := l.RetryCap
 	if retryCap <= 0 {
@@ -635,7 +640,7 @@ func (l *Loop) failureDelay(s *session) time.Duration {
 			retryCap = wf.MaxRetryBackoff
 		}
 	}
-	return FailureBackoff(s.attempt, retryCap)
+	return FailureBackoff(attempt, retryCap)
 }
 
 // Tick advances the loop once: evaluate formula triggers and materialize
@@ -809,7 +814,7 @@ func (l *Loop) requeueNoSlots(s *session, retry Retry) {
 // whose claim wins. Issues are sorted by priority and filtered by workflow
 // required_labels and blocked-by metadata.
 func (l *Loop) dispatch(ctx context.Context) error {
-	if err := l.releaseOverCapacityClaim(ctx); err != nil {
+	if err := l.releasePendingClaim(ctx); err != nil {
 		return err
 	}
 	issues, err := l.dispatchCandidates(ctx)
@@ -870,17 +875,29 @@ func (l *Loop) dispatch(ctx context.Context) error {
 		if l.CheckpointDir != "" {
 			saved, readErr := l.readCheckpoint(l.checkpointPath(issue.ID))
 			if readErr == nil {
+				if saved.Issue.ID != issue.ID {
+					l.Log.Error("checkpoint identity mismatch; skipping claim", "issue", issue.ID)
+					continue
+				}
 				previous = &saved
-				s = checkpointSession(saved)
-				kind = RetryContinuation
-				if saved.Retry != nil {
-					if saved.Retry.At.After(time.Now()) {
+				_, pinnedRoute := l.workflowLoader(saved.Issue)
+				if routeLabel != "" && pinnedRoute != routeLabel && (saved.Attempt > 0 || saved.Thread != "") {
+					l.Log.Warn("task route differs from its pinned attempt; skipping claim", "issue", issue.ID, "route", routeLabel, "pinned_route", pinnedRoute)
+					continue
+				}
+				if routeLabel == "" || pinnedRoute == routeLabel {
+					if saved.Retry != nil && saved.Retry.At.After(time.Now()) {
 						continue
 					}
-					kind = saved.Retry.Kind
-				}
-				if saved.Attempt == 0 {
-					kind = RetryFailure
+					s = checkpointSession(saved)
+					switch {
+					case saved.Attempt <= 0:
+						kind = RetryFailure
+					case saved.Retry != nil:
+						kind = saved.Retry.Kind
+					default:
+						kind = RetryContinuation
+					}
 				}
 			} else if !os.IsNotExist(readErr) {
 				l.Log.Error("cannot read continuation; refusing fresh attempt", "issue", issue.ID, "error", readErr)
@@ -910,6 +927,17 @@ func (l *Loop) dispatch(ctx context.Context) error {
 			logging.WithIssue(l.Log, issue.ID).Error("claim failed, continuing with remaining issues", "category", "dispatch", "error", err)
 			continue
 		}
+		if routeLabel != "" {
+			current, label := l.dispatchWorkflow(claimed)
+			if current == nil || label != routeLabel {
+				l.Log.Info("task route changed during claim; returning claim", "issue", claimed.ID, "route", routeLabel, "current_route", label)
+				l.pendingClaimRelease = &claimRelease{id: claimed.ID, previous: previous}
+				if err := l.releasePendingClaim(ctx); err != nil {
+					return err
+				}
+				continue
+			}
+		}
 		s.issue = claimed
 		if l.CheckpointDir != "" {
 			if err := l.stopRecordedAgent(ctx, claimed.ID); err != nil {
@@ -921,8 +949,8 @@ func (l *Loop) dispatch(ctx context.Context) error {
 		if !l.hasStateSlot(wf, issueState(claimed)) || (l.SymphonyProfile && l.issueDisposition(claimed, true) != issueActive) {
 			// A provider can change native state as it claims. Return the
 			// claim before taking more work if it cannot be started.
-			l.overCapacityClaim = &capacityRelease{id: claimed.ID, previous: previous}
-			if err := l.releaseOverCapacityClaim(ctx); err != nil {
+			l.pendingClaimRelease = &claimRelease{id: claimed.ID, previous: previous}
+			if err := l.releasePendingClaim(ctx); err != nil {
 				return err
 			}
 			continue
@@ -934,8 +962,8 @@ func (l *Loop) dispatch(ctx context.Context) error {
 	return nil
 }
 
-func (l *Loop) releaseOverCapacityClaim(ctx context.Context) error {
-	pending := l.overCapacityClaim
+func (l *Loop) releasePendingClaim(ctx context.Context) error {
+	pending := l.pendingClaimRelease
 	if pending == nil {
 		return nil
 	}
@@ -947,7 +975,7 @@ func (l *Loop) releaseOverCapacityClaim(ctx context.Context) error {
 	} else if err := l.writeCheckpoint(*pending.previous); err != nil {
 		return fmt.Errorf("restore previous checkpoint for %s after release: %w", pending.id, err)
 	}
-	l.overCapacityClaim = nil
+	l.pendingClaimRelease = nil
 	return nil
 }
 
@@ -1081,9 +1109,12 @@ func hasLabels(issueLabels []string, required map[string]bool) bool {
 // runAttempt executes one attempt (a failure retry increments the attempt
 // number; a continuation reuses it) as a bounded turn loop: prompt, turn,
 // reconcile-or-gate, continuation guidance on the same thread.
-func (w *worker) runAttempt(ctx context.Context, s *session, nextAttempt bool) {
+func (w *worker) runAttempt(ctx, daemonCtx context.Context, s *session, nextAttempt bool) {
 	l := w.loop
 	log := logging.WithIssue(l.Log, s.issue.ID)
+	if l.SymphonyProfile {
+		log = log.With("issue_id", s.issue.ID, "issue_identifier", s.issue.Identifier)
+	}
 	if nextAttempt {
 		// Retire the previous process before its binding ceases to be the latest attempt.
 		if s.attempt > 0 {
@@ -1119,7 +1150,9 @@ func (w *worker) runAttempt(ctx context.Context, s *session, nextAttempt bool) {
 	}
 	s.workspace = ws.Dir
 	if l.SymphonyProfile {
-		defer spaces.RunAfterRun(ctx, ws.Dir, wf.Hooks)
+		// A reconciled issue cancels the worker, while daemon shutdown
+		// still cancels cleanup children inside the shutdown bound.
+		defer spaces.RunAfterRun(daemonCtx, ws.Dir, wf.Hooks)
 	}
 
 	if err := spaces.RunBeforeRun(ctx, ws.Dir, wf.Hooks); err != nil {
@@ -1153,7 +1186,7 @@ func (w *worker) runAttempt(ctx context.Context, s *session, nextAttempt bool) {
 
 	if l.SymphonyProfile {
 		l.closeRunnerSession(ctx, s.issue.ID)
-		s.turn, s.attempt = 0, 1
+		s.turn, s.attempt, s.nativeRetry = 0, 1, 1
 		s.thread, s.threadHarness = "", ""
 		w.schedule(s, RetryContinuation, l.ContinuationDelay)
 		return
@@ -1289,6 +1322,13 @@ func (l *Loop) turnPrompt(s *session) (string, error) {
 	if s.turn > 1 {
 		return ContinuationGuidance(s.issue, s.attempt, s.lastGate)
 	}
+	if l.SymphonyProfile {
+		var attempt *int
+		if s.nativeRetry > 0 {
+			attempt = &s.nativeRetry
+		}
+		return RenderSymphonyPrompt(s.wf.PromptBody, s.issue, attempt)
+	}
 	prompt, err := RenderPrompt(s.wf.PromptBody, s.issue, s.attempt)
 	if err != nil {
 		return "", err
@@ -1345,6 +1385,13 @@ func (l *Loop) releaseSession(ctx context.Context, s *session, reason string) bo
 
 // schedule arms the retry queue for a session's issue.
 func (w *worker) schedule(s *session, kind RetryKind, delay time.Duration) {
+	if w.loop.SymphonyProfile {
+		if kind == RetryFailure {
+			s.nativeRetry++
+		} else {
+			s.nativeRetry = max(1, s.nativeRetry)
+		}
+	}
 	w.retry = &Retry{IssueID: s.issue.ID, Kind: kind, At: time.Now().Add(delay)}
 	phase := checkpointRetry
 	if w.interrupted && kind != RetryGate {

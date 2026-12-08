@@ -176,6 +176,10 @@ type Capabilities struct {
 	HTTPHeartbeat bool
 	// RenameTask advertises the optional guarded title update of a command adapter.
 	RenameTask bool `json:"rename_task,omitempty"`
+	// MoveTask advertises atomic workflow changes on open, unassigned tasks.
+	MoveTask bool `json:"move_task,omitempty"`
+	// DeleteTask advertises atomic deletion with dependency and ownership checks.
+	DeleteTask bool `json:"delete_task,omitempty"`
 }
 
 // Tracker is Lambe's typed view of a task store.

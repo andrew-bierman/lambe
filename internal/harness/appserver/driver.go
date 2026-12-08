@@ -5,6 +5,7 @@ package appserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -38,6 +39,12 @@ type Options struct {
 	Stderr io.Writer
 	// ThreadID resumes a previously persisted thread when supplied.
 	ThreadID string
+	// ApprovalPolicy overrides Codex policy for thread and turn requests.
+	ApprovalPolicy json.RawMessage
+	// ThreadSandbox sets Codex sandbox mode at thread startup.
+	ThreadSandbox string
+	// TurnSandboxPolicy overrides the thread sandbox for a turn.
+	TurnSandboxPolicy json.RawMessage
 	// Persist records the process group before the first protocol request.
 	Persist func(pgid int, threadID string) error
 	// ReadTimeout bounds an individual protocol request.
@@ -97,6 +104,25 @@ func New(opts Options) (*Driver, error) {
 		return nil, err
 	}
 	opts.Dir = dir
+	if len(opts.ApprovalPolicy) == 0 {
+		opts.ApprovalPolicy = json.RawMessage(`"never"`)
+	}
+	if !json.Valid(opts.ApprovalPolicy) || len(opts.TurnSandboxPolicy) != 0 && !json.Valid(opts.TurnSandboxPolicy) {
+		return nil, errors.New("invalid app-server policy JSON")
+	}
+	if len(opts.TurnSandboxPolicy) == 0 && opts.ThreadSandbox == "" {
+		opts.TurnSandboxPolicy, err = json.Marshal(workspaceSandbox{
+			Type: "workspaceWrite", WritableRoots: []string{dir}, ExcludeSlashTmp: true, ExcludeTmpdirEnvVar: true,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("encode app-server sandbox: %w", err)
+		}
+	}
+	if opts.ThreadSandbox == "" {
+		opts.ThreadSandbox = "workspace-write"
+	}
+	opts.ApprovalPolicy = append(json.RawMessage(nil), opts.ApprovalPolicy...)
+	opts.TurnSandboxPolicy = append(json.RawMessage(nil), opts.TurnSandboxPolicy...)
 	opts.Argv = append([]string(nil), opts.Argv...)
 	opts.Env = append(opts.Env[:0:0], opts.Env...)
 	if opts.ReadTimeout <= 0 {
@@ -269,8 +295,8 @@ func (d *Driver) begin(ctx context.Context, text string) (*client, *turn, error)
 	defer cancel()
 	var reply turnResult
 	err := call(ctx, c, "turn/start", startTurnParams{
-		ThreadID: threadID, CWD: d.opts.Dir, Input: userText(text), ApprovalPolicy: "never",
-		Sandbox: workspaceSandbox{Type: "workspaceWrite", WritableRoots: []string{d.opts.Dir}, ExcludeSlashTmp: true, ExcludeTmpdirEnvVar: true},
+		ThreadID: threadID, CWD: d.opts.Dir, Input: userText(text), ApprovalPolicy: d.opts.ApprovalPolicy,
+		Sandbox: d.opts.TurnSandboxPolicy,
 	}, &reply)
 
 	d.consumeMu.Lock()

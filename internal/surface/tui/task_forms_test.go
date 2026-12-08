@@ -90,3 +90,85 @@ func TestNarrowTaskFormsRenderAfterSelectingADeepCommand(t *testing.T) {
 		})
 	}
 }
+
+func TestTaskRemovalRequiresCapturedID(t *testing.T) {
+	t.Parallel()
+	m := New("live.json")
+	var removed string
+	m.taskActions = TaskActions{RemoveLabel: "Delete", Remove: func(id string) error {
+		removed = id
+		return nil
+	}}
+	m.Update(readinessMsg{rows: []tracker.ReadinessRow{{ID: "task-1"}, {ID: "task-2"}}})
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 10})
+	m.Update(runes(":"))
+	var remove func() tea.Cmd
+	for _, command := range m.palette.commands {
+		if command.label == "Delete selected task" {
+			remove = command.run
+			break
+		}
+	}
+	if remove == nil {
+		t.Fatal("eligible store did not expose delete")
+	}
+	remove()
+	if !strings.Contains(plain(m.View()), "Type task-1 to confirm") {
+		t.Fatal("confirmation omitted task identity")
+	}
+	m.palette.input.SetValue("task-2")
+	if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter}); cmd != nil || removed != "" {
+		t.Fatal("wrong confirmation was accepted")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.palette != nil || removed != "" {
+		t.Fatal("cancel did not leave the task untouched")
+	}
+	remove()
+	m.list.Select(1)
+	m.palette.input.SetValue("task-1")
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil || m.palette != nil {
+		t.Fatal("exact confirmation did not submit once")
+	}
+	if result := cmd().(commandResult); result.err != nil || removed != "task-1" {
+		t.Fatalf("confirmation targeted %q: %v", removed, result.err)
+	}
+}
+
+func TestTaskMovePickerUsesCapturedIDAndDestination(t *testing.T) {
+	t.Parallel()
+	m := New("live.json")
+	var applied []string
+	m.taskActions.Move = func(id, workflow string) error {
+		applied = []string{id, workflow}
+		return nil
+	}
+	m.queueWorkflows = []QueueWorkflow{{Name: "build"}, {Name: "review"}}
+	m.Update(readinessMsg{rows: []tracker.ReadinessRow{{ID: "task-1"}, {ID: "task-2"}}})
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 10})
+	open := func() {
+		t.Helper()
+		m.Update(runes(":"))
+		m.Update(runes("Move selected task"))
+		m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		if m.palette == nil || !strings.Contains(plain(m.View()), "Move to review") {
+			t.Fatal("move did not open a destination picker")
+		}
+	}
+	open()
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.palette != nil || applied != nil {
+		t.Fatal("cancel applied a move")
+	}
+	open()
+	m.list.Select(1)
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("destination did not submit")
+	}
+	if result := cmd().(commandResult); result.err != nil || len(applied) != 2 || applied[0] != "task-1" || applied[1] != "review" {
+		t.Fatalf("move applied %q: %v", applied, result.err)
+	}
+}

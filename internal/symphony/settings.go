@@ -1,6 +1,7 @@
 package symphony
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"regexp"
@@ -116,6 +117,38 @@ func trackerSettings(fields map[string]any, wf *Workflow) error {
 }
 
 func codexSettings(fields map[string]any, wf *Workflow) error {
+	if value := fields["thread_sandbox"]; value != nil {
+		mode, ok := value.(string)
+		if !ok || strings.TrimSpace(mode) == "" {
+			return fmt.Errorf("WORKFLOW.md: codex.thread_sandbox must be a non-empty string")
+		}
+		wf.CodexThreadSandbox = mode
+	}
+	for key, dst := range map[string]*json.RawMessage{
+		"approval_policy": &wf.CodexApprovalPolicy, "turn_sandbox_policy": &wf.CodexTurnSandboxPolicy,
+	} {
+		value := fields[key]
+		if value == nil {
+			continue
+		}
+		switch typed := value.(type) {
+		case string:
+			if key != "approval_policy" || strings.TrimSpace(typed) == "" {
+				return fmt.Errorf("WORKFLOW.md: invalid codex.%s value", key)
+			}
+		case map[string]any:
+			if len(typed) == 0 {
+				return fmt.Errorf("WORKFLOW.md: codex.%s must not be an empty object", key)
+			}
+		default:
+			return fmt.Errorf("WORKFLOW.md: invalid codex.%s value", key)
+		}
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return fmt.Errorf("WORKFLOW.md: encode codex.%s: %w", key, err)
+		}
+		*dst = encoded
+	}
 	if value, ok := fields["command"]; ok {
 		wf.CodexCommand, ok = value.(string)
 		if !ok || strings.TrimSpace(wf.CodexCommand) == "" {

@@ -440,6 +440,13 @@ func (l *Loop) resumeCheckpoint(ctx context.Context, saved checkpoint, look look
 	if err := l.stopRecordedAgent(ctx, issue.ID); err != nil {
 		return false, err
 	}
+	if len(l.WorkflowRoutes) != 0 {
+		_, pinnedRoute := l.workflowLoader(saved.Issue)
+		currentWorkflow, currentRoute := l.workflowLoader(issue)
+		if currentWorkflow == nil || currentRoute != pinnedRoute {
+			return false, fmt.Errorf("task route %q differs from pinned attempt route %q", currentRoute, pinnedRoute)
+		}
+	}
 	s := checkpointSession(saved)
 	s.issue = issue
 	retry := Retry{IssueID: issue.ID, Kind: RetryContinuation, At: time.Now()}

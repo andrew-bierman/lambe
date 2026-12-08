@@ -74,6 +74,8 @@ Include exactly one of `result` or `error`. Successful writes without a return v
 | `list_attempts` | none | Full attempt array across sessions, for reports and crash recovery |
 | `create_task` | `title`, `labels` | Newly created issue |
 | `rename_task` | `id`, `title`, `if_status`, `if_assignee` | `{}` |
+| `move_task` | `id`, `label`, `remove_labels`, `if_status`, `if_assignee` | `{}` |
+| `delete_task` | `id`, `if_status`, `if_assignee` | `{}` |
 | `add_workflow_label` | `id`, `label`, `receipt` | `{}` |
 | `has_enqueue_receipt` | `id`, `receipt` | Boolean |
 | `readiness` | `labels`, `any_labels` | Array of rows with `ID`, `Title`, `Reason`, `blocked`, and `blocked_by` (array of `ID` and `Title` pairs) |
@@ -97,6 +99,8 @@ The nested objects use the following fields. Lambe encodes request fields with t
 Apply claims and guarded writes atomically. A claim changes an eligible task to `in_progress`, sets its owner to the request actor, and starts a lease. Only the owner can heartbeat or release it. Return `not_owner` when ownership is gone. Reclaim only leases that are older than the requested threshold and within the optional ID scope. A defer hides the task until its wake time. When closing with a nonempty `if_assignee`, check the owner atomically with the close. When applying a workflow label with a receipt, set the label and durable receipt in the same write, guarded by the task being open and unassigned. For `needs_human`, write status `needs-human` and put the reason and gate output in the issue metadata as `lambe_needs_human_reason` and `lambe_last_gate_output`.
 
 Advertise `"rename_task": true` in `capabilities` only when the adapter supports an atomic title update with both predicates. Lambe sends `"if_status": "open"` and `"if_assignee": ""` to require an open, unassigned task. Return `lost_race` without writing when either predicate fails. The action updates only the title.
+
+Advertise `"move_task": true` only if one guarded write adds the destination label, removes the supplied competing workflow labels, and preserves unrelated labels and fields. Treat a missing source label as a no-op. Advertise `"delete_task": true` only if one guarded operation verifies the issue has no dependents and deletes the exact ID without cascading or orphaning work. Both requests use the same open and unassigned predicates as title edits. Return `lost_race` without writing if the status or assignee changed. Beads exposes a guarded **Close** action instead of hard delete. Its close preserves references and respects Beads' dependency rules. Beads 1.3.4 and later can move tasks through a mixed lifecycle patch that restates the guarded open status and updates the routing labels in the same transaction.
 
 Use `frozen` for temporary migration freezes and `unsupported` for optional operations you do not implement. Make `ensure_issue`, `put_attempt`, and formula materialization idempotent across retries. A materializer must deduplicate while its previous root is active and only re-arm after closure. Durable claims, leases, and attempts are required to survive restarts and coordinate multiple instances.
 

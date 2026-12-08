@@ -91,11 +91,12 @@ examples:
 	{"global", "show queues from local Lambe instances", `usage:
   lambe global [--json] [--project] [--state-dir DIR ...]
 
-Read the ready and blocked tasks from every live instance under the
-selected state directories. Each daemon needs its state API enabled.
-This is the machine-wide view; --project narrows it to the daemons that
-loaded this project's .lambe/config.yaml. JSON queues carry config_path and,
-for project-level configs, project_dir.
+Read active work from live snapshots and ready or blocked tasks from the
+state API under the selected state directories. Instances without a live
+state API still show active work. This is the machine-wide view;
+--project narrows it to the daemons that loaded this project's
+.lambe/config.yaml. JSON queues carry config_path and, for
+project-level configs, project_dir.
 
 flags:
   --json          emit queues as JSON

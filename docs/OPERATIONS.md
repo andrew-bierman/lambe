@@ -46,19 +46,21 @@ and [shared-store operation across machines](MULTI-MACHINE.md).
 ### One view across queues
 
 For a shared queue, one instance's queue view already spans its named
-workflows. For independent queues on one machine, enable `stateapi.enable`
-on each daemon and run `lambe global`. The list includes each supervisor's
-ready and blocked tasks, with its host, instance, and state directory. Use repeatable
-`--state-dir DIR` flags for installations with separate state directories.
-`lambe global --json` emits those same grouped queues for clients. Each queue
-carries `config_path` (the file its daemon loaded) and, when that is a project
-`.lambe/config.yaml`, `project_dir`, the folder it belongs to. A daemon that
-loaded the user-level config has no `project_dir`: it is not tied to one
-folder. The default is every queue on the machine; `lambe global --project`
-keeps only those of the project that holds the current directory.
+workflows. For independent queues on one machine, run `lambe global`.
+It groups active runs and queued tasks by supervisor instance and state
+directory. Enable `stateapi.enable` on a daemon to include its cached ready
+and blocked tasks. Active runs remain visible when queue readiness is
+unavailable. Use repeatable `--state-dir DIR` flags for installations with
+separate state directories. `lambe global --json` emits those same grouped
+queues for clients. Each queue carries `config_path` (the file its daemon
+loaded) and, when that is a project `.lambe/config.yaml`, `project_dir`,
+the folder it belongs to. A daemon that loaded the user-level config has no
+`project_dir`: it is not tied to one folder. The default is every queue on
+the machine; `lambe global --project` keeps only those of the project that
+holds the current directory.
 
-`lambe tui` connects to one instance at a time. Across machines, an
-aggregator needs a collector on each host because the API binds to loopback.
+`lambe global --json` emits those groups with readiness in `rows` and active
+work in `runs` when present. `lambe tui` connects to one instance at a time.
 See [state API discovery](api/state-api.md#discovery).
 
 ### Hundreds of repos

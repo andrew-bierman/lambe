@@ -83,6 +83,7 @@ type Model struct {
 	snapshotOnly   bool // saved data has no live connection or commands
 	queueTask      func(string) (string, error)
 	renameTask     func(id, title string) error
+	taskActions    TaskActions
 	unsafeTaskIDs  map[string]bool
 	queueWorkflows []QueueWorkflow
 	queuePending   bool
