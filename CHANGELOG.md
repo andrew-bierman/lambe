@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-08
+
 ### Changed
 
 - `lambe doctor` names the config file a service unit actually runs when it differs from the one checked, and gives both ways to resolve it instead of only `service install --force`. It also warns when the harness executable is missing from the unit's own PATH.
@@ -367,7 +369,8 @@ Thanks to @harryhawwy69 (#97, #99, #100, #128, #129) and @avaldivieso-meraki for
   exposed via the `lambe` binary (`run`, `status`, `version`).
 - Documentation and CI.
 
-[Unreleased]: https://github.com/andrew-bierman/lambe/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/andrew-bierman/lambe/compare/v0.15.1...HEAD
+[0.15.1]: https://github.com/andrew-bierman/lambe/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/andrew-bierman/lambe/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/andrew-bierman/lambe/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/andrew-bierman/lambe/compare/v0.12.0...v0.13.0
