@@ -1,17 +1,25 @@
 # Proposal: mutating Rex palette actions
 
-Status: proposal for the owner's decision. Nothing here is built. It depends on
-the open question in issue #59 (should the state API offer any run-control or
-queue-mutation route?). If the answer there is no, the Rex palette stays
-read-only and this document records why.
+The Rex palette is read-only. This proposal tracks the remaining owner
+decision in [#59](https://github.com/andrew-bierman/lambe/issues/59).
 
-## Today
+## Current operator boundary
 
-The Rex actions only read. `lambe logs -json -brief` feeds the pickers, and the
-only things they start are `lambe tui` and `lambe logs -issue ID -follow` in a
-tab. The state API (`docs/api/state-api.md`) has four GET routes and one
-mutating route, `POST /api/v1/refresh`, which the spec says needs an explicit
-human decision before any client ships it.
+The [state API](../api/state-api.md) has four GET routes and two operator
+actions. Read-only clients should use GET for all refreshes and never send
+either POST. The bearer token authorizes both reads and writes.
+
+- `POST /api/v1/refresh` can flush writes and push to the hub.
+- `POST /api/v1/enqueue` previews an assignment by default. Applying it
+  requires `dry_run: false` and an `Idempotency-Key`. Retrying the same event
+  on the same instance with that key can recover its receipt after a lost
+  reply. Acceptance confirms assignment, not worker start or completion.
+
+**Recommendation.** Keep assignment as the only queue change in v1. It
+covers routing an eligible task to an existing workflow. Retry and stop
+affect live work, and a stale selection could act on a newer attempt. Defer
+those actions until an operator can confirm the exact attempt and the daemon
+can reject a stale request. Keep the Rex palette read-only pending approval.
 
 Two facts shape the design:
 
@@ -21,11 +29,9 @@ Two facts shape the design:
   mutation goes through a `lambe` subcommand that reads the descriptor, applies
   the client hardening rules, and calls the daemon. The Lua sees only exit
   codes and printed text.
-- **One mutation already exists without a route.** `lambe enqueue --workflow W
-  --apply ISSUE` labels a task through the tracker (`bd`), previewing by
-  default. A palette "Queue issue" could shell that today. The routes below
-  are for actions that need the daemon (it owns the run) rather than the
-  tracker.
+- **The CLI can enqueue without the daemon.** `lambe enqueue --workflow W
+  --apply ISSUE` writes through the tracker directly. Omit `--apply` for a
+  preview. Clients that need durable event receipts must use the HTTP route.
 
 ## Candidate actions
 
@@ -40,7 +46,7 @@ Two facts shape the design:
 Approving a gate is deliberately absent: it is a verification decision, not a
 convenience, and belongs in the tracker with a reviewer.
 
-## Route design (if #59 says yes)
+## Proposed routes pending owner approval
 
 All routes sit under `/api/v1/`, use the existing bearer token and loopback
 host checks, and answer in the existing error envelope.
@@ -66,7 +72,7 @@ Shared rules, taken from the #59 sketch:
   on a run that has moved on.
 - **Reserved names.** `retry`, `stop`, `acknowledge` are issue sub-paths, so
   they do not collide with the reserved top-level names (`state`, `queue`,
-  `history`, `refresh`).
+  `history`, `refresh`, `enqueue`).
 
 CLI surface that the Lua would call: `lambe retry ISSUE [--apply]`,
 `lambe stop ISSUE [--apply]`, `lambe ack ISSUE`, each reading the descriptor
@@ -97,9 +103,8 @@ for the instance the existing `--config` selects.
 
 ## Decisions needed
 
-1. Does the state API get any mutating route (#59)? If no, ship only "Queue
-   issue" through `lambe enqueue`, or nothing.
-2. If yes: is the set above right (retry, stop, acknowledge), and is
-   acknowledge worth a stored state?
-3. Idempotency keys required or optional (required is safer, costs one header)?
+1. Should Rex offer "Queue issue" using the existing CLI?
+2. Should the API support retry, stop or acknowledge? Which attempt
+   identifier should clients confirm before acting?
+3. Should any new actions require idempotency keys as enqueue does?
 4. Should pause/resume exist at all, given it can stall the fleet silently?

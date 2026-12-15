@@ -188,9 +188,12 @@ re-derive the default or guess at an override:
 | POST | `/api/v1/refresh` | `RefreshResponse` | 202 |
 | POST | `/api/v1/enqueue` | `EnqueueResponse` | 200 |
 
+The bearer token grants access to both POST routes. Read-only clients
+should restrict requests to GET. Use GET to poll for changes.
+
 ### Route precedence
 
-The literal path names `state`, `queue`, `history`, and `refresh` under
+The literal path names `state`, `queue`, `history`, `refresh`, and `enqueue` under
 `/api/v1/` are **reserved**: they match their own routes before the
 `/api/v1/{issue}` wildcard. An issue whose identifier collides with a
 reserved name — `state`, for example — is shadowed: `GET /api/v1/state`
