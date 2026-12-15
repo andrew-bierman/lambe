@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Legacy claim discovery now yields between checkpoints when its recovery budget expires and resumes on a later tick.
 - Repeating `lambe enqueue --apply` for a task already on the selected workflow now skips the redundant tracker write in both text and JSON modes.
 - Pi commands now report a closed pipe once the response stream ends, even if the agent still accepts input.
 
