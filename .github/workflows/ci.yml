@@ -63,7 +63,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: env.RUN_GO == 'true'
         with:
-          go-version: "1.27.4" # keep equal to mise.toml; go.mod `go` is the lowest supported
+          go-version: "1.27.5" # keep equal to mise.toml; go.mod `go` is the lowest supported
       - name: Go pin matches mise.toml
         if: env.RUN_GO == 'true'
         run: |
@@ -107,7 +107,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: env.RUN_GO == 'true'
         with:
-          go-version: "1.27.4" # keep equal to mise.toml; go.mod `go` is the lowest supported
+          go-version: "1.27.5" # keep equal to mise.toml; go.mod `go` is the lowest supported
       - name: Install bd
         if: env.RUN_GO == 'true'
         env:
@@ -168,7 +168,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: env.RUN_GO == 'true'
         with:
-          go-version: "1.27.4" # keep equal to mise.toml; go.mod `go` is the lowest supported
+          go-version: "1.27.5" # keep equal to mise.toml; go.mod `go` is the lowest supported
       - name: Build
         if: env.RUN_GO == 'true'
         env:
