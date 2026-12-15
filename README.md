@@ -236,7 +236,7 @@ the state directory and descriptors are).
 
 ## Contributing
 
-Run `scripts/e2e` on Linux or macOS with Python 3.9+ and the Go version in `mise.toml`. The suite builds Lambe, starts its loopback state API, previews a workflow assignment and recovers a lost tracker response after restart. A disposable command tracker records each write. No Beads installation, credentials or agent is needed.
+Run `scripts/e2e` on Linux or macOS with Python 3.9+ and the Go version in `mise.toml`. The suite builds Lambe, checks setup and missing-gate diagnostics, starts its loopback state API, previews a workflow assignment and recovers a lost tracker response after restart. A disposable command tracker records each write. No Beads installation, credentials or agent is needed.
 
 Issues and pull requests are welcome. Start with
 [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately, as

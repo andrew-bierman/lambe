@@ -50,19 +50,60 @@ class Operator(unittest.TestCase):
         cache.mkdir(parents=True, exist_ok=True)
         scratch = tempfile.TemporaryDirectory(dir=cache)
         cls.addClassCleanup(scratch.cleanup)
-        cls.home = Path(scratch.name)
-        cls.binary = cls.home / "lambe"
+        cls.root = Path(scratch.name)
+        cls.binary = cls.root / "lambe"
         subprocess.run(
             ["go", "build", "-p", "3", "-o", cls.binary, "./cmd/lambe"],
             cwd=ROOT, env=dict(os.environ, TMPDIR=scratch.name), check=True,
         )
 
     def setUp(self):
+        self.home = self.root / self._testMethodName
+        self.home.mkdir()
+        self.env = dict(HOME=str(self.home), TMPDIR=str(self.home), PATH=os.defpath,
+                        LAMBE_STATE_DIR=str(self.home / "state"))
+        self.command = [sys.executable, str(Path(__file__).resolve()), "tracker"]
+        self.gates = self.home / ".lambe" / "formulas"
+
+    def cli(self, *args, expected=0):
+        result = subprocess.run(
+            [self.binary, *args], cwd=self.home, env=self.env,
+            capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL,
+        )
+        self.assertEqual(result.returncode, expected, result.stderr)
+        return result.stdout
+
+    def install_gate(self):
+        self.gates.mkdir(parents=True, exist_ok=True)
+        (self.gates / "verify.formula.toml").write_text(
+            '[gate]\ntype="shell"\ncommand="test -f done"\n'
+        )
+
+    def test_setup_and_repair_missing_gate(self):
+        self.cli("init", "--config", "config.yaml", "--non-interactive",
+                 "--acp-command", '["/bin/false"]',
+                 "--tracker-command", json.dumps(self.command))
+        self.assertTrue((self.home / "WORKFLOW.md").is_file())
+        self.assertTrue((self.gates / "keep-tests-green.formula.toml").is_file())
+        self.assertFalse((self.home / ".beads").exists())
+
+        def doctor(expected):
+            report = self.cli("doctor", "--config", "config.yaml", "--json", expected=expected)
+            return {check["name"]: check for check in json.loads(report)}
+
+        before = doctor(1)
+        self.assertEqual(before["tracker"]["status"], "ok")
+        self.assertEqual(before["gates"]["status"], "fail")
+        self.assertIn("[gate]", before["gates"]["fix"])
+        self.install_gate()
+        self.assertEqual(doctor(0)["gates"]["status"], "ok")
+        status = json.loads(self.cli("status", "--config", "config.yaml", "--json"))
+        self.assertEqual(status["schema_version"], 1)
+        self.assertEqual(status["daemon"]["pid"], 0)
+
+    def configure_workflow(self):
         (self.home / "WORKFLOW.md").write_text("Work on {{ issue }}\n")
-        gates = self.home / ".lambe" / "formulas"
-        gates.mkdir(parents=True)
-        (gates / "verify.formula.toml").write_text('[gate]\ntype="shell"\ncommand="test -f done"\n')
-        command = [sys.executable, str(Path(__file__).resolve()), "tracker"]
+        self.install_gate()
         (self.home / "config.yaml").write_text(f"""
 harness: acp
 acp:
@@ -71,7 +112,7 @@ trackers:
   - name: demo
     type: command
     path: .
-    command: {json.dumps(command)}
+    command: {json.dumps(self.command)}
 workflows:
   - name: Review
     label: lambe:review
@@ -83,10 +124,8 @@ stateapi:
 
     @contextmanager
     def daemon(self):
-        env = dict(HOME=str(self.home), TMPDIR=str(self.home), PATH=os.defpath,
-                   LAMBE_STATE_DIR=str(self.home / "state"))
         with subprocess.Popen([self.binary, "run", "--config", "config.yaml"],
-                              cwd=self.home, env=env) as process:
+                              cwd=self.home, env=self.env) as process:
             try:
                 deadline = time.monotonic() + 15
                 while time.monotonic() < deadline:
@@ -106,6 +145,11 @@ stateapi:
                 self.port = int(port)
                 self.token = data["bearer_token"]
                 self.assertTrue(bool(self.token))
+                listing = self.cli("state-dir", "--json")
+                self.assertFalse(self.token in listing, "discovery exposed the bearer token")
+                entry, = json.loads(listing)["descriptors"]
+                self.assertEqual(entry["pid"], process.pid)
+                self.assertEqual(entry["addr"], data["addr"])
                 yield
             finally:
                 if process.poll() is None:
@@ -136,6 +180,7 @@ stateapi:
             conn.close()
 
     def test_recover_lost_assignment_after_restart(self):
+        self.configure_workflow()
         event = dict(key="event-42", dry_run=False)
         assignment = self.home / "assignment.json"
         with self.daemon():
