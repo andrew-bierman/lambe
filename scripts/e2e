@@ -34,7 +34,9 @@ def tracker():
         with open("writes", "a") as log:
             print(params["id"], file=log)
         receipt.write_text(json.dumps(params))
-        sys.exit(1)
+        if params["receipt"]:
+            sys.exit(1)
+        result = {}
     elif method == "has_enqueue_receipt":
         saved = json.loads(receipt.read_text())
         result = all(saved[k] == params[k] for k in ("id", "receipt"))
@@ -178,6 +180,27 @@ stateapi:
             return payload
         finally:
             conn.close()
+
+    def test_cli_enqueue_replays_without_duplicate_writes(self):
+        self.configure_workflow()
+        args = ("enqueue", "--config", "config.yaml", "--workflow", "Review")
+        writes = self.home / "writes"
+        preview = json.loads(self.cli(*args, "--json", "demo-1"))
+        self.assertFalse(preview["applied"])
+        self.assertTrue(preview["would_add_label"])
+        self.assertFalse(writes.exists())
+
+        applied = json.loads(self.cli(*args, "--apply", "--json", "demo-1"))
+        self.assertTrue(applied["applied"])
+        self.assertTrue(applied["would_add_label"])
+        saved = json.loads((self.home / "assignment.json").read_text())
+        self.assertEqual(saved["label"], "lambe:review")
+
+        replay = json.loads(self.cli(*args, "--apply", "--json", "demo-1"))
+        self.assertTrue(replay["applied"])
+        self.assertFalse(replay["would_add_label"])
+        self.cli(*args, "--apply", "demo-1")
+        self.assertEqual(writes.read_text().splitlines(), ["demo-1"])
 
     def test_recover_lost_assignment_after_restart(self):
         self.configure_workflow()
