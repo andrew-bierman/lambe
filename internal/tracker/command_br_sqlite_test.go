@@ -29,7 +29,7 @@ func TestCommandBrSQLiteEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTask: %v", err)
 	}
-	ready, err := cmd.Dispatchable(ctx, DispatchQuery{Statuses: []Status{StatusOpen}, Labels: []string{"pilot"}})
+	ready, err := cmd.Dispatchable(ctx, DispatchQuery{Statuses: []Status{StatusReady}, Labels: []string{"pilot"}})
 	if err != nil {
 		t.Fatalf("Dispatchable: %v", err)
 	}

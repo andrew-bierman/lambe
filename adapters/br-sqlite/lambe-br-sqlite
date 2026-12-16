@@ -284,10 +284,34 @@ def gen_issue_id(conn: sqlite3.Connection, prefix: str = "br") -> str:
     return f"{prefix}-{uuid.uuid4().hex[:12]}"
 
 
+def wake_deferred_issues(conn: sqlite3.Connection) -> None:
+    now_ts = datetime.now(timezone.utc).timestamp()
+    rows = conn.execute(
+        "SELECT id, defer_until FROM issues WHERE status='deferred' AND defer_until IS NOT NULL AND defer_until != ''"
+    ).fetchall()
+    due = [str(r["id"]) for r in rows if parse_rfc3339(str(r["defer_until"])).timestamp() <= now_ts]
+    if not due:
+        return
+    now = now_rfc3339()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        for iid in due:
+            conn.execute(
+                "UPDATE issues SET status='open', defer_until=NULL, updated_at=?, closed_at=NULL WHERE id=? AND status='deferred'",
+                (now, iid),
+            )
+            mark_dirty(conn, iid)
+        conn.execute("COMMIT")
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
 def handle_dispatchable(conn: sqlite3.Connection, params: dict) -> list[dict]:
     q = params.get("query") or params.get("Query") or {}
     ids = q.get("IDs") or []
-    statuses = q.get("Statuses") or []
+    statuses = [str(s).strip().lower() for s in (q.get("Statuses") or []) if str(s).strip()]
     req_labels = [str(x).strip().lower() for x in (q.get("Labels") or []) if str(x).strip()]
     req_meta = q.get("Metadata") or {}
     include_closed = bool(q.get("IncludeClosed", False))
@@ -295,6 +319,15 @@ def handle_dispatchable(conn: sqlite3.Connection, params: dict) -> list[dict]:
 
     if not ids and not statuses:
         return []
+
+    wake_deferred_issues(conn)
+
+    ready_only = "ready" in statuses
+    sql_statuses = []
+    for s in statuses:
+        mapped = "open" if s == "ready" else s
+        if mapped not in sql_statuses:
+            sql_statuses.append(mapped)
 
     sql = "SELECT * FROM issues WHERE 1=1"
     args: list = []
@@ -305,13 +338,11 @@ def handle_dispatchable(conn: sqlite3.Connection, params: dict) -> list[dict]:
         if not include_closed:
             sql += " AND status NOT IN ('closed', 'tombstone')"
     else:
-        placeholders = ",".join("?" for _ in statuses)
+        placeholders = ",".join("?" for _ in sql_statuses)
         sql += f" AND status IN ({placeholders})"
-        args.extend(statuses)
+        args.extend(sql_statuses)
 
     sql += " ORDER BY priority ASC, created_at ASC, id ASC"
-    if not unlimited and not ids:
-        sql += " LIMIT 200"
 
     rows = conn.execute(sql, args).fetchall()
     out = []
@@ -321,9 +352,13 @@ def handle_dispatchable(conn: sqlite3.Connection, params: dict) -> list[dict]:
             continue
         if req_meta and not all(issue["Metadata"].get(k) == str(v) for k, v in req_meta.items()):
             continue
+        if not ids and ready_only and (not issue["Dispatchable"] or issue["Assignee"] != ""):
+            continue
         if not ids and issue["Status"] == "open" and issue["BlockedBy"]:
             continue
         out.append(issue)
+        if not unlimited and not ids and len(out) >= 200:
+            break
     return out
 
 
@@ -712,10 +747,16 @@ def handle_delete_task(conn: sqlite3.Connection, actor: str, params: dict) -> di
         dep = conn.execute("SELECT 1 FROM dependencies WHERE depends_on_id=? LIMIT 1", (iid,)).fetchone()
         if dep is not None:
             raise AdapterErr("lost_race", f"issue {iid} has dependents")
-        conn.execute("DELETE FROM issues WHERE id=?", (iid,))
+        conn.execute("DELETE FROM labels WHERE issue_id=?", (iid,))
+        conn.execute("DELETE FROM comments WHERE issue_id=?", (iid,))
+        conn.execute("DELETE FROM dependencies WHERE issue_id=?", (iid,))
+        if table_exists(conn, "dirty_issues"):
+            conn.execute("DELETE FROM dirty_issues WHERE issue_id=?", (iid,))
         conn.execute("DELETE FROM lambe_leases WHERE issue_id=?", (iid,))
         conn.execute("DELETE FROM lambe_metadata WHERE issue_id=?", (iid,))
         conn.execute("DELETE FROM lambe_enqueue_receipts WHERE issue_id=?", (iid,))
+        conn.execute("DELETE FROM lambe_ensure_keys WHERE issue_id=?", (iid,))
+        conn.execute("DELETE FROM issues WHERE id=?", (iid,))
         record_event(conn, "delete", iid, actor)
         conn.execute("COMMIT")
         return {}
@@ -1036,6 +1077,10 @@ def main(argv=None) -> int:
     method = str(req.get("method") or "")
     actor = str(req.get("actor") or "")
     params = req.get("params") or {}
+    if method == "capabilities":
+        json.dump({"version": PROTOCOL_VERSION, "result": {"rename_task": True, "move_task": True, "delete_task": True}}, sys.stdout)
+        return 0
+
     db_path = args.db or (Path.cwd() / ".beads" / "beads.db")
 
     conn = connect_db(db_path)

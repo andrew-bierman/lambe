@@ -30,13 +30,21 @@ class BrSqliteAdapterE2ETests(unittest.TestCase):
             self.assertTrue(caps["rename_task"])
             self.assertTrue(caps["move_task"])
             self.assertTrue(caps["delete_task"])
+            self.assertFalse((repo / ".beads" / "beads.db").exists())
 
             t1 = rpc(repo, "create_task", {"title": "Task one", "labels": ["Backend"]})["result"]
             t2 = rpc(repo, "create_task", {"title": "Task two", "labels": ["frontend"]})["result"]
             self.assertEqual(t1["Labels"], ["backend"])
 
-            ready = rpc(repo, "dispatchable", {"query": {"Statuses": ["open"], "Labels": ["backend"]}})["result"]
+            ready = rpc(repo, "dispatchable", {"query": {"Statuses": ["ready"], "Labels": ["backend"]}})["result"]
             self.assertEqual([i["ID"] for i in ready], [t1["ID"]])
+
+            # EnsureIssue idempotency + Readiness
+            e1 = rpc(repo, "ensure_issue", {"key": "k-unique", "spec": {"Title": "Ensured", "Labels": ["ops"]}})["result"]
+            e2 = rpc(repo, "ensure_issue", {"key": "k-unique", "spec": {"Title": "Ensured", "Labels": ["ops"]}})["result"]
+            self.assertEqual(e1["ID"], e2["ID"])
+            rd = rpc(repo, "readiness", {"labels": ["ops"]})["result"]
+            self.assertEqual([r["ID"] for r in rd], [e1["ID"]])
 
             # Claim + lost_race from competing actor
             claimed = rpc(repo, "claim", {"id": t1["ID"]}, actor="lambe@host-a")["result"]
@@ -76,9 +84,28 @@ class BrSqliteAdapterE2ETests(unittest.TestCase):
             self.assertGreaterEqual(len(ev), 4)
             self.assertTrue(all(ev[i]["Seq"] < ev[i + 1]["Seq"] for i in range(len(ev) - 1)))
 
-            # Delete & tombstone
+            # Delete & tombstone & defer/wake & release/reclaim & needs_human
             rpc(repo, "delete_task", {"id": t2["ID"], "if_status": "open", "if_assignee": ""})
             self.assertEqual(rpc(repo, "issue_status", {"id": t2["ID"]})["result"], "")
+
+            rpc(repo, "defer", {"id": e1["ID"], "until": "2020-01-01T00:00:00Z", "reason": "past-wake"})
+            woken = rpc(repo, "dispatchable", {"query": {"Statuses": ["ready"], "Labels": ["ops"]}})["result"]
+            self.assertEqual([i["ID"] for i in woken], [e1["ID"]])
+
+            rpc(repo, "claim", {"id": e1["ID"]}, actor="lambe@host-a")
+            rpc(repo, "release", {"id": e1["ID"]}, actor="lambe@host-a")
+            self.assertEqual(rpc(repo, "issue_status", {"id": e1["ID"]})["result"], "open")
+
+            rpc(repo, "claim", {"id": e1["ID"]}, actor="lambe@host-a")
+            rpc(repo, "reclaim", {"older_than_ms": 0, "ids": [e1["ID"]]})
+            self.assertEqual(rpc(repo, "issue_status", {"id": e1["ID"]})["result"], "open")
+
+            rpc(repo, "needs_human", {"id": e1["ID"], "reason": "gate red", "last_gate_output": "FAIL"})
+            self.assertEqual(rpc(repo, "issue_status", {"id": e1["ID"]})["result"], "needs-human")
+            self.assertEqual(rpc(repo, "get_metadata", {"id": e1["ID"], "key": "lambe_needs_human_reason"})["result"], "gate red")
+
+            rpc(repo, "tombstone", {"id": e1["ID"]})
+            self.assertTrue(rpc(repo, "is_tombstoned", {"id": e1["ID"]})["result"])
 
     @unittest.skipUnless(BR_BIN and Path(BR_BIN).exists(), "requires br binary")
     def test_real_br_cli_interoperability(self):
