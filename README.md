@@ -19,7 +19,9 @@ task queue, runs an agent on each
 task, restarts the ones that stall, and marks a task done only when your
 checks pass.
 
-Lambe is named for Lambeosaurus, a dinosaur whose hollow crest may have amplified its calls like a horn. We chose it as a nod to the Symphony spec that Lambe implements. [Research on the crest](https://pmc.ncbi.nlm.nih.gov/articles/PMC13644884/)
+Lambe follows the [Symphony](https://github.com/openai/symphony) spec for
+agent supervisors and adds durable state and claim fencing on top. It isn't
+affiliated with OpenAI.
 
 <p align="center">
   <img src="docs/assets/dashboard.png" alt="The Lambe terminal dashboard in a Rex window, showing a queue of runs with live agent output" width="900">
@@ -67,22 +69,8 @@ Each [release](https://github.com/andrew-bierman/lambe/releases) also has
 `.deb`, `.rpm`, and `.apk` packages for amd64 and arm64. They install
 `/usr/bin/lambe` and an example unit under `/usr/share/doc/lambe/examples/`;
 no service is enabled. Every release artifact (archives, deb/rpm/apk, SBOMs,
-`checksums.txt`) is signed with cosign and carries a build attestation.
-
-### Verifying a release
-
-Download an artifact and its `.sigstore.json` bundle, then:
-
-```sh
-cosign verify-blob lambe_X.Y.Z_linux_amd64.deb \
-  --bundle lambe_X.Y.Z_linux_amd64.deb.sigstore.json \
-  --certificate-identity-regexp '^https://github.com/andrew-bierman/lambe/\.github/workflows/release\.yml@refs/tags/v' \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
-gh attestation verify lambe_X.Y.Z_linux_amd64.deb --repo andrew-bierman/lambe
-```
-
-Same for the `.tar.gz` archives. Details and the checksum flow are in
-[docs/RELEASING.md](docs/RELEASING.md#verifying-a-release).
+`checksums.txt`) is signed with cosign and carries a build attestation; see
+[docs/RELEASING.md](docs/RELEASING.md#verifying-a-release) to verify them.
 
 The installer verifies the archive against the release checksum (and the
 cosign signature when `cosign` is on your PATH) and puts
@@ -206,6 +194,9 @@ token. The contract is in [docs/api/state-api.md](docs/api/state-api.md).
 Scripts that do not want the API can run `lambe status -json` (the same
 snapshot shape, read from the tracker) and `lambe state-dir -json` (where
 the state directory and descriptors are).
+
+**Why is it called Lambe?**
+Lambe is named for Lambeosaurus, a dinosaur whose hollow crest may have amplified its calls like a horn. We chose it as a nod to the Symphony spec that Lambe implements. [Research on the crest](https://pmc.ncbi.nlm.nih.gov/articles/PMC13644884/)
 
 ## How it relates to other projects
 
