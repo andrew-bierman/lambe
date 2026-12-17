@@ -213,3 +213,29 @@ func TestRecoveryReadsClaimsInGroupedChunks(t *testing.T) {
 		t.Fatalf("registered %d orphans, want %d", got, orphanCount)
 	}
 }
+
+// The tracker may return its inventory after the recovery budget expires.
+// A later tick must pick up the remaining claims without adopting new work.
+func TestLegacyScanResumesAfterCancellation(t *testing.T) {
+	f := newFixture(t, "work {{ issue }}")
+	l := f.loop.Loop
+	l.CheckpointDir = filepath.Join(f.dir, "sessions")
+	f.tr.issues["old"] = tracker.Issue{ID: "old", Status: tracker.StatusInProgress, Assignee: "lambe"}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := l.Restore(ctx, "lambe"); err != nil {
+		t.Fatal(err)
+	}
+	if !l.recoveryScan || len(l.recovery) != 0 {
+		t.Fatal("expired scan should leave legacy discovery pending without writing checkpoints")
+	}
+	f.tr.issues["new"] = tracker.Issue{ID: "new", Status: tracker.StatusInProgress, Assignee: "lambe"}
+	l.sessions["new"] = &session{issue: f.tr.issues["new"]}
+	l.recoverPending(t.Context())
+	if _, ok := l.Orphans.Get("old"); !ok || l.recoveryScan {
+		t.Fatal("resumed scan missed the old claim")
+	}
+	if _, ok := l.recovery["new"]; ok {
+		t.Fatal("resumed scan adopted a live session as a legacy claim")
+	}
+}

@@ -176,6 +176,12 @@ func (c *Client) Terminate(ctx context.Context, grace time.Duration) error {
 func (c *Client) write(line []byte) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	// The child may still be reading stdin after its RPC output ends.
+	select {
+	case <-c.done:
+		return io.ErrClosedPipe
+	default:
+	}
 	if err := c.proc.WriteLine(line); err != nil {
 		if errors.Is(err, os.ErrClosed) {
 			return fmt.Errorf("agent stdin closed: %w", err)

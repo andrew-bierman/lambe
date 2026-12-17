@@ -56,19 +56,18 @@ func runEnqueue(args []string, out io.Writer) error {
 		return err
 	}
 	chosen := plan.Workflow
+	if *apply && plan.WouldAdd {
+		if err := local.AddWorkflowLabel(ctx, id, chosen.Label); err != nil {
+			return err
+		}
+	}
 	if *asJSON {
 		result := enqueueResult{
 			SchemaVersion: 1,
 			Issue:         id,
 			Workflow:      chosen.Name,
-			Applied:       false,
+			Applied:       *apply,
 			WouldAddLabel: plan.WouldAdd,
-		}
-		if *apply {
-			if err := local.AddWorkflowLabel(ctx, id, chosen.Label); err != nil {
-				return err
-			}
-			result.Applied = true
 		}
 		return json.NewEncoder(out).Encode(result)
 	}
@@ -77,9 +76,6 @@ func runEnqueue(args []string, out io.Writer) error {
 	}
 	if !*apply {
 		_, err := fmt.Fprintln(out, "Preview only. Add --apply to queue the task.")
-		return err
-	}
-	if err := local.AddWorkflowLabel(ctx, id, chosen.Label); err != nil {
 		return err
 	}
 	_, err = fmt.Fprintf(out, "Queued %s with %s\n", id, chosen.Label)
