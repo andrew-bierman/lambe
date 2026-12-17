@@ -304,6 +304,8 @@ func checkTracker(ctx context.Context, cfg *config.Config) []checkResult {
 		}
 	} else if _, err := os.Stat(filepath.Join(tr.Path, ".beads")); err != nil {
 		return []checkResult{{Name: "tracker", Status: statusFail, Detail: fmt.Sprintf("%s: %v", tr.Name, err), Fix: "run `bd init` in " + tr.Path}}
+	} else if !isBeadsStore(tr.Path) {
+		return []checkResult{{Name: "tracker", Status: statusFail, Detail: fmt.Sprintf("%s: %s/.beads is not an initialized Beads store", tr.Name, tr.Path), Fix: "run `bd init` in " + tr.Path}}
 	}
 	rs := []checkResult{{Name: "tracker", Status: statusOK, Detail: fmt.Sprintf("%s (%s) at %s", tr.Name, tr.Type, tr.Path)}}
 	gates := checkResult{Name: "gates"}
@@ -351,7 +353,7 @@ func checkBDLatency(ctx context.Context, e doctorEnv, cfg *config.Config) []chec
 		return nil
 	}
 	dir := cfg.Trackers[0].Path
-	if _, err := os.Stat(filepath.Join(dir, ".beads")); err != nil {
+	if !isBeadsStore(dir) {
 		return nil
 	}
 	bd, err := e.lookPath("bd")
