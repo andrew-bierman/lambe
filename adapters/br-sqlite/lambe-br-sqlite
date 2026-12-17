@@ -1,0 +1,1102 @@
+#!/usr/bin/env python3
+"""Lambe JSON-RPC v1 command task-store adapter backed by beads_rust (br) SQLite."""
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import uuid
+
+
+PROTOCOL_VERSION = 1
+
+BASE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS issues (
+    id TEXT PRIMARY KEY,
+    content_hash TEXT,
+    title TEXT NOT NULL CHECK(length(title) <= 500),
+    description TEXT NOT NULL DEFAULT '',
+    design TEXT NOT NULL DEFAULT '',
+    acceptance_criteria TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open',
+    priority INTEGER NOT NULL DEFAULT 2 CHECK(priority >= 0 AND priority <= 4),
+    issue_type TEXT NOT NULL DEFAULT 'task',
+    assignee TEXT,
+    owner TEXT DEFAULT '',
+    estimated_minutes INTEGER,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_by TEXT DEFAULT '',
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    closed_at DATETIME,
+    close_reason TEXT DEFAULT '',
+    closed_by_session TEXT DEFAULT '',
+    due_at DATETIME,
+    defer_until DATETIME,
+    external_ref TEXT,
+    source_system TEXT DEFAULT '',
+    source_repo TEXT NOT NULL DEFAULT '.',
+    deleted_at DATETIME,
+    deleted_by TEXT DEFAULT '',
+    delete_reason TEXT DEFAULT '',
+    original_type TEXT DEFAULT '',
+    compaction_level INTEGER DEFAULT 0,
+    compacted_at DATETIME,
+    compacted_at_commit TEXT,
+    original_size INTEGER,
+    sender TEXT DEFAULT '',
+    ephemeral INTEGER NOT NULL DEFAULT 0,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    is_template INTEGER NOT NULL DEFAULT 0,
+    source_repo_path TEXT,
+    agent_context TEXT,
+    prerequisites TEXT NOT NULL DEFAULT '',
+    CHECK (
+        (status = 'closed' AND closed_at IS NOT NULL) OR
+        (status = 'tombstone') OR
+        (status NOT IN ('closed', 'tombstone') AND closed_at IS NULL)
+    )
+);
+CREATE TABLE IF NOT EXISTS dependencies (
+    issue_id TEXT NOT NULL,
+    depends_on_id TEXT NOT NULL,
+    type TEXT NOT NULL DEFAULT 'blocks',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_by TEXT NOT NULL DEFAULT '',
+    metadata TEXT DEFAULT '{}',
+    thread_id TEXT DEFAULT '',
+    PRIMARY KEY (issue_id, depends_on_id, type)
+);
+CREATE TABLE IF NOT EXISTS labels (
+    issue_id TEXT NOT NULL,
+    label TEXT NOT NULL,
+    PRIMARY KEY (issue_id, label)
+);
+CREATE TABLE IF NOT EXISTS comments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    issue_id TEXT NOT NULL,
+    author TEXT NOT NULL,
+    text TEXT NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS dirty_issues (
+    issue_id TEXT PRIMARY KEY,
+    marked_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+"""
+
+SIDECAR_SCHEMA = """
+CREATE TABLE IF NOT EXISTS lambe_leases (
+    issue_id TEXT PRIMARY KEY,
+    actor TEXT NOT NULL,
+    claimed_at TEXT NOT NULL,
+    heartbeat_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS lambe_attempts (
+    session_id TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    pgid INTEGER NOT NULL DEFAULT 0,
+    process_identity TEXT NOT NULL DEFAULT '',
+    wake_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (session_id, number)
+);
+CREATE TABLE IF NOT EXISTS lambe_enqueue_receipts (
+    issue_id TEXT NOT NULL,
+    receipt TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (issue_id, receipt)
+);
+CREATE TABLE IF NOT EXISTS lambe_metadata (
+    issue_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (issue_id, key)
+);
+CREATE TABLE IF NOT EXISTS lambe_events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    at TEXT NOT NULL,
+    op TEXT NOT NULL,
+    issue_id TEXT NOT NULL,
+    actor TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS lambe_ensure_keys (
+    ensure_key TEXT PRIMARY KEY,
+    issue_id TEXT NOT NULL
+);
+"""
+
+BLOCKING_DEP_TYPES = ("blocks", "parent-child", "conditional-blocks", "waits-for")
+
+
+class AdapterErr(Exception):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def now_rfc3339() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_rfc3339(ts: str) -> datetime:
+    if not ts:
+        return datetime.fromtimestamp(0, tz=timezone.utc)
+    s = ts.strip()
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except ValueError:
+        return datetime.fromtimestamp(0, tz=timezone.utc)
+
+
+def to_rfc3339(val) -> str:
+    if not val:
+        return "1970-01-01T00:00:00Z"
+    s = str(val).strip()
+    if "T" in s and (s.endswith("Z") or "+" in s[10:]):
+        return s
+    return parse_rfc3339(s.replace(" ", "T")).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def connect_db(db_path: Path) -> sqlite3.Connection:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path), timeout=10.0, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA busy_timeout=5000")
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.executescript(BASE_SCHEMA)
+    conn.executescript(SIDECAR_SCHEMA)
+    return conn
+
+
+def table_exists(conn: sqlite3.Connection, name: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+    ).fetchone()
+    return row is not None
+
+
+def mark_dirty(conn: sqlite3.Connection, issue_id: str) -> None:
+    if table_exists(conn, "dirty_issues"):
+        conn.execute(
+            "INSERT OR IGNORE INTO dirty_issues(issue_id) VALUES (?)", (issue_id,)
+        )
+
+
+def record_event(conn: sqlite3.Connection, op: str, issue_id: str, actor: str) -> None:
+    conn.execute(
+        "INSERT INTO lambe_events(at, op, issue_id, actor) VALUES (?, ?, ?, ?)",
+        (now_rfc3339(), op, issue_id, actor or ""),
+    )
+
+
+def issue_labels(conn: sqlite3.Connection, issue_id: str) -> list[str]:
+    rows = conn.execute(
+        "SELECT label FROM labels WHERE issue_id=? ORDER BY label", (issue_id,)
+    ).fetchall()
+    out: list[str] = []
+    for r in rows:
+        val = str(r["label"]).strip().lower()
+        if val and val not in out:
+            out.append(val)
+    return out
+
+
+def issue_metadata(conn: sqlite3.Connection, issue_id: str) -> dict[str, str]:
+    rows = conn.execute(
+        "SELECT key, value FROM lambe_metadata WHERE issue_id=?", (issue_id,)
+    ).fetchall()
+    return {str(r["key"]): str(r["value"]) for r in rows}
+
+
+def issue_blockers(conn: sqlite3.Connection, issue_id: str) -> list[dict[str, str]]:
+    placeholders = ",".join("?" for _ in BLOCKING_DEP_TYPES)
+    rows = conn.execute(
+        f"""
+        SELECT d.depends_on_id AS id, COALESCE(i.title, '') AS title, COALESCE(i.status, 'open') AS status
+        FROM dependencies d
+        LEFT JOIN issues i ON i.id = d.depends_on_id
+        WHERE d.issue_id = ? AND d.type IN ({placeholders})
+          AND COALESCE(i.status, 'open') NOT IN ('closed', 'tombstone')
+        ORDER BY d.depends_on_id
+        """,
+        (issue_id, *BLOCKING_DEP_TYPES),
+    ).fetchall()
+    return [
+        {
+            "ID": str(r["id"]),
+            "Identifier": str(r["id"]),
+            "State": str(r["status"]),
+        }
+        for r in rows
+    ]
+
+
+def row_to_issue(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
+    iid = str(row["id"])
+    status = str(row["status"])
+    labels = issue_labels(conn, iid)
+    meta = issue_metadata(conn, iid)
+    blockers = issue_blockers(conn, iid)
+    rev_raw = f"{iid}|{status}|{row['assignee'] or ''}|{row['updated_at']}|{row['title']}"
+    revision = hashlib.sha256(rev_raw.encode("utf-8")).hexdigest()[:16]
+    dispatchable = status == "open" and len(blockers) == 0 and not bool(row["ephemeral"])
+    return {
+        "ID": iid,
+        "Identifier": iid,
+        "Title": str(row["title"]),
+        "Description": str(row["description"] or ""),
+        "Status": status,
+        "State": status,
+        "Assignee": str(row["assignee"] or ""),
+        "Revision": revision,
+        "Priority": int(row["priority"] if row["priority"] is not None else 2),
+        "Labels": labels,
+        "BlockedBy": blockers,
+        "Metadata": meta,
+        "URL": "",
+        "Dispatchable": dispatchable,
+        "CreatedAt": to_rfc3339(row["created_at"]),
+        "UpdatedAt": to_rfc3339(row["updated_at"]),
+    }
+
+
+def gen_issue_id(conn: sqlite3.Connection, prefix: str = "br") -> str:
+    for _ in range(16):
+        candidate = f"{prefix}-{uuid.uuid4().hex[:6]}"
+        exists = conn.execute(
+            "SELECT 1 FROM issues WHERE id=?", (candidate,)
+        ).fetchone()
+        if not exists:
+            return candidate
+    return f"{prefix}-{uuid.uuid4().hex[:12]}"
+
+
+def wake_deferred_issues(conn: sqlite3.Connection) -> None:
+    now_ts = datetime.now(timezone.utc).timestamp()
+    rows = conn.execute(
+        "SELECT id, defer_until FROM issues WHERE status='deferred' AND defer_until IS NOT NULL AND defer_until != ''"
+    ).fetchall()
+    due = [str(r["id"]) for r in rows if parse_rfc3339(str(r["defer_until"])).timestamp() <= now_ts]
+    if not due:
+        return
+    now = now_rfc3339()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        for iid in due:
+            conn.execute(
+                "UPDATE issues SET status='open', defer_until=NULL, updated_at=?, closed_at=NULL WHERE id=? AND status='deferred'",
+                (now, iid),
+            )
+            mark_dirty(conn, iid)
+        conn.execute("COMMIT")
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def handle_dispatchable(conn: sqlite3.Connection, params: dict) -> list[dict]:
+    q = params.get("query") or params.get("Query") or {}
+    ids = q.get("IDs") or []
+    statuses = [str(s).strip().lower() for s in (q.get("Statuses") or []) if str(s).strip()]
+    req_labels = [str(x).strip().lower() for x in (q.get("Labels") or []) if str(x).strip()]
+    req_meta = q.get("Metadata") or {}
+    include_closed = bool(q.get("IncludeClosed", False))
+    unlimited = bool(q.get("Unlimited", False))
+
+    if not ids and not statuses:
+        return []
+
+    wake_deferred_issues(conn)
+
+    ready_only = "ready" in statuses
+    sql_statuses = []
+    for s in statuses:
+        mapped = "open" if s == "ready" else s
+        if mapped not in sql_statuses:
+            sql_statuses.append(mapped)
+
+    sql = "SELECT * FROM issues WHERE 1=1"
+    args: list = []
+    if ids:
+        placeholders = ",".join("?" for _ in ids)
+        sql += f" AND id IN ({placeholders})"
+        args.extend(ids)
+        if not include_closed:
+            sql += " AND status NOT IN ('closed', 'tombstone')"
+    else:
+        placeholders = ",".join("?" for _ in sql_statuses)
+        sql += f" AND status IN ({placeholders})"
+        args.extend(sql_statuses)
+
+    sql += " ORDER BY priority ASC, created_at ASC, id ASC"
+
+    rows = conn.execute(sql, args).fetchall()
+    out = []
+    for r in rows:
+        issue = row_to_issue(conn, r)
+        if req_labels and not all(lbl in issue["Labels"] for lbl in req_labels):
+            continue
+        if req_meta and not all(issue["Metadata"].get(k) == str(v) for k, v in req_meta.items()):
+            continue
+        if not ids and ready_only and (not issue["Dispatchable"] or issue["Assignee"] != ""):
+            continue
+        if not ids and issue["Status"] == "open" and issue["BlockedBy"]:
+            continue
+        out.append(issue)
+        if not unlimited and not ids and len(out) >= 200:
+            break
+    return out
+
+
+def handle_claim(conn: sqlite3.Connection, actor: str, params: dict) -> dict:
+    iid = params["id"]
+    now = now_rfc3339()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute("SELECT * FROM issues WHERE id=?", (iid,)).fetchone()
+        if row is None:
+            raise AdapterErr("lost_race", f"issue {iid} not found")
+        if row["status"] != "open" or (row["assignee"] or "") != "":
+            raise AdapterErr("lost_race", f"issue {iid} is not open/unassigned")
+        cur = conn.execute(
+            """
+            UPDATE issues
+            SET status='in_progress', assignee=?, updated_at=?, closed_at=NULL
+            WHERE id=? AND status='open' AND COALESCE(assignee, '')=''
+            """,
+            (actor, now, iid),
+        )
+        if cur.rowcount != 1:
+            raise AdapterErr("lost_race", f"issue {iid} claimed concurrently")
+        conn.execute(
+            """
+            INSERT INTO lambe_leases(issue_id, actor, claimed_at, heartbeat_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(issue_id) DO UPDATE SET
+                actor=excluded.actor,
+                claimed_at=excluded.claimed_at,
+                heartbeat_at=excluded.heartbeat_at
+            """,
+            (iid, actor, now, now),
+        )
+        mark_dirty(conn, iid)
+        record_event(conn, "update", iid, actor)
+        conn.execute("COMMIT")
+        updated = conn.execute("SELECT * FROM issues WHERE id=?", (iid,)).fetchone()
+        return row_to_issue(conn, updated)
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def handle_heartbeat(conn: sqlite3.Connection, actor: str, params: dict) -> dict:
+    iid = params["id"]
+    now = now_rfc3339()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute("SELECT status, assignee FROM issues WHERE id=?", (iid,)).fetchone()
+        if row is None or row["status"] != "in_progress" or (row["assignee"] or "") != actor:
+            raise AdapterErr("not_owner", f"{actor} does not own {iid}")
+        conn.execute(
+            """
+            INSERT INTO lambe_leases(issue_id, actor, claimed_at, heartbeat_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(issue_id) DO UPDATE SET actor=excluded.actor, heartbeat_at=excluded.heartbeat_at
+            """,
+            (iid, actor, now, now),
+        )
+        conn.execute("COMMIT")
+        return {}
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def handle_release(conn: sqlite3.Connection, actor: str, params: dict) -> dict:
+    iid = params["id"]
+    now = now_rfc3339()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute("SELECT status, assignee FROM issues WHERE id=?", (iid,)).fetchone()
+        if row is None or row["status"] != "in_progress" or (row["assignee"] or "") != actor:
+            raise AdapterErr("not_owner", f"{actor} does not own {iid}")
+        conn.execute(
+            "UPDATE issues SET status='open', assignee='', updated_at=?, closed_at=NULL WHERE id=?",
+            (now, iid),
+        )
+        conn.execute("DELETE FROM lambe_leases WHERE issue_id=?", (iid,))
+        mark_dirty(conn, iid)
+        record_event(conn, "update", iid, actor)
+        conn.execute("COMMIT")
+        return {}
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def handle_reclaim(conn: sqlite3.Connection, actor: str, params: dict) -> dict:
+    older_ms = int(params.get("older_than_ms") or 0)
+    ids = params.get("ids") or []
+    cutoff = datetime.now(timezone.utc).timestamp() - (older_ms / 1000.0)
+    now = now_rfc3339()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        rows = conn.execute(
+            """
+            SELECT i.id, COALESCE(l.heartbeat_at, i.updated_at) AS hb
+            FROM issues i
+            LEFT JOIN lambe_leases l ON l.issue_id = i.id
+            WHERE i.status = 'in_progress'
+            """
+        ).fetchall()
+        for r in rows:
+            iid = str(r["id"])
+            if ids and iid not in ids:
+                continue
+            if parse_rfc3339(str(r["hb"])).timestamp() <= cutoff:
+                conn.execute(
+                    "UPDATE issues SET status='open', assignee='', updated_at=?, closed_at=NULL WHERE id=?",
+                    (now, iid),
+                )
+                conn.execute("DELETE FROM lambe_leases WHERE issue_id=?", (iid,))
+                mark_dirty(conn, iid)
+                record_event(conn, "update", iid, actor)
+        conn.execute("COMMIT")
+        return {}
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def handle_defer(conn: sqlite3.Connection, actor: str, params: dict) -> dict:
+    iid = params["id"]
+    until = str(params.get("until") or "")
+    reason = str(params.get("reason") or "")
+    now = now_rfc3339()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        cur = conn.execute(
+            "UPDATE issues SET status='deferred', assignee='', defer_until=?, updated_at=?, closed_at=NULL WHERE id=?",
+            (until, now, iid),
+        )
+        if cur.rowcount == 0:
+            raise AdapterErr("not_found", f"issue {iid} not found")
+        conn.execute("DELETE FROM lambe_leases WHERE issue_id=?", (iid,))
+        if reason:
+            conn.execute(
+                "INSERT INTO comments(issue_id, author, text, created_at) VALUES (?, ?, ?, ?)",
+                (iid, actor or "lambe", f"deferred until {until}: {reason}", now),
+            )
+        mark_dirty(conn, iid)
+        record_event(conn, "update", iid, actor)
+        conn.execute("COMMIT")
+        return {}
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def handle_events(conn: sqlite3.Connection, params: dict) -> list[dict]:
+    since = int(params.get("since") or 0)
+    rows = conn.execute(
+        "SELECT seq, at, op, issue_id, actor FROM lambe_events WHERE seq > ? ORDER BY seq ASC LIMIT 500",
+        (since,),
+    ).fetchall()
+    return [
+        {
+            "Seq": int(r["seq"]),
+            "At": str(r["at"]),
+            "Op": str(r["op"]),
+            "IssueID": str(r["issue_id"]),
+            "Actor": str(r["actor"]),
+        }
+        for r in rows
+    ]
+
+
+def handle_ensure_issue(conn: sqlite3.Connection, actor: str, params: dict) -> dict:
+    key = str(params.get("key") or "")
+    spec = params.get("spec") or {}
+    now = now_rfc3339()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if key:
+            mapped = conn.execute(
+                "SELECT issue_id FROM lambe_ensure_keys WHERE ensure_key=?", (key,)
+            ).fetchone()
+            if mapped is not None:
+                row = conn.execute("SELECT * FROM issues WHERE id=?", (mapped["issue_id"],)).fetchone()
+                if row is not None:
+                    conn.execute("COMMIT")
+                    return row_to_issue(conn, row)
+        iid = gen_issue_id(conn)
+        title = str(spec.get("Title") or key or iid)[:500]
+        itype = str(spec.get("Type") or "task")
+        prio = int(spec.get("Priority") if spec.get("Priority") is not None else 2)
+        ephemeral = 1 if spec.get("Ephemeral") else 0
+        conn.execute(
+            """
+            INSERT INTO issues(id, title, status, priority, issue_type, ephemeral, created_at, created_by, updated_at)
+            VALUES (?, ?, 'open', ?, ?, ?, ?, ?, ?)
+            """,
+            (iid, title, prio, itype, ephemeral, now, actor or "lambe", now),
+        )
+        for lbl in spec.get("Labels") or []:
+            val = str(lbl).strip().lower()
+            if val:
+                conn.execute("INSERT OR IGNORE INTO labels(issue_id, label) VALUES (?, ?)", (iid, val))
+        for k, v in (spec.get("Metadata") or {}).items():
+            conn.execute(
+                "INSERT OR REPLACE INTO lambe_metadata(issue_id, key, value) VALUES (?, ?, ?)",
+                (iid, str(k), str(v)),
+            )
+        if key:
+            conn.execute(
+                "INSERT OR REPLACE INTO lambe_ensure_keys(ensure_key, issue_id) VALUES (?, ?)",
+                (key, iid),
+            )
+        mark_dirty(conn, iid)
+        record_event(conn, "create", iid, actor)
+        conn.execute("COMMIT")
+        row = conn.execute("SELECT * FROM issues WHERE id=?", (iid,)).fetchone()
+        return row_to_issue(conn, row)
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def handle_put_attempt(conn: sqlite3.Connection, params: dict) -> dict:
+    a = params.get("attempt") or {}
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute(
+            """
+            INSERT INTO lambe_attempts(session_id, number, pgid, process_identity, wake_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(session_id, number) DO UPDATE SET
+                pgid=excluded.pgid,
+                process_identity=excluded.process_identity,
+                wake_at=excluded.wake_at
+            """,
+            (
+                str(a.get("SessionID") or ""),
+                int(a.get("Number") or 0),
+                int(a.get("PGID") or 0),
+                str(a.get("ProcessIdentity") or ""),
+                str(a.get("WakeAt") or ""),
+            ),
+        )
+        conn.execute("COMMIT")
+        return {}
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def row_to_attempt(r: sqlite3.Row) -> dict:
+    out = {
+        "SessionID": str(r["session_id"]),
+        "Number": int(r["number"]),
+        "PGID": int(r["pgid"]),
+        "ProcessIdentity": str(r["process_identity"]),
+    }
+    if r["wake_at"]:
+        out["WakeAt"] = str(r["wake_at"])
+    return out
+
+
+def handle_attempts(conn: sqlite3.Connection, params: dict) -> list[dict]:
+    sid = str(params.get("session_id") or "")
+    rows = conn.execute(
+        "SELECT * FROM lambe_attempts WHERE session_id=? ORDER BY number ASC", (sid,)
+    ).fetchall()
+    return [row_to_attempt(r) for r in rows]
+
+
+def handle_list_attempts(conn: sqlite3.Connection) -> list[dict]:
+    rows = conn.execute(
+        "SELECT * FROM lambe_attempts ORDER BY session_id ASC, number ASC"
+    ).fetchall()
+    return [row_to_attempt(r) for r in rows]
+
+
+def handle_create_task(conn: sqlite3.Connection, actor: str, params: dict) -> dict:
+    title = str(params.get("title") or "").strip()[:500]
+    labels = params.get("labels") or []
+    now = now_rfc3339()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        iid = gen_issue_id(conn)
+        conn.execute(
+            """
+            INSERT INTO issues(id, title, status, priority, issue_type, created_at, created_by, updated_at)
+            VALUES (?, ?, 'open', 2, 'task', ?, ?, ?)
+            """,
+            (iid, title or iid, now, actor or "lambe", now),
+        )
+        for lbl in labels:
+            val = str(lbl).strip().lower()
+            if val:
+                conn.execute("INSERT OR IGNORE INTO labels(issue_id, label) VALUES (?, ?)", (iid, val))
+        mark_dirty(conn, iid)
+        record_event(conn, "create", iid, actor)
+        conn.execute("COMMIT")
+        row = conn.execute("SELECT * FROM issues WHERE id=?", (iid,)).fetchone()
+        return row_to_issue(conn, row)
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def handle_rename_task(conn: sqlite3.Connection, actor: str, params: dict) -> dict:
+    iid = params["id"]
+    title = str(params.get("title") or "")[:500]
+    if_status = str(params.get("if_status") or "")
+    if_assignee = params.get("if_assignee")
+    now = now_rfc3339()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute("SELECT status, assignee FROM issues WHERE id=?", (iid,)).fetchone()
+        if row is None:
+            raise AdapterErr("lost_race", f"issue {iid} not found")
+        if if_status and row["status"] != if_status:
+            raise AdapterErr("lost_race", f"status {row['status']} != {if_status}")
+        if if_assignee is not None and (row["assignee"] or "") != if_assignee:
+            raise AdapterErr("lost_race", f"assignee mismatch on {iid}")
+        conn.execute("UPDATE issues SET title=?, updated_at=? WHERE id=?", (title, now, iid))
+        mark_dirty(conn, iid)
+        record_event(conn, "update", iid, actor)
+        conn.execute("COMMIT")
+        return {}
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def handle_move_task(conn: sqlite3.Connection, actor: str, params: dict) -> dict:
+    iid = params["id"]
+    label = str(params.get("label") or "").strip().lower()
+    remove_labels = [str(x).strip().lower() for x in (params.get("remove_labels") or []) if str(x).strip()]
+    if_status = str(params.get("if_status") or "")
+    if_assignee = params.get("if_assignee")
+    now = now_rfc3339()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute("SELECT status, assignee FROM issues WHERE id=?", (iid,)).fetchone()
+        if row is None:
+            raise AdapterErr("lost_race", f"issue {iid} not found")
+        if if_status and row["status"] != if_status:
+            raise AdapterErr("lost_race", f"status {row['status']} != {if_status}")
+        if if_assignee is not None and (row["assignee"] or "") != if_assignee:
+            raise AdapterErr("lost_race", f"assignee mismatch on {iid}")
+        if remove_labels:
+            placeholders = ",".join("?" for _ in remove_labels)
+            conn.execute(
+                f"DELETE FROM labels WHERE issue_id=? AND lower(label) IN ({placeholders})",
+                (iid, *remove_labels),
+            )
+        if label:
+            conn.execute("INSERT OR IGNORE INTO labels(issue_id, label) VALUES (?, ?)", (iid, label))
+        conn.execute("UPDATE issues SET updated_at=? WHERE id=?", (now, iid))
+        mark_dirty(conn, iid)
+        record_event(conn, "update", iid, actor)
+        conn.execute("COMMIT")
+        return {}
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def handle_delete_task(conn: sqlite3.Connection, actor: str, params: dict) -> dict:
+    iid = params["id"]
+    if_status = str(params.get("if_status") or "")
+    if_assignee = params.get("if_assignee")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute("SELECT status, assignee FROM issues WHERE id=?", (iid,)).fetchone()
+        if row is None:
+            raise AdapterErr("lost_race", f"issue {iid} not found")
+        if if_status and row["status"] != if_status:
+            raise AdapterErr("lost_race", f"status {row['status']} != {if_status}")
+        if if_assignee is not None and (row["assignee"] or "") != if_assignee:
+            raise AdapterErr("lost_race", f"assignee mismatch on {iid}")
+        dep = conn.execute("SELECT 1 FROM dependencies WHERE depends_on_id=? LIMIT 1", (iid,)).fetchone()
+        if dep is not None:
+            raise AdapterErr("lost_race", f"issue {iid} has dependents")
+        conn.execute("DELETE FROM labels WHERE issue_id=?", (iid,))
+        conn.execute("DELETE FROM comments WHERE issue_id=?", (iid,))
+        conn.execute("DELETE FROM dependencies WHERE issue_id=?", (iid,))
+        if table_exists(conn, "dirty_issues"):
+            conn.execute("DELETE FROM dirty_issues WHERE issue_id=?", (iid,))
+        conn.execute("DELETE FROM lambe_leases WHERE issue_id=?", (iid,))
+        conn.execute("DELETE FROM lambe_metadata WHERE issue_id=?", (iid,))
+        conn.execute("DELETE FROM lambe_enqueue_receipts WHERE issue_id=?", (iid,))
+        conn.execute("DELETE FROM lambe_ensure_keys WHERE issue_id=?", (iid,))
+        conn.execute("DELETE FROM issues WHERE id=?", (iid,))
+        record_event(conn, "delete", iid, actor)
+        conn.execute("COMMIT")
+        return {}
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def handle_add_workflow_label(conn: sqlite3.Connection, actor: str, params: dict) -> dict:
+    iid = params["id"]
+    label = str(params.get("label") or "").strip().lower()
+    receipt = str(params.get("receipt") or "")
+    now = now_rfc3339()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute("SELECT status, assignee FROM issues WHERE id=?", (iid,)).fetchone()
+        if row is None:
+            raise AdapterErr("lost_race", f"issue {iid} not found")
+        if row["status"] != "open" or (row["assignee"] or "") != "":
+            raise AdapterErr("lost_race", f"issue {iid} is not open/unassigned")
+        if label:
+            conn.execute("INSERT OR IGNORE INTO labels(issue_id, label) VALUES (?, ?)", (iid, label))
+        if receipt:
+            conn.execute(
+                "INSERT OR IGNORE INTO lambe_enqueue_receipts(issue_id, receipt, created_at) VALUES (?, ?, ?)",
+                (iid, receipt, now),
+            )
+        conn.execute("UPDATE issues SET updated_at=? WHERE id=?", (now, iid))
+        mark_dirty(conn, iid)
+        record_event(conn, "update", iid, actor)
+        conn.execute("COMMIT")
+        return {}
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def handle_has_enqueue_receipt(conn: sqlite3.Connection, params: dict) -> bool:
+    iid = params["id"]
+    receipt = str(params.get("receipt") or "")
+    row = conn.execute(
+        "SELECT 1 FROM lambe_enqueue_receipts WHERE issue_id=? AND receipt=?", (iid, receipt)
+    ).fetchone()
+    return row is not None
+
+
+def handle_readiness(conn: sqlite3.Connection, params: dict) -> list[dict]:
+    req_labels = [str(x).strip().lower() for x in (params.get("labels") or []) if str(x).strip()]
+    any_labels = [str(x).strip().lower() for x in (params.get("any_labels") or []) if str(x).strip()]
+    rows = conn.execute(
+        "SELECT * FROM issues WHERE status IN ('open', 'blocked') ORDER BY priority ASC, created_at ASC, id ASC"
+    ).fetchall()
+    out = []
+    for r in rows:
+        iid = str(r["id"])
+        lbls = issue_labels(conn, iid)
+        if req_labels and not all(l in lbls for l in req_labels):
+            continue
+        if any_labels and not any(l in lbls for l in any_labels):
+            continue
+        placeholders = ",".join("?" for _ in BLOCKING_DEP_TYPES)
+        brows = conn.execute(
+            f"""
+            SELECT d.depends_on_id AS id, COALESCE(i.title, '') AS title
+            FROM dependencies d
+            LEFT JOIN issues i ON i.id = d.depends_on_id
+            WHERE d.issue_id=? AND d.type IN ({placeholders})
+              AND COALESCE(i.status, 'open') NOT IN ('closed', 'tombstone')
+            ORDER BY d.depends_on_id
+            """,
+            (iid, *BLOCKING_DEP_TYPES),
+        ).fetchall()
+        blocked_by = [{"ID": str(b["id"]), "Title": str(b["title"])} for b in brows]
+        blocked = r["status"] == "blocked" or len(blocked_by) > 0
+        out.append({
+            "ID": iid,
+            "Title": str(r["title"]),
+            "Reason": "blocked" if blocked else "ready",
+            "blocked": blocked,
+            "blocked_by": blocked_by,
+        })
+    return out
+
+
+def handle_comment(conn: sqlite3.Connection, actor: str, params: dict) -> dict:
+    iid = params["id"]
+    body = str(params.get("body") or "")
+    now = now_rfc3339()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute(
+            "INSERT INTO comments(issue_id, author, text, created_at) VALUES (?, ?, ?, ?)",
+            (iid, actor or "lambe", body, now),
+        )
+        conn.execute("UPDATE issues SET updated_at=? WHERE id=?", (now, iid))
+        mark_dirty(conn, iid)
+        record_event(conn, "comment", iid, actor)
+        conn.execute("COMMIT")
+        return {}
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def handle_close(conn: sqlite3.Connection, actor: str, params: dict) -> dict:
+    iid = params["id"]
+    if_assignee = str(params.get("if_assignee") or "")
+    reason = str(params.get("reason") or "")
+    now = now_rfc3339()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute("SELECT status, assignee FROM issues WHERE id=?", (iid,)).fetchone()
+        if row is None:
+            raise AdapterErr("lost_race", f"issue {iid} not found")
+        if if_assignee and (row["assignee"] or "") != if_assignee:
+            raise AdapterErr("lost_race", f"assignee mismatch on {iid}")
+        conn.execute(
+            "UPDATE issues SET status='closed', closed_at=?, close_reason=?, updated_at=? WHERE id=?",
+            (now, reason, now, iid),
+        )
+        conn.execute("DELETE FROM lambe_leases WHERE issue_id=?", (iid,))
+        mark_dirty(conn, iid)
+        record_event(conn, "close", iid, actor)
+        conn.execute("COMMIT")
+        return {}
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def handle_needs_human(conn: sqlite3.Connection, actor: str, params: dict) -> dict:
+    iid = params["id"]
+    reason = str(params.get("reason") or "")
+    last_gate = str(params.get("last_gate_output") or "")
+    now = now_rfc3339()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        cur = conn.execute(
+            "UPDATE issues SET status='needs-human', updated_at=?, closed_at=NULL WHERE id=?",
+            (now, iid),
+        )
+        if cur.rowcount == 0:
+            raise AdapterErr("not_found", f"issue {iid} not found")
+        conn.execute("DELETE FROM lambe_leases WHERE issue_id=?", (iid,))
+        conn.execute(
+            "INSERT OR REPLACE INTO lambe_metadata(issue_id, key, value) VALUES (?, 'lambe_needs_human_reason', ?)",
+            (iid, reason),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO lambe_metadata(issue_id, key, value) VALUES (?, 'lambe_last_gate_output', ?)",
+            (iid, last_gate),
+        )
+        mark_dirty(conn, iid)
+        record_event(conn, "update", iid, actor)
+        conn.execute("COMMIT")
+        return {}
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def handle_tombstone(conn: sqlite3.Connection, actor: str, params: dict) -> dict:
+    iid = params["id"]
+    now = now_rfc3339()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute(
+            "UPDATE issues SET status='tombstone', deleted_at=?, deleted_by=?, updated_at=? WHERE id=?",
+            (now, actor or "lambe", now, iid),
+        )
+        conn.execute("DELETE FROM lambe_leases WHERE issue_id=?", (iid,))
+        mark_dirty(conn, iid)
+        record_event(conn, "delete", iid, actor)
+        conn.execute("COMMIT")
+        return {}
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def handle_is_tombstoned(conn: sqlite3.Connection, params: dict) -> bool:
+    row = conn.execute("SELECT status FROM issues WHERE id=?", (params["id"],)).fetchone()
+    return row is not None and row["status"] == "tombstone"
+
+
+def handle_issue_status(conn: sqlite3.Connection, params: dict) -> str:
+    row = conn.execute("SELECT status FROM issues WHERE id=?", (params["id"],)).fetchone()
+    if row is None:
+        return ""
+    return str(row["status"])
+
+
+def handle_get_metadata(conn: sqlite3.Connection, params: dict) -> str:
+    row = conn.execute(
+        "SELECT value FROM lambe_metadata WHERE issue_id=? AND key=?",
+        (params["id"], params["key"]),
+    ).fetchone()
+    return str(row["value"]) if row is not None else ""
+
+
+def handle_put_metadata(conn: sqlite3.Connection, actor: str, params: dict) -> dict:
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute(
+            "INSERT OR REPLACE INTO lambe_metadata(issue_id, key, value) VALUES (?, ?, ?)",
+            (params["id"], params["key"], str(params.get("value") or "")),
+        )
+        record_event(conn, "update", params["id"], actor)
+        conn.execute("COMMIT")
+        return {}
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def maybe_sync_jsonl(repo_dir: Path, br_bin: str | None) -> None:
+    if not br_bin:
+        return
+    if not (repo_dir / ".beads").is_dir():
+        return
+    subprocess.run([br_bin, "sync", "--flush-only"], cwd=repo_dir, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def dispatch(conn: sqlite3.Connection, method: str, actor: str, params: dict):
+    if method == "capabilities":
+        return {"rename_task": True, "move_task": True, "delete_task": True}
+    if method == "dispatchable":
+        return handle_dispatchable(conn, params)
+    if method == "claim":
+        return handle_claim(conn, actor, params)
+    if method == "release":
+        return handle_release(conn, actor, params)
+    if method == "heartbeat":
+        return handle_heartbeat(conn, actor, params)
+    if method == "reclaim":
+        return handle_reclaim(conn, actor, params)
+    if method == "defer":
+        return handle_defer(conn, actor, params)
+    if method == "events":
+        return handle_events(conn, params)
+    if method == "ensure_issue":
+        return handle_ensure_issue(conn, actor, params)
+    if method == "put_attempt":
+        return handle_put_attempt(conn, params)
+    if method == "attempts":
+        return handle_attempts(conn, params)
+    if method == "list_attempts":
+        return handle_list_attempts(conn)
+    if method == "create_task":
+        return handle_create_task(conn, actor, params)
+    if method == "rename_task":
+        return handle_rename_task(conn, actor, params)
+    if method == "move_task":
+        return handle_move_task(conn, actor, params)
+    if method == "delete_task":
+        return handle_delete_task(conn, actor, params)
+    if method == "add_workflow_label":
+        return handle_add_workflow_label(conn, actor, params)
+    if method == "has_enqueue_receipt":
+        return handle_has_enqueue_receipt(conn, params)
+    if method == "readiness":
+        return handle_readiness(conn, params)
+    if method == "comment":
+        return handle_comment(conn, actor, params)
+    if method == "close":
+        return handle_close(conn, actor, params)
+    if method == "needs_human":
+        return handle_needs_human(conn, actor, params)
+    if method == "tombstone":
+        return handle_tombstone(conn, actor, params)
+    if method == "is_tombstoned":
+        return handle_is_tombstoned(conn, params)
+    if method == "issue_status":
+        return handle_issue_status(conn, params)
+    if method == "get_metadata":
+        return handle_get_metadata(conn, params)
+    if method == "put_metadata":
+        return handle_put_metadata(conn, actor, params)
+    if method == "materialize_formula":
+        return {}
+    raise AdapterErr("unsupported", f"unsupported method: {method}")
+
+
+WRITE_METHODS = {
+    "claim", "release", "reclaim", "defer", "ensure_issue", "create_task",
+    "rename_task", "move_task", "delete_task", "add_workflow_label",
+    "comment", "close", "needs_human", "tombstone", "put_metadata",
+}
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--db", type=Path, help="Path to SQLite DB (default: ./.beads/beads.db)")
+    parser.add_argument("--sync-jsonl", action="store_true", help="Flush .beads/issues.jsonl via br after writes")
+    parser.add_argument("--br-bin", default=os.environ.get("BR_BIN", "br"), help="br executable for --sync-jsonl")
+    args = parser.parse_args(argv)
+
+    try:
+        req = json.load(sys.stdin)
+    except Exception as exc:
+        json.dump({"version": PROTOCOL_VERSION, "error": {"code": "invalid_json", "message": str(exc)}}, sys.stdout)
+        return 0
+
+    if req.get("version") != PROTOCOL_VERSION:
+        json.dump(
+            {"version": PROTOCOL_VERSION, "error": {"code": "unsupported", "message": f"unsupported version: {req.get('version')}"}},
+            sys.stdout,
+        )
+        return 0
+
+    method = str(req.get("method") or "")
+    actor = str(req.get("actor") or "")
+    params = req.get("params") or {}
+    if method == "capabilities":
+        json.dump({"version": PROTOCOL_VERSION, "result": {"rename_task": True, "move_task": True, "delete_task": True}}, sys.stdout)
+        return 0
+
+    db_path = args.db or (Path.cwd() / ".beads" / "beads.db")
+
+    conn = connect_db(db_path)
+    try:
+        result = dispatch(conn, method, actor, params)
+        if args.sync_jsonl and method in WRITE_METHODS:
+            maybe_sync_jsonl(Path.cwd(), args.br_bin)
+        json.dump({"version": PROTOCOL_VERSION, "result": result}, sys.stdout)
+    except AdapterErr as exc:
+        json.dump({"version": PROTOCOL_VERSION, "error": {"code": exc.code, "message": exc.message}}, sys.stdout)
+    except Exception as exc:
+        json.dump({"version": PROTOCOL_VERSION, "error": {"code": "internal", "message": str(exc)}}, sys.stdout)
+    finally:
+        conn.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
