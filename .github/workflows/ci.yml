@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 jobs:
-  # Docs-only PRs skip the Go work. The jobs below still run (and report success)
+  # Docs-only PRs skip lint. Unit tests always run. The jobs below still run (and report success)
   # so the required status names `check` and `test` stay stable.
   changes:
     runs-on: ubuntu-24.04
@@ -94,22 +94,16 @@ jobs:
         run: go run golang.org/x/vuln/cmd/govulncheck ./...
 
   test:
-    needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    env:
-      RUN_GO: ${{ needs.changes.outputs.go }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: env.RUN_GO == 'true'
         with:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: env.RUN_GO == 'true'
         with:
           go-version: "1.27.5" # keep equal to mise.toml; go.mod `go` is the lowest supported
       - name: Install bd
-        if: env.RUN_GO == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -126,7 +120,6 @@ jobs:
           "$HOME/.local/bin/bd" --version
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Test (with bd integration)
-        if: env.RUN_GO == 'true'
         env:
           LAMBE_TEST_BD: "1"
         run: go test -race -timeout 15m ./...
