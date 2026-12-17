@@ -22,13 +22,13 @@ require (
 	github.com/knadh/koanf/providers/confmap v1.0.1
 	github.com/knadh/koanf/providers/file v1.2.1
 	github.com/knadh/koanf/v2 v2.4.1
-	github.com/modelcontextprotocol/go-sdk v1.9.0
+	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/muesli/termenv v0.16.0
 	github.com/osteele/liquid v1.9.2
 	github.com/sahilm/fuzzy v0.1.3
 	go.uber.org/goleak v1.3.0
-	golang.org/x/sync v0.24.0
-	golang.org/x/sys v0.50.0
+	golang.org/x/sync v0.25.0
+	golang.org/x/sys v0.51.0
 )
 
 require (

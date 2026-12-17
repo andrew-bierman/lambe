@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+"""Drive lambe run through the operator API and a disposable command tracker."""
+
+from contextlib import contextmanager
+import http.client
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def tracker():
+    """Simulate a tracker that persists an assignment but loses its reply."""
+    request = json.load(sys.stdin)
+    method, params = request["method"], request["params"]
+    receipt = Path("assignment.json")
+    if method in ("capabilities", "reclaim"):
+        result = {}
+    elif method in ("readiness", "events", "list_attempts", "attempts"):
+        result = []
+    elif method == "dispatchable":
+        # Only expose the task for direct lookup. This test does not run workers.
+        result = []
+        if params["query"]["IDs"] == ["demo-1"]:
+            labels = [json.loads(receipt.read_text())["label"]] if receipt.exists() else []
+            result = [dict(ID="demo-1", Status="open", Title="Demo task", Labels=labels)]
+    elif method == "add_workflow_label":
+        with open("writes", "a") as log:
+            print(params["id"], file=log)
+        receipt.write_text(json.dumps(params))
+        if params["receipt"]:
+            sys.exit(1)
+        result = {}
+    elif method == "has_enqueue_receipt":
+        saved = json.loads(receipt.read_text())
+        result = all(saved[k] == params[k] for k in ("id", "receipt"))
+    else:
+        sys.exit(f"Unexpected tracker call {method}")
+    json.dump(dict(version=1, result=result), sys.stdout)
+
+
+class Operator(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cache = Path.home() / ".cache" / "lambe-e2e"
+        cache.mkdir(parents=True, exist_ok=True)
+        scratch = tempfile.TemporaryDirectory(dir=cache)
+        cls.addClassCleanup(scratch.cleanup)
+        cls.root = Path(scratch.name)
+        cls.binary = cls.root / "lambe"
+        subprocess.run(
+            ["go", "build", "-p", "3", "-o", cls.binary, "./cmd/lambe"],
+            cwd=ROOT, env=dict(os.environ, TMPDIR=scratch.name), check=True,
+        )
+
+    def setUp(self):
+        self.home = self.root / self._testMethodName
+        self.home.mkdir()
+        self.env = dict(HOME=str(self.home), TMPDIR=str(self.home), PATH=os.defpath,
+                        LAMBE_STATE_DIR=str(self.home / "state"))
+        self.command = [sys.executable, str(Path(__file__).resolve()), "tracker"]
+        self.gates = self.home / ".lambe" / "formulas"
+
+    def cli(self, *args, expected=0):
+        result = subprocess.run(
+            [self.binary, *args], cwd=self.home, env=self.env,
+            capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL,
+        )
+        self.assertEqual(result.returncode, expected, result.stderr)
+        return result.stdout
+
+    def install_gate(self):
+        self.gates.mkdir(parents=True, exist_ok=True)
+        (self.gates / "verify.formula.toml").write_text(
+            '[gate]\ntype="shell"\ncommand="test -f done"\n'
+        )
+
+    def test_setup_and_repair_missing_gate(self):
+        self.cli("init", "--config", "config.yaml", "--non-interactive",
+                 "--acp-command", '["/bin/false"]',
+                 "--tracker-command", json.dumps(self.command))
+        self.assertTrue((self.home / "WORKFLOW.md").is_file())
+        self.assertTrue((self.gates / "keep-tests-green.formula.toml").is_file())
+        self.assertFalse((self.home / ".beads").exists())
+
+        def doctor(expected):
+            report = self.cli("doctor", "--config", "config.yaml", "--json", expected=expected)
+            return {check["name"]: check for check in json.loads(report)}
+
+        before = doctor(1)
+        self.assertEqual(before["tracker"]["status"], "ok")
+        self.assertEqual(before["gates"]["status"], "fail")
+        self.assertIn("[gate]", before["gates"]["fix"])
+        self.install_gate()
+        self.assertEqual(doctor(0)["gates"]["status"], "ok")
+        status = json.loads(self.cli("status", "--config", "config.yaml", "--json"))
+        self.assertEqual(status["schema_version"], 1)
+        self.assertEqual(status["daemon"]["pid"], 0)
+
+    def configure_workflow(self):
+        (self.home / "WORKFLOW.md").write_text("Work on {{ issue }}\n")
+        self.install_gate()
+        (self.home / "config.yaml").write_text(f"""
+harness: acp
+acp:
+  command: [/bin/false]
+trackers:
+  - name: demo
+    type: command
+    path: .
+    command: {json.dumps(self.command)}
+workflows:
+  - name: Review
+    label: lambe:review
+    path: WORKFLOW.md
+stateapi:
+  enable: true
+  addr: 127.0.0.1:0
+""")
+
+    @contextmanager
+    def daemon(self):
+        with subprocess.Popen([self.binary, "run", "--config", "config.yaml"],
+                              cwd=self.home, env=self.env) as process:
+            try:
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline:
+                    self.assertIsNone(process.poll(), "daemon exited during startup")
+                    files = list(self.home.glob("state/live/stateapi-*.json"))
+                    if files:
+                        break
+                    time.sleep(0.05)
+                else:
+                    self.fail("daemon did not publish its discovery descriptor")
+                descriptor, = files
+                data = json.loads(descriptor.read_text())
+                self.assertEqual(data["pid"], process.pid)
+                self.assertEqual(descriptor.stat().st_mode & 0o777, 0o600)
+                host, port = data["addr"].split(":")
+                self.assertEqual(host, "127.0.0.1")
+                self.port = int(port)
+                self.token = data["bearer_token"]
+                self.assertTrue(bool(self.token))
+                listing = self.cli("state-dir", "--json")
+                self.assertFalse(self.token in listing, "discovery exposed the bearer token")
+                entry, = json.loads(listing)["descriptors"]
+                self.assertEqual(entry["pid"], process.pid)
+                self.assertEqual(entry["addr"], data["addr"])
+                yield
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                try:
+                    self.assertEqual(process.wait(timeout=10), 0)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    raise
+            self.assertFalse(descriptor.exists())
+
+    def enqueue(self, expected, *, issue="demo-1", key=None, auth=True, **params):
+        headers = {"Content-Type": "application/json"}
+        if auth:
+            headers["Authorization"] = "Bearer " + self.token
+        if key:
+            headers["Idempotency-Key"] = key
+        body = json.dumps(dict(issue=issue, workflow="Review", **params))
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+        try:
+            conn.request("POST", "/api/v1/enqueue", body, headers)
+            response = conn.getresponse()
+            payload = json.load(response)
+            self.assertEqual(response.status, expected, payload)
+            self.assertEqual(payload["schema_version"], 1)
+            return payload
+        finally:
+            conn.close()
+
+    def test_cli_enqueue_replays_without_duplicate_writes(self):
+        self.configure_workflow()
+        args = ("enqueue", "--config", "config.yaml", "--workflow", "Review")
+        writes = self.home / "writes"
+        preview = json.loads(self.cli(*args, "--json", "demo-1"))
+        self.assertFalse(preview["applied"])
+        self.assertTrue(preview["would_add_label"])
+        self.assertFalse(writes.exists())
+
+        applied = json.loads(self.cli(*args, "--apply", "--json", "demo-1"))
+        self.assertTrue(applied["applied"])
+        self.assertTrue(applied["would_add_label"])
+        saved = json.loads((self.home / "assignment.json").read_text())
+        self.assertEqual(saved["label"], "lambe:review")
+
+        replay = json.loads(self.cli(*args, "--apply", "--json", "demo-1"))
+        self.assertTrue(replay["applied"])
+        self.assertFalse(replay["would_add_label"])
+        self.cli(*args, "--apply", "demo-1")
+        self.assertEqual(writes.read_text().splitlines(), ["demo-1"])
+
+    def test_recover_lost_assignment_after_restart(self):
+        self.configure_workflow()
+        event = dict(key="event-42", dry_run=False)
+        assignment = self.home / "assignment.json"
+        with self.daemon():
+            self.enqueue(401, auth=False, **event)
+            self.enqueue(400, dry_run=False)
+            self.enqueue(422, issue="missing")
+            preview = self.enqueue(200)
+            self.assertFalse(preview["applied"])
+            self.assertTrue(preview["would_add_label"])
+            self.assertFalse(assignment.exists())
+            self.enqueue(503, **event)
+            saved = json.loads(assignment.read_text())
+            self.assertEqual(saved["label"], "lambe:review")
+            self.assertTrue(saved["receipt"])
+
+        with self.daemon():
+            receipt = self.enqueue(200, **event)
+            self.assertTrue(receipt["applied"])
+            self.assertEqual(receipt["receipt_id"], saved["receipt"])
+            self.assertEqual(self.enqueue(200, **event), receipt)
+            self.enqueue(409, issue="demo-2", **event)
+            self.assertFalse(self.enqueue(200)["would_add_label"])
+        self.assertEqual((self.home / "writes").read_text().splitlines(), ["demo-1"])
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["tracker"]:
+        tracker()
+    else:
+        unittest.main(verbosity=2)

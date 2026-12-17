@@ -194,8 +194,14 @@ func (l *Loop) discoverLegacy(ctx context.Context) error {
 		if issue.Assignee != l.recoveryActor || issue.Metadata[tracker.MetaKind] != "" {
 			continue
 		}
-		if _, exists := l.recovery[issue.ID]; exists {
+		// A previous pass may have yielded before this tick dispatched new work.
+		if _, exists := l.recovery[issue.ID]; exists || l.sessions[issue.ID] != nil {
 			continue
+		}
+		// Each checkpoint syncs both file and directory. Leave recoveryScan
+		// set so the next tick can continue after the last durable claim.
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		// An older installation cannot safely reconstruct a missing conversation.
 		saved := checkpoint{Version: 1, Phase: checkpointLegacy, Issue: issue, Workflow: l.Loader.Current(), Key: issue.ID, BlockedSince: time.Now()}

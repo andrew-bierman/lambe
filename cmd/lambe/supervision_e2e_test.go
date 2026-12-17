@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andrew-bierman/lambe/internal/daemon"
 	"github.com/andrew-bierman/lambe/internal/symphony"
 	"github.com/andrew-bierman/lambe/internal/tracker"
 )
@@ -334,5 +335,36 @@ func TestE2EDaemonRestartPreservesHistoryWithoutDuplicateDispatch(t *testing.T) 
 				t.Fatalf("lambe status after restart: %v: %s", err, out)
 			}
 		})
+	}
+}
+
+// A completed agent turn is insufficient until an independent check passes.
+// Hold the gate red until we have observed the claim in the real tracker.
+func TestE2ERejectedGateKeepsClaimUntilRetryPasses(t *testing.T) {
+	t.Parallel()
+	rig := newSupervisionRig(t, `test -f done.txt && { test -f "$LAMBE_FAKE_DIR/approved" || { echo awaiting-approval; exit 1; }; }`, "LAMBE_FAKE_QUIET=0s")
+	cmd := rig.start("gate")
+	rig.waitFor(300*time.Second, time.Second, "persisted gate rejection", func() bool {
+		files, err := filepath.Glob(filepath.Join(rig.root, "state", "gates", "*.jsonl"))
+		if err != nil || len(files) != 1 {
+			return false
+		}
+		records, err := daemon.ReadGateRejections(files[0], time.Time{})
+		return err == nil && len(records) > 0 && records[0].Issue == rig.issueID &&
+			strings.Contains(records[0].Output, "awaiting-approval")
+	})
+	claims, err := rig.local.Dispatchable(t.Context(), tracker.DispatchQuery{
+		IDs: []string{rig.issueID}, Statuses: []tracker.Status{tracker.StatusInProgress},
+	})
+	if err != nil || len(claims) != 1 || claims[0].Assignee == "" {
+		t.Fatalf("expected a claimed task after rejection, got %+v, err=%v", claims, err)
+	}
+	if err := os.WriteFile(filepath.Join(rig.root, "fake", "approved"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rig.waitClosed(300 * time.Second)
+	stopDaemon(t, cmd)
+	if pids, _ := rig.spawns(); len(pids) < 2 {
+		t.Fatalf("task closed without retrying the rejected attempt: %d prompts", len(pids))
 	}
 }

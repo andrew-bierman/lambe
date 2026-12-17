@@ -260,3 +260,24 @@ func TestClientLifecycleAccessors(t *testing.T) {
 	}
 	<-c.Done()
 }
+
+// A child can close stdout before stdin. Reproduce the interval deterministically
+// by keeping the command reader alive until the client shuts down.
+func TestClientNotifyAfterOutputEOF(t *testing.T) {
+	c, err := pi.StartClient(pi.ClientOptions{
+		Path: "sh",
+		Args: []string{"-c", "exec 1>&-; while read -r line; do :; done"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close(context.WithoutCancel(t.Context()), time.Second) })
+	select {
+	case <-c.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("client missed stdout EOF")
+	}
+	if err := c.Notify(pi.Command{Type: pi.CmdAbort}); err == nil {
+		t.Fatal("notification accepted after the RPC stream ended")
+	}
+}
