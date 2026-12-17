@@ -376,6 +376,33 @@ func TestInitNonInteractiveWithoutTracker(t *testing.T) {
 	if !strings.Contains(out.String(), "bd init") {
 		t.Errorf("output should tell the user to run bd init:\n%s", out.String())
 	}
+	if _, err := os.Stat(filepath.Join(project, ".beads")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf(".beads must not be created when no tracker exists, stat err = %v", err)
+	}
+	if strings.Contains(out.String(), "re-run `lambe init`") {
+		t.Errorf("output must not advise re-running lambe init:\n%s", out.String())
+	}
+}
+
+func TestInitWithoutBDAdviceDoesNotSuggestRerunInit(t *testing.T) {
+	isolatedConfigDir(t)
+	t.Setenv("PATH", "")
+	project := t.TempDir()
+	t.Chdir(project)
+
+	var out bytes.Buffer
+	if err := runInit(nil, strings.NewReader(""), &out); err != nil {
+		t.Fatalf("runInit: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(project, ".beads")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf(".beads must not be created when no tracker exists, stat err = %v", err)
+	}
+	if strings.Contains(out.String(), "re-run `lambe init`") {
+		t.Errorf("output must not advise re-running lambe init:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "bd init") || !strings.Contains(out.String(), "lambe doctor") {
+		t.Errorf("output should advise running bd init then lambe doctor:\n%s", out.String())
+	}
 }
 
 func TestDaemonOptionsGateClosesOwnClaim(t *testing.T) {
