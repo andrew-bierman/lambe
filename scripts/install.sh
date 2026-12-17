@@ -16,6 +16,8 @@ set -eu
 
 (
 install_dir=${LAMBE_INSTALL_DIR:-$HOME/.local/bin}
+api_url=${LAMBE_API_URL:-https://api.github.com/repos/andrew-bierman/lambe/releases/latest}
+releases_url=${LAMBE_RELEASES_URL:-https://github.com/andrew-bierman/lambe/releases}
 
 version=${LAMBE_VERSION:-}
 if [ -z "$version" ]; then
@@ -23,8 +25,19 @@ if [ -z "$version" ]; then
   if [ "${LAMBE_PRIVATE_RELEASE:-0}" = 1 ]; then
     version=$(gh release view --repo andrew-bierman/lambe --json tagName --jq .tagName)
   else
-    version=$(curl -fsSL https://api.github.com/repos/andrew-bierman/lambe/releases/latest |
-      sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+    if [ -n "${GITHUB_TOKEN:-}" ]; then
+      version=$(curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" "$api_url" 2>/dev/null |
+        sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)
+    else
+      version=$(curl -fsSL "$api_url" 2>/dev/null |
+        sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)
+    fi
+    if [ -z "$version" ]; then
+      # Fall back to the web redirect when api.github.com rate-limits or fails.
+      latest_url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$releases_url/latest" 2>/dev/null || true)
+      version=$(printf '%s\n' "$latest_url" |
+        sed -n 's|.*/releases/tag/\([^/?#]*\).*|\1|p' | head -n 1)
+    fi
   fi
   if [ -z "$version" ]; then
     printf 'install.sh: could not resolve the latest release; set LAMBE_VERSION\n' >&2
@@ -56,7 +69,7 @@ case "$(uname -m)" in
 esac
 
 archive="lambe_${version}_${os}_${arch}.tar.gz"
-base="https://github.com/andrew-bierman/lambe/releases/download/v$version"
+base="$releases_url/download/v$version"
 
 tmp_dir=$(mktemp -d)
 staged=
