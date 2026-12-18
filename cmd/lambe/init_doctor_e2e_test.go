@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/andrew-bierman/lambe/internal/gate"
 )
 
 func TestInitAndDoctorMissingTrackerE2E(t *testing.T) {
@@ -19,7 +21,10 @@ func TestInitAndDoctorMissingTrackerE2E(t *testing.T) {
 	}
 
 	home := t.TempDir()
-	repoDir := t.TempDir()
+	repoDir := filepath.Join(t.TempDir(), "my project")
+	if err := os.MkdirAll(repoDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
 	if out, err := exec.Command("git", "init", repoDir).CombinedOutput(); err != nil { // #nosec G204 -- fixed git init in t.TempDir.
 		t.Fatalf("git init: %v\n%s", err, out)
 	}
@@ -75,9 +80,17 @@ func TestInitAndDoctorMissingTrackerE2E(t *testing.T) {
 	if out, err := bdInit.CombinedOutput(); err != nil {
 		t.Fatalf("bd init: %v\n%s", err, out)
 	}
-	gateCmd := strings.TrimSpace(strings.SplitN(gateLine, "#", 2)[0])
+	gateCmd := strings.TrimSpace(strings.SplitN(gateLine, "   #", 2)[0])
 	if out, err := exec.Command("sh", "-c", gateCmd).CombinedOutput(); err != nil { // #nosec G204 -- literal next-step command printed by lambe init in t.TempDir.
 		t.Fatalf("printed gate command %q failed: %v\n%s", gateCmd, err, out)
+	}
+	gatePath := filepath.Join(repoDir, ".beads", "formulas", "gate.formula.toml")
+	spec, err := gate.ParseSpecFile(gatePath)
+	if err != nil {
+		t.Fatalf("ParseSpecFile(%s): %v", gatePath, err)
+	}
+	if gateOut, gateErr := exec.Command("sh", "-c", spec.Config.Command).CombinedOutput(); gateErr == nil { // #nosec G204 -- literal starter gate command from lambe init.
+		t.Fatalf("starter gate command %q exited 0, want non-zero fail-closed exit:\n%s", spec.Config.Command, gateOut)
 	}
 
 	doctorAfterCmd := exec.Command(binPath, "doctor", "--json") // #nosec G204 -- test binary built above.

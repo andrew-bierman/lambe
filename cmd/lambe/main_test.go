@@ -15,6 +15,7 @@ import (
 
 	"github.com/andrew-bierman/lambe/internal/config"
 	"github.com/andrew-bierman/lambe/internal/daemon"
+	"github.com/andrew-bierman/lambe/internal/gate"
 	"github.com/andrew-bierman/lambe/internal/symphony"
 	"github.com/andrew-bierman/lambe/internal/tracker"
 )
@@ -402,6 +403,36 @@ func TestInitWithoutBDAdviceDoesNotSuggestRerunInit(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "bd init") || !strings.Contains(out.String(), "lambe doctor") {
 		t.Errorf("output should advise running bd init then lambe doctor:\n%s", out.String())
+	}
+}
+
+func TestInitPrintedStarterGateFailsClosedAndHandlesSpaces(t *testing.T) {
+	isolatedConfigDir(t)
+	project := filepath.Join(t.TempDir(), "repo with spaces")
+	if err := os.MkdirAll(project, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(project)
+
+	var out bytes.Buffer
+	if err := runInit([]string{"-non-interactive"}, strings.NewReader(""), &out); err != nil {
+		t.Fatalf("runInit: %v", err)
+	}
+	gateLine := extractLineContaining(out.String(), "gate.formula.toml")
+	if gateLine == "" {
+		t.Fatalf("missing gate.formula.toml next step:\n%s", out.String())
+	}
+	gateCmd := strings.TrimSpace(strings.SplitN(gateLine, "   #", 2)[0])
+	if cmdOut, err := exec.Command("sh", "-c", gateCmd).CombinedOutput(); err != nil { // #nosec G204 -- literal next-step command printed by lambe init in t.TempDir.
+		t.Fatalf("printed gate command %q failed: %v\n%s", gateCmd, err, cmdOut)
+	}
+	gatePath := filepath.Join(project, ".beads", "formulas", "gate.formula.toml")
+	spec, err := gate.ParseSpecFile(gatePath)
+	if err != nil {
+		t.Fatalf("ParseSpecFile(%s): %v", gatePath, err)
+	}
+	if cmdOut, err := exec.Command("sh", "-c", spec.Config.Command).CombinedOutput(); err == nil { // #nosec G204 -- literal starter gate command from lambe init.
+		t.Fatalf("starter gate command %q exited 0, want non-zero fail-closed exit:\n%s", spec.Config.Command, cmdOut)
 	}
 }
 
