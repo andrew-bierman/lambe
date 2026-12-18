@@ -572,8 +572,9 @@ func runInit(args []string, in io.Reader, out io.Writer) error {
 
 	say(out, "\nnext steps:\n")
 	if !found {
-		say(out, "  cd %s && bd init   # create the tracker `lambe init` could not find\n", absTracker)
-		say(out, "  mkdir -p %s && printf '[gate]\\ntype = \"shell\"\\ncommand = \"true\"\\n' > %s/gate.formula.toml   # replace \"true\" with your test/check command; all gates apply to every task\n", formulaDir, formulaDir)
+		gatePath := filepath.Join(formulaDir, "gate.formula.toml")
+		say(out, "  cd %s && bd init   # create the tracker `lambe init` could not find\n", shellQuote(absTracker))
+		say(out, "  mkdir -p %s && printf \"[gate]\\ntype = \\\"shell\\\"\\ncommand = \\\"echo 'lambe: replace this gate with your test/check command' >&2; exit 1\\\"\\n\" > %s   # fail-closed starter gate; replace with your test/check command (all gates apply to every task)\n", shellQuote(formulaDir), shellQuote(gatePath))
 	}
 	say(out, "  edit %s to taste (prompt, hooks, gates)\n", workflowDst)
 	if found {
@@ -589,6 +590,10 @@ func runInit(args []string, in io.Reader, out io.Writer) error {
 	}
 	say(out, "  lambe status   # print the morning report\n")
 	return nil
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func writeInitFile(path, contents string) error {
