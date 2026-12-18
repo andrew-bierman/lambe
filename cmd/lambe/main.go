@@ -573,12 +573,11 @@ func runInit(args []string, in io.Reader, out io.Writer) error {
 	say(out, "\nnext steps:\n")
 	if !found {
 		say(out, "  cd %s && bd init   # create the tracker `lambe init` could not find\n", absTracker)
+		say(out, "  mkdir -p %s && printf '[gate]\\ntype = \"shell\"\\ncommand = \"true\"\\n' > %s/gate.formula.toml   # replace \"true\" with your test/check command; all gates apply to every task\n", formulaDir, formulaDir)
 	}
 	say(out, "  edit %s to taste (prompt, hooks, gates)\n", workflowDst)
 	if found {
 		say(out, "  add a [gate] completion check to %s (or a separate formula); all gates apply to every task\n", formulaDst)
-	} else {
-		say(out, "  add a formula with a [gate] completion check under %s; all gates apply to every task\n", formulaDir)
 	}
 	say(out, "  configure the gate before starting: existing ready issues are dispatched automatically; the starter trigger is disabled\n")
 	say(out, "  lambe doctor   # check config, the task store, the agent, and stall risks\n")
@@ -689,13 +688,13 @@ func maybeInitTracker(dir string, nonInteractive bool, in io.Reader, out io.Writ
 	bd, err := exec.LookPath("bd")
 	if err != nil {
 		say(out, "no .beads tracker found at or above %s and no `bd` on PATH.\n", dir)
-		say(out, "install beads (https://beads.direct) and run `bd init` there, then run `lambe doctor`.\n")
+		say(out, "install beads (https://beads.direct) and run `bd init` there, add a [gate] formula, then run `lambe doctor`.\n")
 		return dir, false, nil
 	}
 	say(out, "no .beads tracker found at or above %s.\ninitialize one now with `%s init`? [y/N] ", dir, bd)
 	line, err := bufio.NewReader(in).ReadString('\n')
 	if err != nil && line == "" {
-		say(out, "\nno answer (stdin is not a terminal); run `bd init` in %s, then run `lambe doctor`, or pass -non-interactive\n", dir)
+		say(out, "\nno answer (stdin is not a terminal); run `bd init` in %s, add a [gate] formula, then run `lambe doctor`, or pass -non-interactive\n", dir)
 		return dir, false, nil
 	}
 	answer := strings.ToLower(strings.TrimSpace(line))
