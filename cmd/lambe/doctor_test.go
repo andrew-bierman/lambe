@@ -41,6 +41,7 @@ func newDoctorFixture(t *testing.T, extraConfig string) *doctorFixture {
 	}
 	gateTOML := "formula = \"g\"\nversion = 1\ntype = \"workflow\"\n[gate]\ntype = \"shell\"\ncommand = \"true\"\n"
 	must(t, os.WriteFile(filepath.Join(formulas, "g.formula.toml"), []byte(gateTOML), 0o600))
+	must(t, os.WriteFile(filepath.Join(tracker, ".beads", "metadata.json"), []byte("{}"), 0o600))
 	must(t, os.WriteFile(filepath.Join(tracker, "WORKFLOW.md"), []byte(workflowTemplate), 0o600))
 	cfgPath := filepath.Join(dir, "config.yaml")
 	yaml := "harness: acp\nacp:\n  command: [\"sh\"]\nworkflow_path: " + filepath.Join(tracker, "WORKFLOW.md") +
@@ -167,6 +168,26 @@ func TestDoctorFlagsBrokenPieces(t *testing.T) {
 			t.Errorf("%s = %q, want fail (all: %v)", name, got[name], got)
 		}
 	}
+}
+
+func TestDoctorRejectsStubBeadsDir(t *testing.T) {
+	t.Parallel()
+	f := newDoctorFixture(t, "")
+	must(t, os.Remove(filepath.Join(f.tracker, ".beads", "metadata.json")))
+
+	results := diagnose(context.Background(), f.env, f.configPath)
+	for _, r := range results {
+		if r.Name == "tracker" {
+			if r.Status != statusFail {
+				t.Fatalf("tracker status = %q, want fail (%+v)", r.Status, r)
+			}
+			if !strings.Contains(r.Fix, "bd init") {
+				t.Errorf("tracker fix = %q, want bd init guidance", r.Fix)
+			}
+			return
+		}
+	}
+	t.Fatalf("missing tracker result in %+v", results)
 }
 
 // holdLock takes the daemon's exclusive state lock the way the daemon does.
@@ -461,6 +482,9 @@ func TestCheckBDLatency(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, ".beads"), 0o750); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(dir, ".beads", "metadata.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cfg := &config.Config{Trackers: []config.Tracker{{Name: "hub", Path: dir}}}
 	env := func(listD, metaD time.Duration, err error) doctorEnv {
 		return doctorEnv{
@@ -507,6 +531,9 @@ func TestCheckBDLatency(t *testing.T) {
 func TestCheckBDLatencySkipsServerMode(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, ".beads"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".beads", "metadata.json"), []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, ".beads", "metadata.json"), []byte(`{"dolt_mode":"server"}`), 0o600); err != nil {

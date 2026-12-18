@@ -548,16 +548,18 @@ func runInit(args []string, in io.Reader, out io.Writer) error {
 	}
 
 	formulaDir := filepath.Join(absTracker, formulaSubdir, "formulas")
-	if err := os.MkdirAll(formulaDir, 0o750); err != nil {
-		return fmt.Errorf("create formulas directory: %w", err)
-	}
 	formulaDst := filepath.Join(formulaDir, "keep-tests-green.formula.toml")
-	if _, err := os.Stat(formulaDst); err == nil {
-		say(out, "kept existing %s\n", formulaDst)
-	} else if err := writeInitFile(formulaDst, formulaTemplate); err != nil {
-		return fmt.Errorf("write starter formula: %w", err)
-	} else {
-		say(out, "wrote %s\n", formulaDst)
+	if found {
+		if err := os.MkdirAll(formulaDir, 0o750); err != nil {
+			return fmt.Errorf("create formulas directory: %w", err)
+		}
+		if _, err := os.Stat(formulaDst); err == nil {
+			say(out, "kept existing %s\n", formulaDst)
+		} else if err := writeInitFile(formulaDst, formulaTemplate); err != nil {
+			return fmt.Errorf("write starter formula: %w", err)
+		} else {
+			say(out, "wrote %s\n", formulaDst)
+		}
 	}
 
 	if err := os.MkdirAll(filepath.Dir(configPath), 0o750); err != nil {
@@ -570,10 +572,14 @@ func runInit(args []string, in io.Reader, out io.Writer) error {
 
 	say(out, "\nnext steps:\n")
 	if !found {
-		say(out, "  cd %s && bd init   # create the tracker `lambe init` could not find\n", absTracker)
+		gatePath := filepath.Join(formulaDir, "gate.formula.toml")
+		say(out, "  cd %s && bd init   # create the tracker `lambe init` could not find\n", shellQuote(absTracker))
+		say(out, "  mkdir -p %s && printf \"[gate]\\ntype = \\\"shell\\\"\\ncommand = \\\"echo 'lambe: replace this gate with your test/check command' >&2; exit 1\\\"\\n\" > %s   # fail-closed starter gate; replace with your test/check command (all gates apply to every task)\n", shellQuote(formulaDir), shellQuote(gatePath))
 	}
 	say(out, "  edit %s to taste (prompt, hooks, gates)\n", workflowDst)
-	say(out, "  add a [gate] completion check to %s (or a separate formula); all gates apply to every task\n", formulaDst)
+	if found {
+		say(out, "  add a [gate] completion check to %s (or a separate formula); all gates apply to every task\n", formulaDst)
+	}
 	say(out, "  configure the gate before starting: existing ready issues are dispatched automatically; the starter trigger is disabled\n")
 	say(out, "  lambe doctor   # check config, the task store, the agent, and stall risks\n")
 	say(out, "  lambe service install   # keep the daemon alive across crashes and reboots (or: lambe run)\n")
@@ -584,6 +590,10 @@ func runInit(args []string, in io.Reader, out io.Writer) error {
 	}
 	say(out, "  lambe status   # print the morning report\n")
 	return nil
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func writeInitFile(path, contents string) error {
@@ -683,13 +693,13 @@ func maybeInitTracker(dir string, nonInteractive bool, in io.Reader, out io.Writ
 	bd, err := exec.LookPath("bd")
 	if err != nil {
 		say(out, "no .beads tracker found at or above %s and no `bd` on PATH.\n", dir)
-		say(out, "install beads (https://beads.direct) and run `bd init` there, then re-run `lambe init`.\n")
+		say(out, "install beads (https://beads.direct) and run `bd init` there, add a [gate] formula, then run `lambe doctor`.\n")
 		return dir, false, nil
 	}
 	say(out, "no .beads tracker found at or above %s.\ninitialize one now with `%s init`? [y/N] ", dir, bd)
 	line, err := bufio.NewReader(in).ReadString('\n')
 	if err != nil && line == "" {
-		say(out, "\nno answer (stdin is not a terminal); run `bd init` in %s, then re-run `lambe init`, or pass -non-interactive\n", dir)
+		say(out, "\nno answer (stdin is not a terminal); run `bd init` in %s, add a [gate] formula, then run `lambe doctor`, or pass -non-interactive\n", dir)
 		return dir, false, nil
 	}
 	answer := strings.ToLower(strings.TrimSpace(line))
