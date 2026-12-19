@@ -223,11 +223,12 @@ Lambe is named for Lambeosaurus, a dinosaur whose hollow crest may have amplifie
 | [State API](docs/api/state-api.md) | The versioned local JSON contract |
 | [Multiple machines](docs/MULTI-MACHINE.md) | Sharing one tracker across hosts |
 | [Releasing](docs/RELEASING.md) | How releases are cut and versioned |
+| [Roadmap](ROADMAP.md) | Current milestones and open directions |
 | [Changelog](CHANGELOG.md) | Release notes |
 
 ## Contributing
 
-Run `scripts/e2e` on Linux or macOS with Python 3.9+ and the Go version in `mise.toml`. The suite builds Lambe, checks setup and missing-gate diagnostics, starts its loopback state API, previews a workflow assignment and recovers a lost tracker response after restart. A disposable command tracker records each write. No Beads installation, credentials or agent is needed.
+Run `scripts/e2e` on Linux or macOS with Python 3.9+ and the Go version in `mise.toml`. The suite builds Lambe and exercises the installer script, setup and missing-gate diagnostics, CLI exit codes, config and state discovery, the README snapshot TUI in a real PTY, loopback state API recovery, and MCP server startup. Real Beads-backed walkthrough flows also run automatically when `bd` is on `PATH` (or required when `LAMBE_TEST_BD=1`); without `bd`, those cases skip and no Beads installation, credentials or agent is needed.
 
 Issues and pull requests are welcome. Start with
 [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately, as

@@ -326,6 +326,25 @@ func slicesContains(list []string, s string) bool {
 	return false
 }
 
+func TestInitStopsAncestorWalkAtHome(t *testing.T) {
+	outer := t.TempDir()
+	fakeBeadsStore(t, outer)
+	home := filepath.Join(outer, "isolated-home")
+	project := filepath.Join(home, "repo")
+	mustNil(t, os.MkdirAll(project, 0o750))
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Chdir(project)
+
+	var out bytes.Buffer
+	if err := runInit([]string{"--project", "--non-interactive"}, strings.NewReader(""), &out); err != nil {
+		t.Fatalf("runInit escaped $HOME into outer Beads store: %v\n%s", err, out.String())
+	}
+	if _, err := os.Stat(filepath.Join(project, ".lambe", "config.yaml")); err != nil {
+		t.Fatalf("expected project config in %s: %v", project, err)
+	}
+}
+
 func TestInitInteractiveConfirmationAdoptsNonHomeAncestor(t *testing.T) {
 	isolatedConfigDir(t)
 	home := t.TempDir()
@@ -360,7 +379,8 @@ func TestInitTrackerFlagRequiresBeadsDir(t *testing.T) {
 
 func TestInitNonInteractiveWithoutTracker(t *testing.T) {
 	home := isolatedConfigDir(t)
-	project := t.TempDir()
+	project := filepath.Join(home, "project")
+	mustNil(t, os.MkdirAll(project, 0o750))
 	t.Chdir(project)
 
 	var out bytes.Buffer
@@ -386,9 +406,10 @@ func TestInitNonInteractiveWithoutTracker(t *testing.T) {
 }
 
 func TestInitWithoutBDAdviceDoesNotSuggestRerunInit(t *testing.T) {
-	isolatedConfigDir(t)
+	home := isolatedConfigDir(t)
 	t.Setenv("PATH", "")
-	project := t.TempDir()
+	project := filepath.Join(home, "project")
+	mustNil(t, os.MkdirAll(project, 0o750))
 	t.Chdir(project)
 
 	var out bytes.Buffer
@@ -407,8 +428,8 @@ func TestInitWithoutBDAdviceDoesNotSuggestRerunInit(t *testing.T) {
 }
 
 func TestInitPrintedStarterGateFailsClosedAndHandlesSpaces(t *testing.T) {
-	isolatedConfigDir(t)
-	project := filepath.Join(t.TempDir(), "repo with spaces")
+	home := isolatedConfigDir(t)
+	project := filepath.Join(home, "repo with spaces")
 	if err := os.MkdirAll(project, 0o750); err != nil {
 		t.Fatal(err)
 	}
@@ -644,13 +665,15 @@ func TestDaemonOptionsUseConfiguredIdentity(t *testing.T) {
 }
 
 func TestInitWithoutTerminalDoesNotFailOnPrompt(t *testing.T) {
-	isolatedConfigDir(t)
+	home := isolatedConfigDir(t)
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "bd"), []byte("#!/bin/sh\n"), 0o700); err != nil { //nolint:gosec // G306: test stub must be executable.
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
-	t.Chdir(t.TempDir())
+	project := filepath.Join(home, "project")
+	mustNil(t, os.MkdirAll(project, 0o750))
+	t.Chdir(project)
 	var out bytes.Buffer
 	if err := runInit(nil, strings.NewReader(""), &out); err != nil {
 		t.Fatalf("runInit with closed stdin: %v", err)

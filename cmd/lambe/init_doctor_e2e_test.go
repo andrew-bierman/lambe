@@ -21,7 +21,7 @@ func TestInitAndDoctorMissingTrackerE2E(t *testing.T) {
 	}
 
 	home := t.TempDir()
-	repoDir := filepath.Join(t.TempDir(), "my project")
+	repoDir := filepath.Join(home, "my project")
 	if err := os.MkdirAll(repoDir, 0o750); err != nil {
 		t.Fatal(err)
 	}

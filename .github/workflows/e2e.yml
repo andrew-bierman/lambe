@@ -19,4 +19,23 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.5" # match mise.toml
-      - run: scripts/e2e
+      - name: Install bd
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          # Pinned release + checksum (published in the release's checksums.txt); bump together with ci.yml.
+          ver=1.3.4
+          sha=175c26904bde3ff9168d2282ff6b56f17b17f60c22fa5acb3dacc9fb3465303a
+          tarball="beads_${ver}_linux_amd64.tar.gz"
+          gh release download "v${ver}" --repo gastownhall/beads --pattern "$tarball" --dir "$RUNNER_TEMP"
+          echo "${sha}  ${RUNNER_TEMP}/${tarball}" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/${tarball}" -C "$RUNNER_TEMP" bd
+          mkdir -p "$HOME/.local/bin"
+          mv "${RUNNER_TEMP}/bd" "$HOME/.local/bin/bd"
+          "$HOME/.local/bin/bd" --version
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Run E2E suite
+        env:
+          LAMBE_TEST_BD: "1"
+        run: scripts/e2e

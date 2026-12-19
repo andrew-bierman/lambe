@@ -1,18 +1,79 @@
 #!/usr/bin/env python3
-"""Drive lambe run through the operator API and a disposable command tracker."""
+"""End-to-end tests for lambe: operator API recovery and QA walkthrough flows."""
 
 from contextlib import contextmanager
+import fcntl
+import hashlib
 import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
 import json
 import os
 from pathlib import Path
+import platform
+import pty
+import re
+import select
+import shutil
+import signal
+import socket
+import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
+import termios
+import threading
 import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+ANSI_CSI_FORWARD = re.compile(r"\x1b\[(\d*)C")
+ANSI_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+RELEASE_TEST_VERSION = "0.99.0"
+
+_SCRATCH = None
+_BUILD_ROOT = None
+_LAMBE_BIN = None
+_LAMBE_RELEASE_BIN = None
+_FAKEAGENT_BIN = None
+
+
+def setUpModule():
+    global _SCRATCH, _BUILD_ROOT, _LAMBE_BIN, _LAMBE_RELEASE_BIN, _FAKEAGENT_BIN
+    cache = Path.home() / ".cache" / "lambe-e2e"
+    cache.mkdir(parents=True, exist_ok=True)
+    _SCRATCH = tempfile.TemporaryDirectory(dir=cache)
+    _BUILD_ROOT = Path(_SCRATCH.name)
+    build_tmp = _BUILD_ROOT / "build-tmp"
+    build_tmp.mkdir()
+    build_env = dict(os.environ, TMPDIR=str(build_tmp))
+
+    _LAMBE_BIN = _BUILD_ROOT / "lambe"
+    _LAMBE_RELEASE_BIN = _BUILD_ROOT / "lambe-release"
+    _FAKEAGENT_BIN = _BUILD_ROOT / "fakeagent"
+
+    subprocess.run(
+        ["go", "build", "-p", "3", "-o", str(_LAMBE_BIN), "./cmd/lambe"],
+        cwd=ROOT, env=build_env, check=True,
+    )
+    subprocess.run(
+        [
+            "go", "build", "-p", "3",
+            "-ldflags", f"-X main.version=v{RELEASE_TEST_VERSION}",
+            "-o", str(_LAMBE_RELEASE_BIN), "./cmd/lambe",
+        ],
+        cwd=ROOT, env=build_env, check=True,
+    )
+    subprocess.run(
+        ["go", "build", "-p", "3", "-o", str(_FAKEAGENT_BIN), "./internal/harness/acp/fakeagent"],
+        cwd=ROOT, env=build_env, check=True,
+    )
+
+
+def tearDownModule():
+    if _SCRATCH is not None:
+        _SCRATCH.cleanup()
 
 
 def tracker():
@@ -45,22 +106,133 @@ def tracker():
     json.dump(dict(version=1, result=result), sys.stdout)
 
 
+def strip_ansi(text):
+    text = ANSI_CSI_FORWARD.sub(lambda m: " " * (int(m.group(1)) if m.group(1) else 1), text)
+    return ANSI_ESCAPE.sub("", text)
+
+
+def find_bd_binary():
+    found = shutil.which("bd")
+    if found:
+        return found
+    candidate = Path.home() / ".local" / "bin" / "bd"
+    if candidate.is_file() and os.access(candidate, os.X_OK):
+        return str(candidate)
+    return None
+
+
+def make_filtered_path(home, exclude=(), include_bins=()):
+    """Build a PATH excluding specified executables while keeping standard tools."""
+    excluded = set(exclude)
+    kept = []
+    for entry in os.environ.get("PATH", os.defpath).split(os.pathsep):
+        if not entry:
+            continue
+        p = Path(entry)
+        if any((p / name).exists() for name in excluded):
+            continue
+        if entry not in kept:
+            kept.append(entry)
+
+    shim_dir = home / ".e2e-shims"
+    shim_dir.mkdir(parents=True, exist_ok=True)
+    needed = ("sh", "git", "curl", "tar", "awk", "sed", "grep", "tr", "head",
+              "uname", "mktemp", "install", "mv", "mkdir", "rm", "sha256sum", "shasum")
+    search_path = os.pathsep.join(kept)
+    for name in needed:
+        if name in excluded or shutil.which(name, path=search_path):
+            continue
+        real = shutil.which(name)
+        if real:
+            link = shim_dir / name
+            if not link.exists():
+                link.symlink_to(real)
+    for extra in include_bins:
+        src = Path(extra)
+        link = shim_dir / src.name
+        if not link.exists():
+            link.symlink_to(src)
+    return os.pathsep.join([str(shim_dir)] + kept)
+
+
+def release_platform():
+    sys_name = platform.system()
+    if sys_name == "Darwin":
+        os_name = "darwin"
+    elif sys_name == "Linux":
+        os_name = "linux"
+    else:
+        return None, None
+    machine = platform.machine().lower()
+    if machine in ("arm64", "aarch64"):
+        arch = "arm64"
+    elif machine in ("x86_64", "amd64"):
+        arch = "amd64"
+    else:
+        return None, None
+    return os_name, arch
+
+
+def build_tar_gz(member_name, source_path):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        data = source_path.read_bytes()
+        info = tarfile.TarInfo(name=member_name)
+        info.size = len(data)
+        info.mode = 0o755
+        tf.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+@contextmanager
+def local_http_server(routes):
+    """Serve static/dynamic HTTP responses on loopback for hermetic E2E tests."""
+    class Handler(BaseHTTPRequestHandler):
+        def _handle(self, send_body):
+            entry = routes.get(self.path)
+            if entry is None:
+                self.send_response(404)
+                self.end_headers()
+                return
+            status, headers, body = entry
+            self.send_response(status)
+            for k, v in headers.items():
+                self.send_header(k, v)
+            if body is not None:
+                self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if send_body and body:
+                self.wfile.write(body)
+
+        def do_GET(self):
+            self._handle(True)
+
+        def do_HEAD(self):
+            self._handle(False)
+
+        def log_message(self, format, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        host, port = server.server_address
+        yield f"http://{host}:{port}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
 class Operator(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cache = Path.home() / ".cache" / "lambe-e2e"
-        cache.mkdir(parents=True, exist_ok=True)
-        scratch = tempfile.TemporaryDirectory(dir=cache)
-        cls.addClassCleanup(scratch.cleanup)
-        cls.root = Path(scratch.name)
-        cls.binary = cls.root / "lambe"
-        subprocess.run(
-            ["go", "build", "-p", "3", "-o", cls.binary, "./cmd/lambe"],
-            cwd=ROOT, env=dict(os.environ, TMPDIR=scratch.name), check=True,
-        )
+        cls.root = _BUILD_ROOT
+        cls.binary = _LAMBE_BIN
 
     def setUp(self):
-        self.home = self.root / self._testMethodName
+        self.home = self.root / f"operator-{self._testMethodName}"
         self.home.mkdir()
         self.env = dict(HOME=str(self.home), TMPDIR=str(self.home), PATH=os.defpath,
                         LAMBE_STATE_DIR=str(self.home / "state"))
@@ -227,6 +399,629 @@ stateapi:
             self.enqueue(409, issue="demo-2", **event)
             self.assertFalse(self.enqueue(200)["would_add_label"])
         self.assertEqual((self.home / "writes").read_text().splitlines(), ["demo-1"])
+
+
+class Walkthrough(unittest.TestCase):
+    """Codify the QA walkthrough flows tracked in GitHub issue #173."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.root = _BUILD_ROOT
+        cls.binary = _LAMBE_BIN
+        cls.release_binary = _LAMBE_RELEASE_BIN
+        cls.fakeagent = _FAKEAGENT_BIN
+
+    def setUp(self):
+        self.home = self.root / f"walkthrough-{self._testMethodName}"
+        self.home.mkdir()
+        self.tmp = self.home / "tmp"
+        self.tmp.mkdir()
+        self.state_dir = self.home / "state"
+
+    def base_env(self, *, path, extra=None):
+        env = dict(
+            HOME=str(self.home),
+            XDG_CONFIG_HOME=str(self.home / ".config"),
+            TMPDIR=str(self.tmp),
+            PATH=path,
+            LAMBE_STATE_DIR=str(self.state_dir),
+            GIT_AUTHOR_NAME="Lambe E2E",
+            GIT_AUTHOR_EMAIL="lambe-e2e@example.com",
+            GIT_COMMITTER_NAME="Lambe E2E",
+            GIT_COMMITTER_EMAIL="lambe-e2e@example.com",
+        )
+        if extra:
+            env.update(extra)
+        return env
+
+    def run_cli(self, *args, cwd=None, env=None, expected=0, stdin_data=None, timeout=30):
+        result = subprocess.run(
+            [str(self.binary), *args],
+            cwd=cwd or self.home,
+            env=env,
+            input=stdin_data,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            stdin=None if stdin_data is not None else subprocess.DEVNULL,
+        )
+        if expected is not None:
+            self.assertEqual(
+                result.returncode, expected,
+                f"lambe {' '.join(args)}: got exit {result.returncode}, want {expected}\n"
+                f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}",
+            )
+        return result
+
+    def require_bd(self):
+        bd = find_bd_binary()
+        if bd is None:
+            if os.environ.get("LAMBE_TEST_BD") == "1":
+                self.fail("LAMBE_TEST_BD=1 but bd was not found on PATH")
+            self.skipTest("bd not on PATH; install bd or set LAMBE_TEST_BD=1")
+        return bd
+
+    # Flow 1: Install
+    def test_1_install_one_liner_and_api_fallback(self):
+        if not shutil.which("curl"):
+            self.skipTest("curl not available")
+        os_name, arch = release_platform()
+        if not os_name or not arch:
+            self.skipTest("unsupported platform for install.sh")
+
+        tag = f"v{RELEASE_TEST_VERSION}"
+        archive_name = f"lambe_{RELEASE_TEST_VERSION}_{os_name}_{arch}.tar.gz"
+        archive_bytes = build_tar_gz("lambe", self.release_binary)
+        checksum = hashlib.sha256(archive_bytes).hexdigest()
+        checksums = f"{checksum}  {archive_name}\n".encode()
+        install_script = (ROOT / "scripts" / "install.sh").read_bytes()
+
+        # Find an unused closed port to simulate api.github.com being unreachable.
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            closed_port = sock.getsockname()[1]
+
+        cases = [
+            ("api_ok", 200, json.dumps({"tag_name": tag}).encode(), None),
+            ("api_403_blocked", 403, b'{"message":"API rate limit exceeded"}', None),
+            ("api_unreachable", 200, b"{}", f"http://127.0.0.1:{closed_port}/api/releases/latest"),
+        ]
+
+        for name, api_status, api_body, api_url_override in cases:
+            with self.subTest(case=name):
+                case_home = self.home / name
+                case_home.mkdir()
+                case_tmp = case_home / "tmp"
+                case_tmp.mkdir()
+                routes = {
+                    "/scripts/install.sh": (200, {"Content-Type": "text/plain"}, install_script),
+                    "/api/releases/latest": (api_status, {"Content-Type": "application/json"}, api_body),
+                    "/releases/latest": (302, {"Location": f"/releases/tag/{tag}"}, b""),
+                    f"/releases/tag/{tag}": (200, {"Content-Type": "text/plain"}, b"ok"),
+                    f"/releases/download/{tag}/{archive_name}": (200, {"Content-Type": "application/gzip"}, archive_bytes),
+                    f"/releases/download/{tag}/checksums.txt": (200, {"Content-Type": "text/plain"}, checksums),
+                }
+                with local_http_server(routes) as base_url:
+                    path = make_filtered_path(case_home, exclude=("cosign",))
+                    env = dict(
+                        HOME=str(case_home),
+                        TMPDIR=str(case_tmp),
+                        PATH=path,
+                        LAMBE_API_URL=api_url_override or f"{base_url}/api/releases/latest",
+                        LAMBE_RELEASES_URL=f"{base_url}/releases",
+                        LAMBE_PRIVATE_RELEASE="0",
+                    )
+                    # Resolve the release tag via the same /releases/latest redirect.
+                    redirect = subprocess.run(
+                        ["curl", "-fsSLI", "-o", os.devnull, "-w", "%{url_effective}", f"{base_url}/releases/latest"],
+                        env=env, capture_output=True, text=True, check=True, timeout=15,
+                    )
+                    redirected_tag = redirect.stdout.strip().rsplit("/releases/tag/", 1)[-1]
+                    self.assertEqual(redirected_tag, tag)
+
+                    # Run the README one-liner pattern: curl -fsSL ... | sh
+                    install_res = subprocess.run(
+                        ["sh", "-c", 'curl -fsSL "$1" | sh', "_", f"{base_url}/scripts/install.sh"],
+                        cwd=case_home, env=env, capture_output=True, text=True, timeout=30,
+                    )
+                    self.assertEqual(
+                        install_res.returncode, 0,
+                        f"install.sh ({name}) failed:\nstdout:\n{install_res.stdout}\nstderr:\n{install_res.stderr}",
+                    )
+                    installed = case_home / ".local" / "bin" / "lambe"
+                    self.assertTrue(installed.is_file(), "installed binary missing from ~/.local/bin/lambe")
+                    ver_text = subprocess.run(
+                        [str(installed), "version"],
+                        cwd=case_home, env=env, capture_output=True, text=True, check=True, timeout=15,
+                    ).stdout.strip()
+                    ver_json = json.loads(subprocess.run(
+                        [str(installed), "version", "--json"],
+                        cwd=case_home, env=env, capture_output=True, text=True, check=True, timeout=15,
+                    ).stdout)
+                    self.assertEqual(ver_json["version"], redirected_tag)
+                    self.assertIn(redirected_tag, ver_text)
+
+    # Flow 2: First run without a tracker
+    def test_2_first_run_without_tracker(self):
+        repo = self.home / "repo"
+        repo.mkdir()
+        no_tools_path = make_filtered_path(self.home, exclude=("bd", "pi"))
+        env = self.base_env(path=no_tools_path)
+        subprocess.run(["git", "init", "-q", str(repo)], env=env, check=True, timeout=15)
+
+        # lambe doctor on fresh HOME: exit 1, fail config ... fix: run `lambe init`
+        doc_fresh = self.run_cli("doctor", cwd=repo, env=env, expected=1)
+        self.assertRegex(doc_fresh.stdout, r"fail\s+config")
+        self.assertIn("fix: run `lambe init`", doc_fresh.stdout)
+
+        # lambe status with no config: exit 1, message names bd init
+        status_fresh = self.run_cli("status", cwd=repo, env=env, expected=1)
+        self.assertIn("bd init", status_fresh.stderr)
+
+        # lambe init --project --non-interactive in empty git repo
+        init_res = self.run_cli("init", "--project", "--non-interactive", cwd=repo, env=env, expected=0)
+        self.assertTrue((repo / ".lambe" / "config.yaml").is_file())
+        self.assertTrue((repo / "WORKFLOW.md").is_file())
+        self.assertFalse((repo / ".beads").exists(), "init must not create an empty .beads directory")
+        self.assertIn("bd init", init_res.stdout)
+        gate_lines = [line for line in init_res.stdout.splitlines() if "gate.formula.toml" in line]
+        self.assertTrue(gate_lines, f"expected printable gate setup next step:\n{init_res.stdout}")
+
+        # Doctor afterward: tracker fails until bd init, harness fails when pi is missing
+        doc_after_init = self.run_cli("doctor", "--json", cwd=repo, env=env, expected=1)
+        checks = {c["name"]: c for c in json.loads(doc_after_init.stdout)}
+        self.assertNotEqual(checks["tracker"]["status"], "ok")
+        self.assertEqual(checks["bd"]["status"], "fail")
+        self.assertEqual(checks["harness"]["status"], "fail")
+
+        # Re-running init refuses to clobber existing config
+        rerun = self.run_cli("init", "--project", "--non-interactive", cwd=repo, env=env, expected=1)
+        self.assertIn("config already exists", rerun.stderr)
+
+        # With real bd available, follow the printed next steps and verify the
+        # tracker -> gates -> harness doctor progression and starter formula creation.
+        bd = find_bd_binary()
+        if bd is None:
+            if os.environ.get("LAMBE_TEST_BD") == "1":
+                self.fail("LAMBE_TEST_BD=1 but bd was not found on PATH")
+            return
+
+        with_bd_home = self.home / "with-bd"
+        with_bd_home.mkdir(exist_ok=True)
+        bd_only_path = make_filtered_path(with_bd_home, exclude=("bd", "pi"), include_bins=(bd,))
+        bd_env = self.base_env(path=bd_only_path)
+
+        subprocess.run(
+            [bd, "init", "--prefix", "walk", "--non-interactive"],
+            cwd=repo, env=bd_env, capture_output=True, text=True, check=True, timeout=60,
+        )
+
+        # After bd init (before adding a [gate]): tracker ok, gates fail, harness still fails (no pi)
+        doc_after_bd = self.run_cli("doctor", "--json", cwd=repo, env=bd_env, expected=1)
+        checks_bd = {c["name"]: c for c in json.loads(doc_after_bd.stdout)}
+        self.assertEqual(checks_bd["tracker"]["status"], "ok")
+        self.assertEqual(checks_bd["gates"]["status"], "fail")
+        self.assertEqual(checks_bd["harness"]["status"], "fail")
+
+        # Execute the printed gate next-step command from lambe init
+        gate_cmd = gate_lines[0].split("   #", 1)[0].strip()
+        subprocess.run(["sh", "-c", gate_cmd], cwd=repo, env=bd_env, check=True, timeout=15)
+        self.assertTrue((repo / ".beads" / "formulas" / "gate.formula.toml").is_file())
+
+        doc_after_gate = self.run_cli("doctor", "--json", cwd=repo, env=bd_env, expected=1)
+        checks_gate = {c["name"]: c for c in json.loads(doc_after_gate.stdout)}
+        self.assertEqual(checks_gate["tracker"]["status"], "ok")
+        self.assertEqual(checks_gate["gates"]["status"], "ok")
+        self.assertEqual(checks_gate["harness"]["status"], "fail")
+
+        # Also verify init inside a repo that already ran bd init writes the starter formula
+        repo2 = self.home / "repo-with-bd"
+        repo2.mkdir()
+        subprocess.run(["git", "init", "-q", str(repo2)], env=bd_env, check=True, timeout=15)
+        subprocess.run(
+            [bd, "init", "--prefix", "walk", "--non-interactive"],
+            cwd=repo2, env=bd_env, capture_output=True, text=True, check=True, timeout=60,
+        )
+        self.run_cli("init", "--project", "--non-interactive", cwd=repo2, env=bd_env, expected=0)
+        self.assertTrue((repo2 / ".lambe" / "config.yaml").is_file())
+        self.assertTrue((repo2 / "WORKFLOW.md").is_file())
+        self.assertTrue((repo2 / ".beads" / "formulas" / "keep-tests-green.formula.toml").is_file())
+
+    # Flow 3: First run with a real tracker
+    def test_3_first_run_with_real_tracker(self):
+        bd = self.require_bd()
+        repo = self.home / "repo"
+        repo.mkdir()
+        fake_dir = self.home / "fake"
+        fake_dir.mkdir()
+        ws_dir = self.home / "ws"
+        ws_dir.mkdir()
+
+        path = make_filtered_path(self.home, include_bins=(bd,))
+        env = self.base_env(path=path, extra={
+            "LAMBE_WORKSPACE_ROOT": str(ws_dir),
+            "LAMBE_FAKE_DIR": str(fake_dir),
+            "LAMBE_FAKE_QUIET": "20s",
+        })
+        subprocess.run(["git", "init", "-q", str(repo)], env=env, check=True, timeout=15)
+        subprocess.run(
+            [bd, "init", "--prefix", "walk", "--non-interactive"],
+            cwd=repo, env=env, capture_output=True, text=True, check=True, timeout=60,
+        )
+
+        # Add a [gate] running `true` and configure the in-tree ACP fakeagent harness.
+        formulas = repo / ".beads" / "formulas"
+        formulas.mkdir(parents=True, exist_ok=True)
+        (formulas / "verify.formula.toml").write_text('[gate]\ntype = "shell"\ncommand = "true"\n')
+        (repo / "WORKFLOW.md").write_text("---\n---\nWork on {{ issue }}\n")
+        lambe_dir = repo / ".lambe"
+        lambe_dir.mkdir(exist_ok=True)
+        (lambe_dir / "config.yaml").write_text(f"""machine: walk-e2e
+harness: acp
+acp:
+  command: [{json.dumps(str(self.fakeagent))}, "e2e"]
+workflow_path: {json.dumps(str(repo / "WORKFLOW.md"))}
+trackers:
+  - name: local
+    type: repo
+    path: {json.dumps(str(repo))}
+workflows:
+  - name: Review
+    label: lambe:review
+    path: ../WORKFLOW.md
+supervisor:
+  tick_seconds: 1
+  silence_timeout: 5s
+  turn_timeout: 2m
+  heartbeat_interval: 30s
+stateapi:
+  enable: true
+  addr: 127.0.0.1:0
+""")
+
+        # lambe doctor exits 0 with real bd, [gate] running true, and valid harness.
+        doc = self.run_cli("doctor", "--json", cwd=repo, env=env, expected=0)
+        checks = {c["name"]: c for c in json.loads(doc.stdout)}
+        self.assertEqual(checks["tracker"]["status"], "ok")
+        self.assertEqual(checks["bd"]["status"], "ok")
+        self.assertEqual(checks["gates"]["status"], "ok")
+        self.assertEqual(checks["harness"]["status"], "ok")
+
+        # Create an issue in Beads.
+        created = subprocess.run(
+            [bd, "create", "Walkthrough real tracker task", "--type", "task", "--json"],
+            cwd=repo, env=env, capture_output=True, text=True, check=True, timeout=30,
+        )
+        issue_id = json.loads(created.stdout)["id"]
+        self.assertTrue(issue_id)
+
+        # lambe enqueue --workflow Review ISSUE previews; --apply queues.
+        preview = json.loads(self.run_cli("enqueue", "--workflow", "Review", "--json", issue_id, cwd=repo, env=env, expected=0).stdout)
+        self.assertFalse(preview["applied"])
+        self.assertTrue(preview["would_add_label"])
+
+        applied = json.loads(self.run_cli("enqueue", "--workflow", "Review", "--apply", "--json", issue_id, cwd=repo, env=env, expected=0).stdout)
+        self.assertTrue(applied["applied"])
+        self.assertTrue(applied["would_add_label"])
+
+        # Start lambe run in the background and verify it picks up the issue.
+        daemon_log = self.home / "daemon.log"
+        with open(daemon_log, "w") as log_fh:
+            proc = subprocess.Popen(
+                [str(self.binary), "run"],
+                cwd=repo, env=env, stdout=log_fh, stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+            )
+            try:
+                spawns = fake_dir / "spawns.log"
+                deadline = time.monotonic() + 60
+                while time.monotonic() < deadline:
+                    if proc.poll() is not None:
+                        self.fail(f"daemon exited early ({proc.returncode}):\n{daemon_log.read_text()}")
+                    descriptors = list(self.state_dir.glob("live/stateapi-*.json"))
+                    if descriptors and spawns.exists() and spawns.read_text().strip():
+                        break
+                    time.sleep(0.2)
+                else:
+                    self.fail(f"daemon did not pick up {issue_id} in time:\n{daemon_log.read_text()}")
+
+                # Wait briefly for the live snapshot file to reflect the active run.
+                live_deadline = time.monotonic() + 15
+                logs_out = ""
+                while time.monotonic() < live_deadline:
+                    logs_res = self.run_cli("logs", cwd=repo, env=env, expected=0)
+                    logs_out = logs_res.stdout
+                    if issue_id in logs_out:
+                        break
+                    time.sleep(0.2)
+                self.assertIn(issue_id, logs_out)
+
+                # A second lambe run while one holds the lock exits 3.
+                self.run_cli("run", cwd=repo, env=env, expected=3)
+
+                # lambe status and lambe global show the active issue.
+                status_out = self.run_cli("status", cwd=repo, env=env, expected=0).stdout
+                self.assertIn(issue_id, status_out)
+
+                global_out = self.run_cli("global", cwd=repo, env=env, expected=0).stdout
+                self.assertIn(issue_id, global_out)
+            finally:
+                if proc.poll() is None:
+                    proc.send_signal(signal.SIGTERM)
+                try:
+                    rc = proc.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=10)
+                    raise
+            self.assertEqual(rc, 0, f"daemon did not exit 0 on SIGTERM (got {rc}):\n{daemon_log.read_text()}")
+
+    # Flow 4: Config and state
+    def test_4_config_and_state(self):
+        repo = self.home / "repo"
+        repo.mkdir()
+        path = make_filtered_path(self.home)
+        env = self.base_env(path=path)
+
+        # lambe config with no subcommand exits 2 (usage).
+        cfg_usage = self.run_cli("config", cwd=repo, env=env, expected=2)
+        self.assertIn("lambe config path|show", cfg_usage.stderr)
+
+        # lambe state-dir exits 0 and reports no descriptors before a daemon runs.
+        sd_text = self.run_cli("state-dir", cwd=repo, env=env, expected=0).stdout
+        self.assertIn("no state API descriptors", sd_text)
+        sd_json = json.loads(self.run_cli("state-dir", "--json", cwd=repo, env=env, expected=0).stdout)
+        self.assertEqual(sd_json["descriptors"], [])
+
+        # Initialize a project config and check config path & config show agree.
+        self.run_cli("init", "--project", "--non-interactive", "--acp-command", '["/bin/false"]', cwd=repo, env=env, expected=0)
+        expected_cfg = str((repo / ".lambe" / "config.yaml").resolve())
+
+        cfg_path_text = self.run_cli("config", "path", cwd=repo, env=env, expected=0).stdout
+        cfg_show_text = self.run_cli("config", "show", cwd=repo, env=env, expected=0).stdout
+        self.assertIn(expected_cfg, cfg_path_text)
+        self.assertIn(expected_cfg, cfg_show_text)
+
+        cfg_path_json = json.loads(self.run_cli("config", "path", "--json", cwd=repo, env=env, expected=0).stdout)
+        cfg_show_json = json.loads(self.run_cli("config", "show", "--json", cwd=repo, env=env, expected=0).stdout)
+        self.assertEqual(cfg_path_json["path"], expected_cfg)
+        self.assertEqual(cfg_show_json["path"], cfg_path_json["path"])
+        self.assertEqual(cfg_path_json["level"], "project")
+        self.assertEqual(cfg_show_json["level"], "project")
+        self.assertTrue(cfg_show_json["valid"])
+
+    # Flow 5: Exit codes
+    def test_5_exit_codes_and_version(self):
+        path = make_filtered_path(self.home)
+        env = self.base_env(path=path)
+
+        usage_cases = [
+            ("bogus",),
+            ("--badflag",),
+            ("-v",),
+            ("help", "bogus"),
+            ("completion", "pwsh"),
+            ("claims",),
+            ("enqueue",),
+            ("enqueue", "demo-1"),
+        ]
+        for args in usage_cases:
+            with self.subTest(args=args):
+                res = self.run_cli(*args, env=env, expected=2)
+                self.assertEqual(res.stdout, "")
+                self.assertIn("lambe: ", res.stderr)
+
+        v_flag = self.run_cli("--version", env=env, expected=0)
+        v_cmd = self.run_cli("version", env=env, expected=0)
+        self.assertEqual(v_flag.stderr, "")
+        self.assertEqual(v_cmd.stderr, "")
+        self.assertTrue(v_flag.stdout.strip().startswith("lambe "))
+        self.assertEqual(v_flag.stdout, v_cmd.stdout)
+
+    # Flow 6a: TUI demo in a real PTY plus non-tty and missing-file errors
+    def test_6a_tui_snapshot_pty_and_errors(self):
+        if not shutil.which("curl"):
+            self.skipTest("curl not available")
+        demo_snapshot = (ROOT / "examples" / "demo" / "snapshot.json").read_bytes()
+        path = make_filtered_path(self.home)
+        env = self.base_env(path=path, extra={
+            "TERM": "xterm-256color",
+            "LAMBE_THEME": "dark",
+        })
+
+        # Non-tty stdout exits 1 with "needs an interactive terminal".
+        non_tty = self.run_cli(
+            "tui", "--snapshot", "-",
+            env=env, expected=1, stdin_data=demo_snapshot.decode(),
+        )
+        self.assertIn("needs an interactive terminal", non_tty.stderr)
+
+        # Nonexistent snapshot file exits 1 with "open snapshot".
+        missing = self.run_cli(
+            "tui", "--snapshot", str(self.home / "nonexistent.json"),
+            env=env, expected=1,
+        )
+        self.assertIn("open snapshot", missing.stderr)
+
+        # README demo piped through curl into `lambe tui --snapshot -` on a real PTY.
+        routes = {
+            "/examples/demo/snapshot.json": (200, {"Content-Type": "application/json"}, demo_snapshot),
+        }
+        with local_http_server(routes) as base_url:
+            master_fd, slave_fd = pty.openpty()
+            winsize = struct.pack("HHHH", 40, 120, 0, 0)
+            fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, winsize)
+            fcntl.ioctl(master_fd, termios.TIOCSWINSZ, winsize)
+
+            def attach_ctty():
+                os.setsid()
+                fcntl.ioctl(1, termios.TIOCSCTTY, 0)
+
+            proc = subprocess.Popen(
+                [
+                    "sh", "-c",
+                    'curl -fsSL "$1" | "$2" tui --snapshot -',
+                    "_", f"{base_url}/examples/demo/snapshot.json", str(self.binary),
+                ],
+                cwd=self.home,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=slave_fd,
+                stderr=slave_fd,
+                preexec_fn=attach_ctty,
+            )
+            os.close(slave_fd)
+
+            raw_chunks = []
+            sent_quit = False
+            try:
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline:
+                    ready, _, _ = select.select([master_fd], [], [], 0.1)
+                    if ready:
+                        try:
+                            chunk = os.read(master_fd, 8192)
+                        except OSError:
+                            break
+                        if not chunk:
+                            break
+                        raw_chunks.append(chunk)
+                        rendered = strip_ansi(b"".join(raw_chunks).decode("utf-8", errors="replace"))
+                        if not sent_quit and all(tok in rendered for tok in (
+                            "lambe", "snapshot", "2 workflows", "1 stalled",
+                            "Queue 6", "Attention 3", "History 3",
+                        )):
+                            os.write(master_fd, b"q")
+                            sent_quit = True
+                    elif proc.poll() is not None:
+                        break
+
+                if not sent_quit and proc.poll() is None:
+                    os.write(master_fd, b"q")
+
+                exit_deadline = time.monotonic() + 10
+                while proc.poll() is None and time.monotonic() < exit_deadline:
+                    ready, _, _ = select.select([master_fd], [], [], 0.1)
+                    if ready:
+                        try:
+                            chunk = os.read(master_fd, 8192)
+                        except OSError:
+                            break
+                        if not chunk:
+                            break
+                        raw_chunks.append(chunk)
+
+                if proc.poll() is None:
+                    proc.terminate()
+                rc = proc.wait(timeout=10)
+            finally:
+                os.close(master_fd)
+
+            rendered = strip_ansi(b"".join(raw_chunks).decode("utf-8", errors="replace"))
+            self.assertTrue(sent_quit, f"TUI did not render expected README demo view:\n{rendered}")
+            self.assertRegex(rendered, r"lambe\s+snapshot\s+2 workflows\s+.*1 stalled")
+            self.assertIn("Queue 6", rendered)
+            self.assertIn("Attention 3", rendered)
+            self.assertIn("History 3", rendered)
+            self.assertEqual(rc, 0, f"lambe tui --snapshot - exited {rc} after 'q':\n{rendered}")
+
+    # Flow 6b: MCP server with missing bd and with a real Beads tracker
+    def test_6b_mcp_without_bd_and_with_real_tracker(self):
+        repo = self.home / "repo"
+        repo.mkdir()
+        no_bd_path = make_filtered_path(self.home, exclude=("bd",))
+        no_bd_env = self.base_env(path=no_bd_path)
+
+        # Without a tracker / bd, lambe mcp exits 1 with a clear error.
+        mcp_no_tracker = self.run_cli("mcp", cwd=repo, env=no_bd_env, expected=1)
+        self.assertTrue(mcp_no_tracker.stderr.strip(), "expected clear error output from lambe mcp")
+        self.assertIn("bd init", mcp_no_tracker.stderr)
+
+        # Even if .beads exists, missing bd on PATH exits 1 with a clear error.
+        (repo / ".beads").mkdir()
+        mcp_no_bd = self.run_cli("mcp", cwd=repo, env=no_bd_env, expected=1)
+        self.assertIn("find bd binary", mcp_no_bd.stderr)
+        shutil.rmtree(repo / ".beads")
+
+        # With a real Beads tracker: initialize then tools/list returns documented tools.
+        bd = self.require_bd()
+        with_bd_home = self.home / "with-bd"
+        with_bd_home.mkdir(exist_ok=True)
+        with_bd_path = make_filtered_path(with_bd_home, include_bins=(bd,))
+        bd_env = self.base_env(path=with_bd_path)
+
+        subprocess.run(["git", "init", "-q", str(repo)], env=bd_env, check=True, timeout=15)
+        subprocess.run(
+            [bd, "init", "--prefix", "walk", "--non-interactive"],
+            cwd=repo, env=bd_env, capture_output=True, text=True, check=True, timeout=60,
+        )
+
+        proc = subprocess.Popen(
+            [str(self.binary), "mcp"],
+            cwd=repo, env=bd_env,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            def send(msg):
+                proc.stdin.write(json.dumps(msg) + "\n")
+                proc.stdin.flush()
+
+            def recv(timeout=15):
+                ready, _, _ = select.select([proc.stdout], [], [], timeout)
+                self.assertTrue(ready, f"timed out waiting for MCP reply; stderr:\n{proc.stderr.read() if proc.poll() is not None else ''}")
+                line = proc.stdout.readline()
+                self.assertTrue(line, "MCP server closed stdout unexpectedly")
+                return json.loads(line)
+
+            send({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "lambe-e2e", "version": "1.0"},
+                },
+            })
+            init_reply = recv()
+            self.assertEqual(init_reply.get("id"), 1, init_reply)
+            self.assertEqual(init_reply["result"]["serverInfo"]["name"], "lambe")
+
+            send({
+                "jsonrpc": "2.0",
+                "method": "notifications/initialized",
+                "params": {},
+            })
+            send({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/list",
+                "params": {},
+            })
+            tools_reply = recv()
+            self.assertEqual(tools_reply.get("id"), 2, tools_reply)
+            tool_names = {tool["name"] for tool in tools_reply["result"]["tools"]}
+            self.assertEqual(
+                tool_names,
+                {"lambe_spawn", "lambe_status", "lambe_output", "lambe_cancel", "lambe_list"},
+            )
+
+            proc.stdin.close()
+            rc = proc.wait(timeout=15)
+            stderr_out = proc.stderr.read()
+            self.assertEqual(rc, 0, f"lambe mcp exited {rc}:\n{stderr_out}")
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream is not None and not stream.closed:
+                    stream.close()
 
 
 if __name__ == "__main__":

@@ -478,35 +478,4 @@ separate state directory still allows mutations to the configured tracker.
 
 ## Roadmap
 
-Done:
-
-- [x] Go module scaffold, config, logging, toolchain pins, GoReleaser
-- [x] Beads tracker adapter (hub, repo, in-repo `.beads`, embedded local store)
-- [x] Process-supervision primitives (spawn ownership, kill ladder, watchdog)
-- [x] Symphony core loop (WORKFLOW.md render, workspaces, retry/reconcile)
-- [x] Pi harness driver (RPC client, settle-only completion, limit classifier)
-- [x] Docs and CI
-
-In flight:
-
-- [x] Additional harness driver (Pi)
-- [x] Verified-completion gates (`shell`, `gh:run`, `gh:pr`)
-- [x] Daemon assembly (`lambe run`, `lambe status`, single-instance lock)
-- [x] Fault-injection suite as the definition of done
-- [x] MCP server surface
-- [x] ACP harness driver
-- [x] Rex surface
-- [x] HTTP state API — opt-in, bearer-guarded, contract documented and pinned with fixtures (`docs/api/state-api.md`)
-
-Next:
-
-- [ ] Multi-machine affinity and failover
-- [ ] Shared Dolt-server mode
-- [ ] More harness drivers (Codex, Claude Code, OpenCode)
-- [ ] `bd`-as-library embedding
-- [ ] Limit-classifier tuning on real traffic
-
-Later / exploring:
-
-- [ ] Gas-City interop
-- [ ] `ghx` caching proxy at multi-agent scale
+See [ROADMAP.md](../ROADMAP.md) for shipped capabilities, upcoming work, and open decisions.
