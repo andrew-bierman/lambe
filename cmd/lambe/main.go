@@ -658,11 +658,14 @@ func resolveInitTracker(cwd, explicit string, nonInteractive bool, in io.Reader,
 	if hasBeadsDir(cwd) && (home == "" || !sameDir(cwd, home) || isBeadsStore(cwd)) {
 		return cwd, true, nil
 	}
+	if home != "" && sameDir(cwd, home) {
+		return cwd, false, nil
+	}
 	for dir := filepath.Dir(cwd); ; dir = filepath.Dir(dir) {
 		if hasBeadsDir(dir) && isBeadsStore(dir) {
 			return adoptAncestor(cwd, dir, home, nonInteractive, in, out)
 		}
-		if dir == filepath.Dir(dir) {
+		if (home != "" && sameDir(dir, home)) || dir == filepath.Dir(dir) {
 			return cwd, false, nil
 		}
 	}
