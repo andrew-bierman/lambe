@@ -20,6 +20,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Legacy claim discovery now yields between checkpoints when its recovery budget expires and resumes on a later tick.
 - Repeating `lambe enqueue --apply` for a task already on the selected workflow now skips the redundant tracker write in both text and JSON modes.
 - Pi commands now report a closed pipe once the response stream ends, even if the agent still accepts input.
+- Gate escalation now ends the session on the worker instead of mutating coordinator state from the worker goroutine, so an escalated issue can be dispatched again once it is re-readied, without a daemon restart.
+- A gate evaluation interrupted by shutdown is retried instead of counted toward escalation, so a `SIGTERM` during the fifth consecutive gate error no longer deletes the workspace.
+- `supervisor.attempt_cap` now reaches the gate escalator; it was validated and reported but the cap stayed at 8.
+- Heartbeat backoff no longer overflows after a long tracker outage, which stopped heartbeat rounds until restart.
+- The kill ladder returns as soon as a process group exits on `SIGTERM` instead of always waiting out the grace period, which removes a 30-second startup stall per recovered orphan.
+- Command task-store adapters may send `"result": null` beside an `error`; the error code (`lost_race`, `not_owner`, `frozen`) is no longer masked as a malformed response.
+- `attempts` rows from a command task-store adapter that belong to another session are rejected instead of being used to stop that session's agent.
+- The Rex shell client passes `--autostart=false` on every call, reports the exit code and stderr of a failed `rex` command, and gives sanitized or truncated run ids a hash suffix so distinct runs no longer share one status record.
+- A workspace hook cancelled by shutdown is reported as canceled, not as a timeout.
+- The state API answers 405 with an `Allow` header for every wrong method on a known endpoint, including `PUT`, `PATCH`, `DELETE`, and `POST /api/v1/{issue}`, which previously answered 404.
 
 ## [0.15.1] - 2026-12-08
 

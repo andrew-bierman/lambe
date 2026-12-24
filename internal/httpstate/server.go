@@ -256,12 +256,10 @@ func New(source StateSource, ln net.Listener) *Server {
 	mux.HandleFunc("GET /api/v1/history", s.handleHistory)
 	mux.HandleFunc("GET /api/v1/{issue}", s.handleIssue)
 	mux.HandleFunc("POST /api/v1/refresh", s.handleRefresh)
-	mux.HandleFunc("GET /api/v1/refresh", s.methodNotAllowed)
 	mux.HandleFunc("POST /api/v1/enqueue", s.handleEnqueue)
-	mux.HandleFunc("GET /api/v1/enqueue", s.methodNotAllowed)
-	mux.HandleFunc("POST /api/v1/state", s.methodNotAllowed)
-	mux.HandleFunc("POST /api/v1/queue", s.methodNotAllowed)
-	mux.HandleFunc("POST /api/v1/history", s.methodNotAllowed)
+	// GET on a POST-only route would otherwise match the issue wildcard.
+	mux.HandleFunc("GET /api/v1/refresh", s.jsonNotFound)
+	mux.HandleFunc("GET /api/v1/enqueue", s.jsonNotFound)
 	mux.HandleFunc("/", s.jsonNotFound)
 	s.http = &http.Server{
 		Handler:           mux,
@@ -496,19 +494,33 @@ func (s *Server) handleRefresh(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
-// methodNotAllowed answers a known endpoint reached with the wrong method,
-// so the error still uses the ErrorResponse DTO.
-func (s *Server) methodNotAllowed(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusMethodNotAllowed, ErrorResponse{
-		SchemaVersion: SchemaVersion,
-		Error:         "method_not_allowed",
-		Message:       "wrong method for this endpoint",
-	})
+// allowedMethods returns the Allow header value for a known endpoint path,
+// or "" when the path names no endpoint. The issue wildcard is exactly one
+// non-empty segment under /api/v1/.
+func allowedMethods(path string) string {
+	switch path {
+	case "/api/v1/refresh", "/api/v1/enqueue":
+		return http.MethodPost
+	}
+	if id, ok := strings.CutPrefix(path, "/api/v1/"); ok && id != "" && !strings.Contains(id, "/") {
+		return http.MethodGet + ", " + http.MethodHead
+	}
+	return ""
 }
 
-// jsonNotFound is the catch-all: every unmatched route gets the
-// ErrorResponse DTO rather than the net/http plaintext 404.
-func (s *Server) jsonNotFound(w http.ResponseWriter, _ *http.Request) {
+// jsonNotFound is the fallback: every request no handler serves gets the ErrorResponse DTO rather than the net/http plaintext
+// page. A known endpoint reached with the wrong method answers 405 with
+// the Allow header RFC 9110 requires; everything else answers 404.
+func (s *Server) jsonNotFound(w http.ResponseWriter, r *http.Request) {
+	if allow := allowedMethods(r.URL.Path); allow != "" {
+		w.Header().Set("Allow", allow)
+		writeJSON(w, http.StatusMethodNotAllowed, ErrorResponse{
+			SchemaVersion: SchemaVersion,
+			Error:         "method_not_allowed",
+			Message:       "wrong method for this endpoint",
+		})
+		return
+	}
 	writeJSON(w, http.StatusNotFound, ErrorResponse{
 		SchemaVersion: SchemaVersion,
 		Error:         "not_found",

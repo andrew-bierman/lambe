@@ -1,7 +1,9 @@
 package rex
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"io"
 	"strings"
 	"unicode"
@@ -156,23 +158,32 @@ const (
 	maxMsgBytes   = 2048
 	maxTitleBytes = 192
 	maxSegment    = 32
+	// recordHashBytes is how much of the run id's SHA-256 disambiguates a
+	// sanitized or truncated record id (8 hex characters).
+	recordHashBytes = 4
 )
 
 // recordID returns the protocol id for a run: "lambe/<segment>", with every
 // byte outside [A-Za-z0-9_.+-] replaced and the segment capped at 32 bytes.
+// A run id that had to be altered or shortened ends in a hash of the
+// original, so two distinct runs never share (and overwrite) one record.
 func recordID(run string) string {
 	if run == "" {
 		return ""
 	}
 	seg := []byte(run)
+	altered := false
 	for i, c := range seg {
 		ok := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '.' || c == '+' || c == '-'
 		if !ok {
 			seg[i] = '-'
+			altered = true
 		}
 	}
-	if len(seg) > maxSegment {
-		seg = seg[:maxSegment]
+	if altered || len(seg) > maxSegment {
+		sum := sha256.Sum256([]byte(run))
+		suffix := "-" + hex.EncodeToString(sum[:recordHashBytes])
+		seg = append(seg[:min(len(seg), maxSegment-len(suffix))], suffix...)
 	}
 	return "lambe/" + string(seg)
 }

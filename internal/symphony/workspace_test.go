@@ -2,6 +2,7 @@ package symphony
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -166,8 +167,21 @@ func TestWorkspaceHookTimeout(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.RunHook(context.Background(), HookBeforeRun, dir, "sleep 5", m.HookTimeout); err == nil {
-		t.Fatal("expected hook timeout error")
+	err := m.RunHook(context.Background(), HookBeforeRun, dir, "sleep 5", m.HookTimeout)
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("hook error = %v, want a timeout", err)
+	}
+}
+
+func TestWorkspaceHookCancelIsNotATimeout(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	m := NewWorkspaceManager(dir, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := m.RunHook(ctx, HookAfterRun, dir, "sleep 5", time.Minute)
+	if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("hook error = %v, want a cancellation, not a timeout", err)
 	}
 }
 

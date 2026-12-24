@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/andrew-bierman/lambe/internal/config"
+	"github.com/andrew-bierman/lambe/internal/gate"
 	"github.com/andrew-bierman/lambe/internal/harness"
 	acpdrv "github.com/andrew-bierman/lambe/internal/harness/acp"
 	"github.com/andrew-bierman/lambe/internal/logging"
@@ -887,4 +889,39 @@ func TestWorkflowHarnessSelectsDriverPerIssue(t *testing.T) {
 
 func backendKeyFor(r *harnessRunner, label string) string {
 	return backendKey(r.harnessFor(symphony.TurnRequest{Issue: tracker.Issue{Labels: []string{label}}}))
+}
+
+// TestDefaultWireAppliesAttemptCap pins that supervisor.attempt_cap reaches
+// the gate escalator instead of being validated and then ignored.
+func TestDefaultWireAppliesAttemptCap(t *testing.T) {
+	tests := []struct {
+		name       string
+		configured int
+		want       int
+	}{
+		{"configured cap", 3, 3},
+		{"unset keeps the default", 0, gate.DefaultAttemptCap},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			primary := config.Tracker{Name: "test", Type: "command", Path: dir, Command: []string{"./adapter"}}
+			if err := os.WriteFile(filepath.Join(dir, "adapter"), []byte("#!/bin/sh\n"), 0o700); err != nil { // #nosec G306 -- private test fixture
+				t.Fatal(err)
+			}
+			cfg := &config.Config{Trackers: []config.Tracker{primary}}
+			cfg.Supervisor.AttemptCap = tt.configured
+			var asm Assembly
+			if err := DefaultWire(cfg, "", "lambe@test")(&asm); err != nil {
+				t.Fatal(err)
+			}
+			runner, ok := asm.Gates.(*gate.Runner)
+			if !ok {
+				t.Fatalf("gates = %T, want *gate.Runner", asm.Gates)
+			}
+			if got := runner.Esc.AttemptCap; got != tt.want {
+				t.Errorf("attempt cap = %d, want %d", got, tt.want)
+			}
+		})
+	}
 }

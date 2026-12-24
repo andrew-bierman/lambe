@@ -95,3 +95,73 @@ esac
 		t.Errorf("release = %v, want version mismatch", err)
 	}
 }
+
+// commandAdapter writes a fake adapter that answers capabilities and hands
+// every other request line to the given shell case arms.
+func commandAdapter(t *testing.T, arms string) *tracker.Command {
+	t.Helper()
+	dir := t.TempDir()
+	script := "#!/bin/sh\nIFS= read -r request\ncase \"$request\" in\n" +
+		`*'"method":"capabilities"'*) echo '{"version":1,"result":{}}' ;;` + "\n" + arms + "\nesac\n"
+	if err := os.WriteFile(filepath.Join(dir, "adapter"), []byte(script), 0o700); err != nil { // #nosec G306 -- private, directly invoked test fixture
+		t.Fatal(err)
+	}
+	c, err := tracker.NewCommand([]string{"./adapter"}, dir, "lambe@test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// TestCommandAdapterNullResultWithError pins that "result": null beside an
+// error keeps the error's meaning. Serializers without omit-empty send that
+// shape, and losing not_owner keeps an agent running on a task it lost.
+func TestCommandAdapterNullResultWithError(t *testing.T) {
+	t.Parallel()
+	c := commandAdapter(t, `
+*'"id":"lost"'*) echo '{"version":1,"result":null,"error":{"code":"lost_race","message":"taken"}}' ;;
+*'"id":"stolen"'*) echo '{"version":1,"result":null,"error":{"code":"not_owner","message":"reassigned"}}' ;;
+*'"id":"frozen"'*) echo '{"version":1,"result":null,"error":{"code":"frozen","message":"store frozen"}}' ;;
+*'"id":"both"'*) echo '{"version":1,"result":{},"error":{"code":"not_owner","message":"reassigned"}}' ;;`)
+	tests := []struct {
+		name string
+		call func() error
+		want error
+	}{
+		{"claim lost race", func() error { _, err := c.Claim(t.Context(), "lost"); return err }, tracker.ErrLostRace},
+		{"heartbeat not owner", func() error { return c.Heartbeat(t.Context(), "stolen") }, tracker.ErrNotOwner},
+		{"release frozen", func() error { return c.Release(t.Context(), "frozen") }, tracker.ErrFrozen},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := tt.call(); !errors.Is(err, tt.want) {
+				t.Fatalf("error = %v, want %v", err, tt.want)
+			}
+		})
+	}
+	var adapterErr *tracker.AdapterError
+	if err := c.Heartbeat(t.Context(), "both"); !errors.As(err, &adapterErr) || adapterErr.Category != "tracker_response" {
+		t.Fatalf("result and error together = %v, want a tracker_response rejection", err)
+	}
+}
+
+// TestCommandAttemptsRejectsOtherSessions pins that attempt rows for a
+// session nobody asked for never reach the caller, which would otherwise
+// terminate the process group recorded on them.
+func TestCommandAttemptsRejectsOtherSessions(t *testing.T) {
+	t.Parallel()
+	c := commandAdapter(t, `
+*'"session_id":"work-1"'*) echo '{"version":1,"result":[{"SessionID":"work-1","Number":2,"PGID":11}]}' ;;
+*'"session_id":"work-2"'*) echo '{"version":1,"result":[{"SessionID":"other","Number":9,"PGID":4242}]}' ;;`)
+	got, err := c.Attempts(t.Context(), "work-1")
+	if err != nil || len(got) != 1 || got[0].Number != 2 {
+		t.Fatalf("own session attempts = %+v, %v", got, err)
+	}
+	var adapterErr *tracker.AdapterError
+	if got, err := c.Attempts(t.Context(), "work-2"); !errors.As(err, &adapterErr) || adapterErr.Category != "tracker_response" || got != nil {
+		t.Fatalf("foreign session attempts = %+v, %v, want a tracker_response rejection", got, err)
+	}
+}
