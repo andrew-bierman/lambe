@@ -1428,6 +1428,16 @@ func (w *worker) evaluateGate(ctx context.Context, s *session, output string, lo
 		GateSpec:  s.wf.GateSpec,
 		Output:    output,
 	})
+	if ctx.Err() != nil && (gerr != nil || outcome.Verdict == GateErr) {
+		// The evaluation was cut short by shutdown or reconciliation, so the
+		// error says nothing about the gate. Retry it later without counting
+		// toward escalation: escalating here would delete the workspace on a
+		// context that can no longer release the claim.
+		log.Info("gate evaluation interrupted, retrying gate", "error", ctx.Err())
+		s.gateOutput = output
+		w.schedule(s, RetryGate, l.ContinuationDelay)
+		return true
+	}
 	if gerr != nil || outcome.Verdict == GateErr {
 		// The evaluator's Go error is nil by contract on GateErr; the real
 		// reason lives in outcome.Output. Log both, and count consecutive
@@ -1443,7 +1453,10 @@ func (w *worker) evaluateGate(ctx context.Context, s *session, output string, lo
 		if s.gateErrors >= gateEscalationThreshold {
 			log.Error("gate escalation threshold reached; parking for human review",
 				"consecutive", s.gateErrors, "gate_output", reason)
-			l.terminal(ctx, s, "gate escalation")
+			// The worker's terminal, not the loop's: the session map belongs
+			// to the coordinator goroutine, which drops the session when it
+			// collects a finished worker.
+			w.terminal(ctx, s, "gate escalation")
 			return true
 		}
 		l.closeRunnerSession(ctx, s.issue.ID)

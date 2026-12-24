@@ -3,7 +3,10 @@ package rex
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os/exec"
+	"strings"
 )
 
 // Session is one Rex session as returned by the Rex server API.
@@ -50,14 +53,26 @@ func (c *ShellClient) call(ctx context.Context, result any, args ...string) erro
 	if c.run == nil {
 		return fmt.Errorf("rex: shell client has no runner")
 	}
-	full := append([]string{}, args...)
+	// --autostart=false: lambe observes and uses a running Rex server, and
+	// never launches one (a stale REX_SESSION must not start a server).
+	full := append([]string{"--autostart=false"}, args...)
 	full = append(full, "--json")
 	stdout, code, err := c.run(ctx, "rex", full...)
+	// A runner built on os/exec reports a non-zero exit as both a code and
+	// an *exec.ExitError; rex's own message is on the error's stderr.
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		detail := strings.TrimSpace(string(exit.Stderr))
+		if detail == "" {
+			detail = strings.TrimSpace(stdout)
+		}
+		return fmt.Errorf("rex %s: exit %d: %s", args[0], exit.ExitCode(), truncate(detail))
+	}
 	if err != nil {
 		return fmt.Errorf("rex %s: %w", args[0], err)
 	}
 	if code != 0 {
-		return fmt.Errorf("rex %s: exit %d: %s", args[0], code, truncate(stdout))
+		return fmt.Errorf("rex %s: exit %d: %s", args[0], code, truncate(strings.TrimSpace(stdout)))
 	}
 	if err := json.Unmarshal([]byte(stdout), result); err != nil {
 		return fmt.Errorf("rex %s: decode response: %w", args[0], err)
@@ -103,7 +118,7 @@ func (c *ShellClient) ListSessions(ctx context.Context) ([]Session, error) {
 func truncate(s string) string {
 	const maxOut = 200
 	if len(s) > maxOut {
-		return s[:maxOut] + "..."
+		return capText(s, maxOut) + "..."
 	}
 	return s
 }

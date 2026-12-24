@@ -158,7 +158,9 @@ func adapterCall[R, P any](ctx context.Context, c *Command, method string, param
 		return result, &AdapterError{Category: "tracker_response", Cause: fmt.Errorf("task adapter %s: protocol version %d, expected %d", method, response.Version, commandProtocolVersion)}
 	}
 	if response.Error != nil {
-		if len(response.Result) != 0 {
+		// Serializers without omit-empty send "result": null beside an
+		// error; that is an absent result, not a second answer.
+		if payload := bytes.TrimSpace(response.Result); len(payload) != 0 && !bytes.Equal(payload, []byte("null")) {
 			return result, &AdapterError{Category: "tracker_response", Cause: fmt.Errorf("task adapter %s: response contains both result and error", method)}
 		}
 		return result, fmt.Errorf("task adapter %s: %w", method, response.Error.err())
@@ -384,11 +386,22 @@ func (c *Command) PutAttempt(ctx context.Context, a Attempt) error {
 	}{a})
 }
 
-// Attempts calls the adapter's attempts operation.
+// Attempts calls the adapter's attempts operation. Every returned row must
+// belong to the requested session: callers use the recorded process group
+// to stop a stale agent, so another session's row must never get through.
 func (c *Command) Attempts(ctx context.Context, sessionID string) ([]Attempt, error) {
-	return adapterCall[[]Attempt](ctx, c, "attempts", struct {
+	attempts, err := adapterCall[[]Attempt](ctx, c, "attempts", struct {
 		SessionID string `json:"session_id"`
 	}{sessionID})
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range attempts {
+		if a.SessionID != sessionID {
+			return nil, &AdapterError{Category: "tracker_response", Cause: fmt.Errorf("task adapter attempts: got session %q, requested %q", a.SessionID, sessionID)}
+		}
+	}
+	return attempts, nil
 }
 
 // ListAttempts reads the adapter's full attempt set for reports and crash recovery.

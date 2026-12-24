@@ -145,7 +145,7 @@ func TestEmitPerRunRecordAndKind(t *testing.T) {
 		{
 			name: "illegal id bytes are replaced and the segment is capped at 32",
 			r:    Report{Status: StatusIdle, ID: "a b/c:d;" + strings.Repeat("z", 40), Msg: ""},
-			want: "\x1b]7501;state=idle:id=lambe/a-b-c-d-" + strings.Repeat("z", 24) + ":app=lambe:msg=\x1b\\",
+			want: "\x1b]7501;state=idle:id=" + recordID("a b/c:d;"+strings.Repeat("z", 40)) + ":app=lambe:msg=\x1b\\",
 		},
 	}
 	for _, tt := range tests {
@@ -184,5 +184,42 @@ func TestMapRunStateBlockedAndFailed(t *testing.T) {
 	}
 	if got := MapRunState(RunStateFailed); got != StatusFailed {
 		t.Errorf("failed = %v", got)
+	}
+}
+
+// TestRecordIDKeepsDistinctRunsApart pins that sanitizing or truncating a
+// run id never merges two runs into one record, and that an id needing
+// neither is passed through unchanged.
+func TestRecordIDKeepsDistinctRunsApart(t *testing.T) {
+	long := strings.Repeat("z", 40)
+	pairs := []struct{ name, a, b string }{
+		{"replaced byte against the literal", "repo/12", "repo-12"},
+		{"different replaced bytes", "repo/12", "repo:12"},
+		{"shared 32-byte prefix", long + "a", long + "b"},
+		{"non-ASCII ids of equal length", "задача", "поломка"},
+	}
+	for _, p := range pairs {
+		t.Run(p.name, func(t *testing.T) {
+			a, b := recordID(p.a), recordID(p.b)
+			if a == b {
+				t.Fatalf("recordID(%q) == recordID(%q) == %q", p.a, p.b, a)
+			}
+			for _, id := range []string{a, b} {
+				seg := strings.TrimPrefix(id, "lambe/")
+				if len(seg) > maxSegment || strings.ContainsFunc(seg, func(r rune) bool {
+					return !strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.+-", r)
+				}) {
+					t.Errorf("record id %q is not a safe segment of at most %d bytes", id, maxSegment)
+				}
+			}
+		})
+	}
+	for _, clean := range []string{"ac-1", "lambe-ac1", strings.Repeat("z", maxSegment)} {
+		if got := recordID(clean); got != "lambe/"+clean {
+			t.Errorf("recordID(%q) = %q, want it unchanged", clean, got)
+		}
+	}
+	if got := recordID(""); got != "" {
+		t.Errorf("recordID(\"\") = %q, want empty", got)
 	}
 }

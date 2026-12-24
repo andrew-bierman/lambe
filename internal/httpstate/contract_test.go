@@ -390,6 +390,7 @@ func TestContractErrorEnvelopes(t *testing.T) {
 		wantStatus          int
 		wantCode, wantMsg   string
 		wantWWWAuthenticate bool
+		wantAllow           string
 	}{
 		{
 			name:   "missing token is a 401 envelope on every route",
@@ -427,18 +428,62 @@ func TestContractErrorEnvelopes(t *testing.T) {
 			method: http.MethodGet, url: base + "/api/v1/refresh", token: token,
 			wantStatus: http.StatusMethodNotAllowed,
 			wantCode:   "method_not_allowed", wantMsg: "wrong method for this endpoint",
+			wantAllow: "POST",
 		},
 		{
 			name:   "GET enqueue is a 405 envelope",
 			method: http.MethodGet, url: base + "/api/v1/enqueue", token: token,
 			wantStatus: http.StatusMethodNotAllowed,
 			wantCode:   "method_not_allowed", wantMsg: "wrong method for this endpoint",
+			wantAllow: "POST",
 		},
 		{
 			name:   "POST state is a 405 envelope",
 			method: http.MethodPost, url: base + "/api/v1/state", token: token,
 			wantStatus: http.StatusMethodNotAllowed,
 			wantCode:   "method_not_allowed", wantMsg: "wrong method for this endpoint",
+			wantAllow: "GET, HEAD",
+		},
+		{
+			name:   "DELETE queue is a 405 envelope",
+			method: http.MethodDelete, url: base + "/api/v1/queue", token: token,
+			wantStatus: http.StatusMethodNotAllowed,
+			wantCode:   "method_not_allowed", wantMsg: "wrong method for this endpoint",
+			wantAllow: "GET, HEAD",
+		},
+		{
+			name:   "PUT history is a 405 envelope",
+			method: http.MethodPut, url: base + "/api/v1/history", token: token,
+			wantStatus: http.StatusMethodNotAllowed,
+			wantCode:   "method_not_allowed", wantMsg: "wrong method for this endpoint",
+			wantAllow: "GET, HEAD",
+		},
+		{
+			name:   "POST on an issue route is a 405 envelope",
+			method: http.MethodPost, url: base + "/api/v1/T-1", token: token,
+			wantStatus: http.StatusMethodNotAllowed,
+			wantCode:   "method_not_allowed", wantMsg: "wrong method for this endpoint",
+			wantAllow: "GET, HEAD",
+		},
+		{
+			name:   "PATCH refresh is a 405 envelope",
+			method: http.MethodPatch, url: base + "/api/v1/refresh", token: token,
+			wantStatus: http.StatusMethodNotAllowed,
+			wantCode:   "method_not_allowed", wantMsg: "wrong method for this endpoint",
+			wantAllow: "POST",
+		},
+		{
+			name:   "DELETE enqueue is a 405 envelope",
+			method: http.MethodDelete, url: base + "/api/v1/enqueue", token: token,
+			wantStatus: http.StatusMethodNotAllowed,
+			wantCode:   "method_not_allowed", wantMsg: "wrong method for this endpoint",
+			wantAllow: "POST",
+		},
+		{
+			name:   "a wrong method on an unknown route is still the 404 catch-all",
+			method: http.MethodDelete, url: base + "/api/v1/a/b", token: token,
+			wantStatus: http.StatusNotFound,
+			wantCode:   "not_found", wantMsg: "unknown route",
 		},
 	}
 	for _, tc := range cases {
@@ -452,6 +497,9 @@ func TestContractErrorEnvelopes(t *testing.T) {
 			}
 			if auth := resp.Header.Get("Www-Authenticate"); tc.wantWWWAuthenticate && auth != `Bearer realm="lambe-stateapi"` {
 				t.Errorf("WWW-Authenticate = %q, want the bearer realm", auth)
+			}
+			if got := resp.Header.Get("Allow"); got != tc.wantAllow {
+				t.Errorf("Allow = %q, want %q", got, tc.wantAllow)
 			}
 			body, err := io.ReadAll(resp.Body)
 			if err != nil {

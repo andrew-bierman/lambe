@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math/bits"
 	"math/rand/v2"
 	"strings"
 	"sync"
@@ -277,13 +278,28 @@ func RunHeartbeats(ctx context.Context, c HeartbeatConfig) {
 			case <-time.After(rand.N(tick/10 + 1)): // #nosec G404 -- jitter, not security
 			}
 			if beatRound(ctx, c.Tracker, c.Actor, c.Labels, c.Orphans, log, cmp.Or(c.RoundBound, heartbeatRoundBound)) {
-				slow++
-				skip = min(1<<slow, maxBackoffRounds) - 1
+				slow = min(slow+1, maxBackoffRounds)
+				skip = backoffSkips(slow)
 			} else {
 				slow = 0
 			}
 		}
 	}
+}
+
+// backoffSkips returns how many heartbeat rounds to skip after slow
+// consecutive slow rounds: 1, 3, then maxBackoffRounds-1. The shift is
+// bounded so a long tracker outage cannot overflow it into a skip count
+// that never drains.
+func backoffSkips(slow int) int {
+	if slow <= 0 {
+		return 0
+	}
+	rounds := maxBackoffRounds
+	if slow < bits.Len(uint(maxBackoffRounds)) {
+		rounds = min(1<<slow, maxBackoffRounds)
+	}
+	return rounds - 1
 }
 
 // beatRound runs one heartbeat round and reports whether it ran out of

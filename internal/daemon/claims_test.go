@@ -228,3 +228,24 @@ func TestListOrphanClaimsOnlyShowsHeldClaims(t *testing.T) {
 		t.Fatalf("claims = %+v, err %v", claims, err)
 	}
 }
+
+// TestBackoffSkipsStaysBounded pins the skip count for every slow-round
+// streak, including streaks long enough to overflow a plain 1<<slow.
+func TestBackoffSkipsStaysBounded(t *testing.T) {
+	tests := []struct{ slow, want int }{
+		{0, 0},
+		{1, 1},
+		{2, 3},
+		{3, maxBackoffRounds - 1},
+		{4, maxBackoffRounds - 1},
+		{62, maxBackoffRounds - 1},
+		{63, maxBackoffRounds - 1},
+		{64, maxBackoffRounds - 1},
+		{1000, maxBackoffRounds - 1},
+	}
+	for _, tt := range tests {
+		if got := backoffSkips(tt.slow); got != tt.want {
+			t.Errorf("backoffSkips(%d) = %d, want %d", tt.slow, got, tt.want)
+		}
+	}
+}

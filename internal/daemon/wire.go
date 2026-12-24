@@ -94,6 +94,9 @@ func DefaultWire(cfg *config.Config, bdBin, actor string) func(*Assembly) error 
 			persist = newAttemptPersister(bdBin, primary.Path, actor, log)
 		}
 		esc := gate.NewEscalator(hub)
+		if attemptCap := cfg.Supervisor.AttemptCap; attemptCap > 0 {
+			esc.AttemptCap = attemptCap
+		}
 		gates := gate.NewRunner(primary.FormulasDir(), hub, esc, actor, log)
 		gates.CheckTimeout = gateCheckTimeout(cfg)
 		asm.Gates = gates

@@ -210,6 +210,9 @@ func (m *WorkspaceManager) RunHook(ctx context.Context, name HookName, dir, comm
 	hookCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	out, err := proc.RunCommand(hookCtx, dir, "sh", "-lc", command)
+	if ctx.Err() != nil {
+		return fmt.Errorf("hook %s canceled: %w", name, ctx.Err())
+	}
 	if hookCtx.Err() != nil {
 		return fmt.Errorf("hook %s timed out after %s", name, timeout)
 	}

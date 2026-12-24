@@ -1305,3 +1305,84 @@ func TestNamedWorkflowDispatchSkipsUnroutedAndAmbiguousIssues(t *testing.T) {
 		t.Fatalf("unexpected dispatches: %+v", got)
 	}
 }
+
+// TestGateEscalationFreesTheIssueForRedispatch pins that escalation ends the
+// session: a leftover session would keep the issue busy until restart, even
+// after a human fixes the gate and re-readies the issue.
+func TestGateEscalationFreesTheIssueForRedispatch(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, "body", settle, settle)
+	outcomes := make([]GateOutcome, gateEscalationThreshold, gateEscalationThreshold+1)
+	for i := range outcomes {
+		outcomes[i] = GateOutcome{Verdict: GateErr, Output: "no gate formulas configured"}
+	}
+	f.gate.outcomes = append(outcomes, GateOutcome{Verdict: GateGreen})
+
+	for range gateEscalationThreshold + 1 {
+		if err := f.loop.Tick(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := len(f.loop.sessions); got != 0 {
+		t.Fatalf("sessions after escalation = %d, want 0", got)
+	}
+	f.tr.set("i-1", "ready")
+	if err := f.loop.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if calls := f.runner.recorded(); len(calls) != 2 {
+		t.Fatalf("runner calls = %d, want 2: a re-readied issue dispatches again", len(calls))
+	}
+}
+
+// interruptedGate fails with GateErr on every call and cancels the caller's
+// context during the call numbered cancelOn, as a shutdown would.
+type interruptedGate struct {
+	mu       sync.Mutex
+	calls    int
+	cancelOn int
+	cancel   context.CancelFunc
+}
+
+func (g *interruptedGate) Evaluate(context.Context, GateRequest) (GateOutcome, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.calls++
+	if g.calls == g.cancelOn {
+		g.cancel()
+	}
+	return GateOutcome{Verdict: GateErr, Output: "gate command failed"}, nil
+}
+
+// TestInterruptedGateEvaluationDoesNotEscalate pins that a gate evaluation
+// cut short by shutdown is retried, not counted: counting it could reach
+// the escalation threshold and delete the workspace on a dead context.
+func TestInterruptedGateEvaluationDoesNotEscalate(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, "body", settle)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	g := &interruptedGate{cancelOn: gateEscalationThreshold, cancel: cancel}
+	f.loop.Gates = g
+
+	for range gateEscalationThreshold {
+		if err := f.loop.Loop.Tick(ctx); err != nil && ctx.Err() == nil {
+			t.Fatal(err)
+		}
+		if err := f.loop.Wait(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if g.calls != gateEscalationThreshold {
+		t.Fatalf("gate evaluations = %d, want %d", g.calls, gateEscalationThreshold)
+	}
+	if err := f.loop.Loop.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.loop.Wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if g.calls != gateEscalationThreshold+1 {
+		t.Fatalf("gate evaluations = %d, want %d: the interrupted evaluation is retried, not escalated", g.calls, gateEscalationThreshold+1)
+	}
+}

@@ -14,6 +14,10 @@ import (
 // kill ladder when the caller does not choose one.
 const TerminateGrace = 5 * time.Second
 
+// terminatePoll is how often TerminateGroup checks whether the group has
+// already exited, so an orderly exit does not cost the whole grace period.
+const terminatePoll = 25 * time.Millisecond
+
 // Kill sends sig to every process in the process group identified by pgid.
 // The negative pid form is what makes this a group-wide signal.
 func Kill(pgid int, sig syscall.Signal) error {
@@ -29,6 +33,7 @@ func GroupAlive(pgid int) bool {
 
 // TerminateGroup runs the kill ladder against a whole process group: SIGTERM
 // to the group, a grace period for orderly exit, then SIGKILL to the group.
+// It returns as soon as the group is gone rather than waiting out the grace.
 // If the context is done before the grace period expires, the ladder skips
 // straight to SIGKILL. A group that is already gone is a success.
 func TerminateGroup(ctx context.Context, pgid int, grace time.Duration) error {
@@ -43,9 +48,20 @@ func TerminateGroup(ctx context.Context, pgid int, grace time.Duration) error {
 	}
 	timer := time.NewTimer(grace)
 	defer timer.Stop()
-	select {
-	case <-timer.C:
-	case <-ctx.Done():
+	poll := time.NewTicker(terminatePoll)
+	defer poll.Stop()
+wait:
+	for {
+		select {
+		case <-timer.C:
+			break wait
+		case <-ctx.Done():
+			break wait
+		case <-poll.C:
+			if !GroupAlive(pgid) {
+				return nil
+			}
+		}
 	}
 	if !GroupAlive(pgid) {
 		return nil

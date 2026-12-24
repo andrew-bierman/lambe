@@ -200,8 +200,9 @@ reserved name — `state`, for example — is shadowed: `GET /api/v1/state`
 always returns the snapshot, never that issue's detail. This is pinned by
 test.
 
-Wrong methods on known endpoints answer 405 with the error envelope (`GET
-/api/v1/refresh` and `POST` on any GET route included). Every unmatched
+Every wrong method on a known endpoint answers 405 with the error envelope
+and an `Allow` header naming the accepted methods (`GET /api/v1/refresh`,
+`POST` on any GET route, and `PUT`, `PATCH` or `DELETE` anywhere included). Every unmatched
 request answers 404 with the error envelope — never the net/http plaintext
 page. The two 404 shapes differ by source: a single-segment identifier under
 `/api/v1/` that names no issue reaches the wildcard and answers

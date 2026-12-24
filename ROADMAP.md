@@ -30,15 +30,10 @@ live in [docs/SYMPHONY.md](docs/SYMPHONY.md).
 - **Distribution & verification**: signed GoReleaser archives, Homebrew cask,
   `.deb`/`.rpm`/`.apk` packages, checksum/cosign installer (`scripts/install.sh`),
   fault-injection suite (`test/faultsuite`), real-`bd` supervision E2E tests,
-  and `scripts/e2e`.
+  the codified QA walkthrough flows (#173), and `scripts/e2e`.
 
 ## Next
 
-- **Walkthrough E2E coverage (#173)**: codify installer resolution/fallback,
-  Beads-backed first-run and doctor checks, real-tracker daemon lifecycle
-  (`enqueue`, `run`, `status`, `global`, `logs`, lock contention exit code 3),
-  CLI exit-code matrix, PTY snapshot TUI demo, and stdio MCP handshake in
-  automated E2E.
 - **Symphony conformance completion** ([docs/SYMPHONY.md](docs/SYMPHONY.md)):
   item-by-item §17 acceptance matrix evidence, §17.2 workspace-key alignment,
   §13.7 HTTP extension audit, and pinned live Codex app-server verification.
