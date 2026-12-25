@@ -256,7 +256,7 @@ func runLogsFollow(path string, stallAfter time.Duration, issue string, follow, 
 	defer stop()
 
 	previous := map[string]daemon.LiveRun{}
-	notifiedMissing := false
+	notifiedMissing, notifiedStopped := false, false
 	render := func() error {
 		snapshot, alive, err := daemon.ReadLive(path)
 		if err != nil {
@@ -268,7 +268,10 @@ func runLogsFollow(path string, stallAfter time.Duration, issue string, follow, 
 		if asJSON {
 			return json.NewEncoder(out).Encode(liveJSON{LiveSnapshot: snapshot, Alive: alive, Machine: daemon.DefaultMachine()})
 		}
-		if !alive && len(previous) == 0 {
+		if alive {
+			notifiedStopped = false
+		} else if len(previous) == 0 && !notifiedStopped {
+			notifiedStopped = true
 			if _, err := fmt.Fprintln(out, "Daemon stopped; showing historical output."); err != nil {
 				return err
 			}
@@ -287,7 +290,7 @@ func runLogsFollow(path string, stallAfter time.Duration, issue string, follow, 
 				continue
 			}
 			if seen {
-				text = tailDelta(text, run.TailBytes-old.TailBytes)
+				text = newOutput(old, run)
 			} // A first sighting prints its full tail, whatever TailBytes claims.
 			previous[run.IssueID] = run
 			if !run.WakeAt.IsZero() {
@@ -346,6 +349,20 @@ func selectRuns(snapshot daemon.LiveSnapshot, issue string) []daemon.LiveRun {
 		}
 	}
 	return nil
+}
+
+// newOutput returns what run printed since old was read. TailBytes restarts at
+// zero with a new attempt or a new daemon, so its difference only counts new
+// output when the rest of the tail is output already shown; otherwise the
+// whole tail is new.
+func newOutput(old, run daemon.LiveRun) string {
+	added := tailDelta(run.Tail, run.TailBytes-old.TailBytes)
+	// A tail cut inside a character starts with replacement characters.
+	shown := strings.TrimLeft(strings.TrimSuffix(run.Tail, added), "\uFFFD")
+	if !strings.HasSuffix(old.Tail, shown) {
+		return run.Tail
+	}
+	return added
 }
 
 func tailDelta(current string, added int64) string {

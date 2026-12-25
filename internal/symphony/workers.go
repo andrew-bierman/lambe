@@ -106,7 +106,15 @@ func (l *Loop) collect(ctx context.Context) {
 			switch w.stop {
 			case workerRunning:
 			case workerClaimLost:
-				l.removeCheckpoint(id)
+				// The worker may have returned before it was canceled, leaving
+				// its agent alive for a next turn that will not come.
+				l.closeRunnerSession(ctx, id)
+				if !w.finished {
+					// A finished worker gave the claim up itself; a deferral
+					// must keep its saved continuation and reported phase.
+					l.progress(w.session, phaseClaimLost, nil)
+					l.removeCheckpoint(id)
+				}
 				delete(l.sessions, id)
 				continue
 			case workerTerminal:

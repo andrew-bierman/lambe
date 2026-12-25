@@ -3,11 +3,11 @@ package pi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/andrew-bierman/lambe/internal/harness"
@@ -90,24 +90,45 @@ type Driver struct {
 	classifier *LimitClassifier
 	sessionID  string // adopted from get_state when Options.SessionID is empty
 
-	mu        sync.Mutex // guards client, streaming, result
+	runMu  sync.Mutex // serializes Run
+	lifeMu sync.Mutex // serializes Start, Resume and Close
+
+	mu        sync.Mutex // guards the fields below and every turn's fields
 	client    *Client
+	loopDone  chan struct{}
 	streaming bool
-	result    chan harness.Outcome
+	turn      *turn               // the active Run; nil between runs
+	tools     map[string]struct{} // tool executions in flight in client
+	swarmSeen time.Time           // last live swarm status; zero when no swarm is live
 
-	runMu sync.Mutex // serializes Run
+	swarmGrace time.Duration
+	swarmStale time.Duration
 
-	wdMu       sync.Mutex // guards watchdog
-	watchdog   *proc.Watchdog
-	escalation atomic.Int32        // 0 armed, 1 probe sent, 2 killing
-	runStart   time.Time           // guarded by wdMu; start of the armed run
-	tools      map[string]struct{} // guarded by wdMu; tool executions in flight this run
-	killed     atomic.Bool
+	// abortSent wakes the event loop after Abort, because an idle session
+	// answers an abort without settling again.
+	abortSent chan struct{}
 
 	events    chan harness.Event
-	loopDone  chan struct{}
 	closeOnce sync.Once
 	closed    chan struct{}
+}
+
+// turn is the state of one Run. Outcomes and watchdog expiries are bound to
+// the turn they belong to, so a late one cannot end the next Run. Fields other
+// than result are guarded by Driver.mu.
+type turn struct {
+	result   chan harness.Outcome // buffered; the first outcome wins
+	start    time.Time
+	watchdog *proc.Watchdog
+	armed    int  // identifies the current watchdog; an expiry of an older one is stale
+	probing  bool // the silence probe was sent and has not been answered
+	held     bool // the agent settled while its swarm was still going
+	// heldAborted is the aborted flag of the settle being held.
+	heldAborted bool
+	// abortAsked is set once Driver.Abort was called during this turn. It
+	// tells lambe's own abort from one an extension made: pi-swarm aborts its
+	// coordinator's turn while the members keep working.
+	abortAsked bool
 }
 
 // Interface conformance check.
@@ -136,6 +157,9 @@ func New(opts Options) *Driver {
 		opts:       opts,
 		log:        logger,
 		classifier: NewLimitClassifier(opts.LimitHorizon),
+		swarmGrace: defaultSwarmGrace,
+		swarmStale: defaultSwarmStale,
+		abortSent:  make(chan struct{}, 1),
 		events:     make(chan harness.Event, 1024),
 		closed:     make(chan struct{}),
 	}
@@ -152,12 +176,24 @@ func (d *Driver) Capabilities() harness.Capabilities {
 // attached before any prompt can be sent, and the streaming state is
 // synced from get_state so prompt-vs-steer never races a resumed run.
 func (d *Driver) Start(ctx context.Context) error {
+	d.lifeMu.Lock()
+	defer d.lifeMu.Unlock()
+	return d.start(ctx)
+}
+
+// start is Start for callers that hold lifeMu.
+func (d *Driver) start(ctx context.Context) error {
+	select {
+	case <-d.closed:
+		return errClosed
+	default:
+	}
 	d.mu.Lock()
-	if d.client != nil {
-		d.mu.Unlock()
+	started := d.client != nil
+	d.mu.Unlock()
+	if started {
 		return nil
 	}
-	d.mu.Unlock()
 
 	path := d.opts.Path
 	if path == "" {
@@ -186,19 +222,33 @@ func (d *Driver) Start(ctx context.Context) error {
 	}
 	d.mu.Lock()
 	d.client = client
-	d.loopDone = make(chan struct{})
+	loopDone := make(chan struct{})
+	d.loopDone = loopDone
+	d.streaming = false
+	d.tools = map[string]struct{}{}
+	d.swarmSeen = time.Time{}
 	d.mu.Unlock()
 
-	go d.loop(client)
+	go d.loop(client, loopDone)
 
-	if err := d.refreshState(ctx, client); err != nil {
+	// Close waits for lifeMu, so it must be able to cut the handshake short.
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-d.closed:
+			cancel()
+		case <-sctx.Done():
+		}
+	}()
+	if err := d.refreshState(sctx, client); err != nil {
 		_ = client.Close(context.WithoutCancel(ctx), d.opts.TerminateGrace)
 		d.mu.Lock()
 		if d.client == client {
 			d.client = nil
 		}
 		d.mu.Unlock()
-		<-d.loopDone
+		<-loopDone
 		return err
 	}
 	return nil
@@ -230,7 +280,9 @@ func (d *Driver) Steer(ctx context.Context, text string) error {
 	return err
 }
 
-// Abort asks the agent to abort its current operation.
+// Abort asks the agent to abort its current operation. It also ends a Run
+// that is only waiting for a swarm: the session is idle then, and Pi may not
+// settle again.
 func (d *Driver) Abort(ctx context.Context) error {
 	client, err := d.ensureStarted(ctx)
 	if err != nil {
@@ -238,7 +290,27 @@ func (d *Driver) Abort(ctx context.Context) error {
 	}
 	cctx, cancel := context.WithTimeout(ctx, d.opts.CallTimeout)
 	defer cancel()
+	d.mu.Lock()
+	t := d.turn
+	first := t != nil && !t.abortAsked
+	if first {
+		t.abortAsked = true
+	}
+	d.mu.Unlock()
 	_, err = client.Call(cctx, Command{Type: CmdAbort})
+	var refused *CommandError
+	if errors.As(err, &refused) {
+		if first {
+			d.mu.Lock()
+			t.abortAsked = false
+			d.mu.Unlock()
+		}
+		return err
+	}
+	select {
+	case d.abortSent <- struct{}{}:
+	default: // a wake-up is already pending
+	}
 	return err
 }
 
@@ -246,16 +318,21 @@ func (d *Driver) Abort(ctx context.Context) error {
 // given backend session id: spawning with the same id opens-or-creates
 // that session for the working directory.
 func (d *Driver) Resume(ctx context.Context, sessionID string) error {
+	d.lifeMu.Lock()
+	defer d.lifeMu.Unlock()
 	select {
 	case <-d.closed:
-		return fmt.Errorf("resume on closed driver")
+		return errClosed
 	default:
 	}
 	if err := d.shutdown(context.WithoutCancel(ctx)); err != nil {
 		return err
 	}
+	d.mu.Lock()
 	d.opts.SessionID = sessionID
-	return d.Start(ctx)
+	d.sessionID = ""
+	d.mu.Unlock()
+	return d.start(ctx)
 }
 
 // SessionStats returns the session's current usage snapshot.
@@ -276,7 +353,10 @@ func (d *Driver) SessionStats(ctx context.Context) (harness.SessionStats, error)
 // Run supervises one full turn: it submits the prompt (steering if the
 // agent is mid-run) and blocks until the turn settles, a provider limit is
 // suspected, the watchdog kills the process group, or the process exits.
-// Completion is reported only on agent_settled, never on agent_end.
+// Completion is reported only on agent_settled, never on agent_end. While a
+// pi-swarm swarm started by the agent is still going, a settle is held back
+// until the swarm is over and the session idle, unless Abort was called during
+// this run. Every other way for a run to end applies to a held run too.
 func (d *Driver) Run(ctx context.Context, promptText string) (harness.Outcome, error) {
 	d.runMu.Lock()
 	defer d.runMu.Unlock()
@@ -286,20 +366,15 @@ func (d *Driver) Run(ctx context.Context, promptText string) (harness.Outcome, e
 		return harness.Outcome{Kind: harness.OutcomeFailed, Err: err}, err
 	}
 
-	d.mu.Lock()
-	d.result = make(chan harness.Outcome, 1)
-	d.mu.Unlock()
 	d.classifier.Reset()
-	d.escalation.Store(0)
-	d.killed.Store(false)
-	d.armWatchdog()
-	defer d.stopWatchdog()
+	t := d.beginTurn()
+	defer d.endTurn(t)
 
 	ackRec, err := d.submitPrompt(ctx, client, promptText)
 	if err != nil {
 		select {
-		case out := <-d.result:
-			return out, out.Err
+		case out := <-t.result:
+			return out, out.RunError()
 		default:
 		}
 		out := harness.Outcome{Kind: harness.OutcomeFailed, Err: err}
@@ -318,20 +393,32 @@ func (d *Driver) Run(ctx context.Context, promptText string) (harness.Outcome, e
 	}
 
 	select {
-	case out := <-d.result:
+	case out := <-t.result:
 		return out, out.RunError()
 	case <-ctx.Done():
-		go d.kill(client, "run context cancelled") //nolint:gosec // G118: deliberate; ctx is the thing being cancelled.
-		out := harness.Outcome{
-			Kind:            harness.OutcomeFailed,
-			Retryable:       true,
-			AttemptConsumed: true,
-			Err:             ctx.Err(),
-		}
-		return out, ctx.Err()
+		return d.cancelled(ctx, client, t)
 	case <-client.Done():
-		if out, found := d.takeResult(250 * time.Millisecond); found {
+		if out, found := takeResult(t, 250*time.Millisecond); found {
 			return out, out.RunError()
+		}
+		// The stream can end while the process lives on: it closed stdout,
+		// or wrote a record over the frame limit. Such an agent can no
+		// longer be supervised, so it is not left running.
+		waitDelay := d.opts.WaitDelay
+		if waitDelay <= 0 {
+			waitDelay = proc.DefaultWaitDelay
+		}
+		timer := time.NewTimer(waitDelay)
+		defer timer.Stop()
+		select {
+		case <-client.proc.WaitDone():
+		case <-ctx.Done():
+			return d.cancelled(ctx, client, t)
+		case <-timer.C:
+			d.log.Warn("agent output ended but its process is still running; terminating it")
+			if err := client.Terminate(ctx, d.opts.TerminateGrace); err != nil {
+				d.log.Warn("kill ladder failed", "err", err)
+			}
 		}
 		waitErr := client.WaitErr()
 		clean := waitErr == nil
@@ -356,6 +443,8 @@ func (d *Driver) Close(ctx context.Context) error {
 	var err error
 	d.closeOnce.Do(func() {
 		close(d.closed)
+		d.lifeMu.Lock()
+		defer d.lifeMu.Unlock()
 		err = d.shutdown(ctx)
 		close(d.events)
 	})
@@ -363,6 +452,22 @@ func (d *Driver) Close(ctx context.Context) error {
 }
 
 // --- internals ---
+
+// errClosed is returned for a Start or Resume after Close: a process spawned
+// then would have no owner.
+var errClosed = errors.New("pi driver is closed")
+
+// cancelled ends a run whose context is done: the kill ladder runs in the
+// background and the run fails as retryable.
+func (d *Driver) cancelled(ctx context.Context, client *Client, t *turn) (harness.Outcome, error) {
+	go d.kill(client, t, "run context cancelled") //nolint:gosec // G118: deliberate; ctx is the thing being cancelled.
+	return harness.Outcome{
+		Kind:            harness.OutcomeFailed,
+		Retryable:       true,
+		AttemptConsumed: true,
+		Err:             ctx.Err(),
+	}, ctx.Err()
+}
 
 // ensureStarted returns the live client, starting the process if needed.
 func (d *Driver) ensureStarted(ctx context.Context) (*Client, error) {
@@ -377,6 +482,9 @@ func (d *Driver) ensureStarted(ctx context.Context) (*Client, error) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.client == nil {
+		return nil, errClosed
+	}
 	return d.client, nil
 }
 
@@ -419,43 +527,94 @@ func (d *Driver) refreshState(ctx context.Context, client *Client) error {
 	return nil
 }
 
+// eventLoop is the state only the loop goroutine touches.
+type eventLoop struct {
+	client *Client
+	// grace runs while a held turn waits out swarmGrace; nil otherwise.
+	grace *time.Timer
+	// settles tracks the settles still fetching stats.
+	settles sync.WaitGroup
+}
+
+// stopGrace cancels the pending completion of a held turn, if any.
+func (l *eventLoop) stopGrace() {
+	if l.grace != nil {
+		l.grace.Stop()
+		l.grace = nil
+	}
+}
+
 // loop consumes client records until the stream ends, converting each to a
-// typed event and applying driver state updates.
-func (d *Driver) loop(client *Client) {
-	d.mu.Lock()
-	done := d.loopDone
-	d.mu.Unlock()
+// typed event and applying driver state updates. After Close it keeps
+// draining: an abandoned stream would block the client's reader for good.
+func (d *Driver) loop(client *Client, done chan struct{}) {
+	l := &eventLoop{client: client}
 	defer close(done)
-	for rec := range client.Events() {
-		if d.handleRecord(client, rec) {
-			return
+	defer l.settles.Wait()
+	defer l.stopGrace()
+	for {
+		var graceOver <-chan time.Time
+		if l.grace != nil {
+			graceOver = l.grace.C
+		}
+		select {
+		case rec, ok := <-client.Events():
+			if !ok {
+				// An exit within the grace period still completes the turn.
+				if l.grace != nil {
+					d.releaseHeld(l, false)
+				}
+				return
+			}
+			select {
+			case <-d.closed:
+			default:
+				d.handleRecord(l, rec)
+			}
+		case <-graceOver:
+			if len(client.Events()) > 0 {
+				// A record that is already here may start another turn.
+				l.grace.Reset(time.Millisecond)
+				continue
+			}
+			l.grace = nil
+			d.releaseHeld(l, false)
+		case <-d.abortSent:
+			d.releaseHeld(l, true)
 		}
 	}
 }
 
-// handleRecord processes one record; it returns true only when the driver
-// is closed and the loop must stop.
-func (d *Driver) handleRecord(client *Client, rec Record) bool {
-	select {
-	case <-d.closed:
-		return true
-	default:
+// handleRecord processes one record.
+func (d *Driver) handleRecord(l *eventLoop, rec Record) {
+	client := l.client
+	if showsProgress(rec.Type) {
+		d.probeAnswered()
 	}
 	switch rec.Type {
 	case EventAgentStart:
-		d.setStreaming(true)
+		l.stopGrace()
+		d.mu.Lock()
+		d.streaming = true
+		if d.turn != nil {
+			d.turn.held = false
+		}
+		d.mu.Unlock()
 		d.emit(harness.AgentStartedEvent{})
 	case EventAgentEnd:
-		d.setStreaming(false)
+		// Pi still counts as streaming here: a retry, a compaction or queued
+		// work may follow, and it refuses a plain prompt until it settles.
 		d.emit(harness.AgentEndedEvent{WillRetry: rec.WillRetry})
 	case EventAgentSettled:
-		d.setStreaming(false)
+		l.stopGrace()
 		d.emit(harness.AgentSettledEvent{Aborted: rec.Aborted})
-		d.settle(client, rec.Aborted)
+		d.agentSettled(l, rec.Aborted)
+	case EventExtensionUI:
+		d.extensionUI(l, rec)
 	case EventMessageEnd:
 		if rec.Message == nil {
 			d.emit(harness.UnknownEvent{Type: rec.Type})
-			return false
+			return
 		}
 		ev := harness.MessageCompletedEvent{
 			Role:       rec.Message.Role,
@@ -501,7 +660,110 @@ func (d *Driver) handleRecord(client *Client, rec Record) bool {
 	default:
 		d.emit(harness.UnknownEvent{Type: rec.Type})
 	}
-	return false
+}
+
+// extensionUI handles one extension UI request. lambe runs unattended, so a
+// dialog is always dismissed and never approved; an extension that should go
+// ahead without a user has to be configured to (pi-swarm: autoStart). A method
+// this driver does not know is dismissed as well: Pi ignores a response nobody
+// waits for, while an unanswered dialog would block its tool call for good.
+func (d *Driver) extensionUI(l *eventLoop, rec Record) {
+	switch rec.Method {
+	case uiSetStatus:
+		if rec.StatusKey == swarmStatusKey {
+			d.swarmStatus(l, rec.StatusText)
+		}
+		d.emit(harness.UnknownEvent{Type: rec.Type})
+	case uiNotify, uiSetWidget, uiSetTitle, uiSetEditorText:
+		d.emit(harness.UnknownEvent{Type: rec.Type})
+	default:
+		known := rec.Method == uiSelect || rec.Method == uiConfirm || rec.Method == uiInput || rec.Method == uiEditor
+		d.log.Warn("dismissing extension dialog; no user is attached",
+			"method", rec.Method, "known_method", known, "title", rec.Title, "id", rec.ID)
+		if err := l.client.cancelDialog(rec.ID); err != nil {
+			d.log.Warn("dismiss extension dialog", "id", rec.ID, "err", err)
+		}
+		d.emit(harness.DiagnosticEvent{
+			Message: fmt.Sprintf("extension dialog dismissed (no user attached): %s %q", rec.Method, rec.Title),
+		})
+	}
+}
+
+// swarmStatus applies one pi-swarm status. A swarm that ends while a turn is
+// held starts the grace period after which the turn completes.
+func (d *Driver) swarmStatus(l *eventLoop, text string) {
+	live := swarmLive(text)
+	d.mu.Lock()
+	held := d.turn != nil && d.turn.held
+	if live {
+		d.swarmSeen = time.Now()
+	} else {
+		d.swarmSeen = time.Time{}
+	}
+	d.mu.Unlock()
+	switch {
+	case !held:
+	case live:
+		l.stopGrace()
+		d.probeAnswered()
+	case l.grace == nil:
+		l.grace = time.NewTimer(d.swarmGrace)
+	}
+}
+
+// agentSettled completes the active turn, or holds it while a swarm is still
+// going. Without a swarm every settle completes it. With one, an aborted settle
+// is held like any other unless lambe asked for the abort.
+func (d *Driver) agentSettled(l *eventLoop, aborted bool) {
+	d.mu.Lock()
+	d.streaming = false
+	clear(d.tools)
+	t := d.turn
+	hold := t != nil && !t.abortAsked && !d.swarmSeen.IsZero()
+	if t != nil {
+		t.held = hold
+		t.heldAborted = aborted
+	}
+	d.mu.Unlock()
+	if hold {
+		d.log.Info("agent settled while its swarm is still running; holding the turn", "aborted", aborted)
+		return
+	}
+	d.settle(l, t, aborted)
+}
+
+// releaseHeld completes the active turn if it is still held. With onAbort set
+// it does so only if Abort was called during this turn, and reports the turn
+// as aborted; otherwise the outcome reflects the settle that was held.
+func (d *Driver) releaseHeld(l *eventLoop, onAbort bool) {
+	d.mu.Lock()
+	t := d.turn
+	release := t != nil && t.held && (!onAbort || t.abortAsked)
+	aborted := onAbort
+	if release {
+		t.held = false
+		aborted = onAbort || t.heldAborted
+	}
+	d.mu.Unlock()
+	if release {
+		l.stopGrace()
+		d.log.Info("completing the held turn", "abort_requested", onAbort)
+		d.settle(l, t, aborted)
+	}
+}
+
+// showsProgress reports whether an event proves that the agent itself is
+// moving. Command responses, queue updates and extension UI requests do not:
+// Pi sends those even when the model call or tool it waits for is stuck.
+func showsProgress(eventType string) bool {
+	switch eventType {
+	case EventAgentStart, EventAgentEnd, EventMessageEnd, EventToolExecStart, EventToolExecEnd,
+		EventAutoRetrySt, EventAutoRetryEnd,
+		"turn_start", "turn_end", "message_start", "message_update", "tool_execution_update":
+		return true
+	default:
+		return false
+	}
 }
 
 // emit delivers one typed event, aborting when the driver closes.
@@ -509,36 +771,33 @@ func (d *Driver) emit(ev harness.Event) {
 	harness.Emit(d.events, ev, d.closed)
 }
 
-// setStreaming updates the tracked streaming state.
-func (d *Driver) setStreaming(v bool) {
-	d.mu.Lock()
-	d.streaming = v
-	d.mu.Unlock()
-}
-
 // settle completes a run: fetch per-turn stats, record them, deliver the
-// settled outcome.
-func (d *Driver) settle(client *Client, aborted bool) {
-	out := harness.Outcome{
-		Kind:            harness.OutcomeSettled,
-		Aborted:         aborted,
-		AttemptConsumed: true,
-	}
-	cctx, cancel := context.WithTimeout(context.Background(), DefaultStatsTimeout)
-	defer cancel()
-	if rec, err := client.Call(cctx, Command{Type: CmdGetSessionStat}); err == nil {
-		if stats, serr := d.decodeStats(rec); serr == nil {
-			out.Stats = &stats
-			if d.opts.Stats != nil {
-				d.opts.Stats.RecordTurnStats(d.sessionFor(stats), stats)
+// settled outcome to t (nil when no Run is active). The fetch runs off the
+// loop: a burst of events ahead of the stats response would otherwise fill the
+// event buffer and keep the response from ever being read.
+func (d *Driver) settle(l *eventLoop, t *turn, aborted bool) {
+	l.settles.Go(func() {
+		out := harness.Outcome{
+			Kind:            harness.OutcomeSettled,
+			Aborted:         aborted,
+			AttemptConsumed: true,
+		}
+		cctx, cancel := context.WithTimeout(context.Background(), DefaultStatsTimeout)
+		defer cancel()
+		if rec, err := l.client.Call(cctx, Command{Type: CmdGetSessionStat}); err == nil {
+			if stats, serr := d.decodeStats(rec); serr == nil {
+				out.Stats = &stats
+				if d.opts.Stats != nil {
+					d.opts.Stats.RecordTurnStats(d.sessionFor(stats), stats)
+				}
+			} else {
+				d.log.Warn("decode session stats", "err", serr)
 			}
 		} else {
-			d.log.Warn("decode session stats", "err", serr)
+			d.log.Warn("fetch session stats", "err", err)
 		}
-	} else {
-		d.log.Warn("fetch session stats", "err", err)
-	}
-	d.deliverResult(out)
+		deliver(t, out)
+	})
 }
 
 // decodeStats decodes a get_session_stats response into the harness type.
@@ -591,103 +850,116 @@ func (d *Driver) observeError(client *Client, text string) {
 	confidence, evidence := d.classifier.Suspicion()
 	d.log.Warn("provider limit suspected",
 		"confidence", confidence, "wake_horizon", d.classifier.WakeHorizon(), "evidence", evidence)
-	d.deliverResult(harness.Outcome{
+	d.mu.Lock()
+	t := d.turn
+	d.mu.Unlock()
+	deliver(t, harness.Outcome{
 		Kind:            harness.OutcomeLimitSuspected,
 		WakeAt:          time.Now().Add(d.classifier.WakeHorizon()),
 		Confidence:      confidence,
 		Retryable:       true,
 		AttemptConsumed: false,
 	})
-	go d.kill(client, "limit suspected")
+	go d.kill(client, t, "limit suspected")
 }
 
-// takeResult waits up to window for the active Run's outcome and reports
-// whether one arrived.
-func (d *Driver) takeResult(window time.Duration) (harness.Outcome, bool) {
-	d.mu.Lock()
-	ch := d.result
-	d.mu.Unlock()
-	if ch == nil {
-		return harness.Outcome{}, false
-	}
+// takeResult waits up to window for the turn's outcome and reports whether one
+// arrived.
+func takeResult(t *turn, window time.Duration) (harness.Outcome, bool) {
 	timer := time.NewTimer(window)
 	defer timer.Stop()
 	select {
-	case out := <-ch:
+	case out := <-t.result:
 		return out, true
 	case <-timer.C:
 		return harness.Outcome{}, false
 	}
 }
 
-// deliverResult hands one outcome to the active Run, if any.
-func (d *Driver) deliverResult(out harness.Outcome) {
-	d.mu.Lock()
-	ch := d.result
-	d.mu.Unlock()
-	harness.DeliverResult(ch, out)
+// deliver hands one outcome to a turn, if there is one.
+func deliver(t *turn, out harness.Outcome) {
+	if t != nil {
+		harness.DeliverResult(t.result, out)
+	}
 }
 
-// armWatchdog arms the silence/deadline watchdog for one run. When
+// beginTurn registers a new active turn and arms its watchdog. When
 // SilenceAfter is unset but MaxRun is set, the deadline alone arms it.
-func (d *Driver) armWatchdog() {
-	d.stopWatchdog()
+func (d *Driver) beginTurn() *turn {
+	t := &turn{result: make(chan harness.Outcome, 1), start: time.Now()}
 	silence := d.opts.SilenceAfter
-	maxRun := d.opts.MaxRun
-	if silence <= 0 {
+	if maxRun := d.opts.MaxRun; silence <= 0 || (maxRun > 0 && maxRun < silence) {
 		silence = maxRun
 	}
-	if silence <= 0 {
-		return
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.turn = t
+	if silence > 0 {
+		d.arm(t, silence)
 	}
-	if maxRun > 0 && maxRun < silence {
-		silence = maxRun
-	}
-	d.wdMu.Lock()
-	defer d.wdMu.Unlock()
-	d.escalation.Store(0)
-	d.runStart = time.Now()
-	d.tools = map[string]struct{}{}
-	d.watchdog = proc.NewWatchdog(maxRun, silence, d.onExpiry)
+	return t
 }
 
-// remainingRun returns what is left of MaxRun for the current run, so a
-// re-armed watchdog keeps the original deadline. Caller holds wdMu.
-func (d *Driver) remainingRun() time.Duration {
-	if d.opts.MaxRun <= 0 {
-		return 0
+// endTurn disarms the turn's watchdog and unregisters it.
+func (d *Driver) endTurn(t *turn) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	t.disarm()
+	if d.turn == t {
+		d.turn = nil
 	}
-	return max(time.Millisecond, d.opts.MaxRun-time.Since(d.runStart))
 }
 
-// stopWatchdog disarms the watchdog, if armed.
-func (d *Driver) stopWatchdog() {
-	d.wdMu.Lock()
-	defer d.wdMu.Unlock()
-	if d.watchdog != nil {
-		d.watchdog.Stop()
-		d.watchdog = nil
+// arm replaces the turn's watchdog with one that waits silence, keeping the
+// original MaxRun deadline. Caller holds mu.
+func (d *Driver) arm(t *turn, silence time.Duration) {
+	t.disarm()
+	var remaining time.Duration
+	if d.opts.MaxRun > 0 {
+		remaining = max(time.Millisecond, d.opts.MaxRun-time.Since(t.start))
+	}
+	armed := t.armed
+	t.watchdog = proc.NewWatchdog(remaining, silence, func(reason proc.ExpiryReason) {
+		d.onExpiry(t, armed, reason)
+	})
+}
+
+// disarm stops the watchdog and makes an expiry already under way stale.
+// Caller holds Driver.mu.
+func (t *turn) disarm() {
+	t.armed++
+	if t.watchdog != nil {
+		t.watchdog.Stop()
+		t.watchdog = nil
 	}
 }
 
 // recordSeen is the liveness hook: every valid stdout record resets the
 // silence timer.
 func (d *Driver) recordSeen() {
-	d.wdMu.Lock()
-	defer d.wdMu.Unlock()
-	if d.watchdog != nil {
-		d.watchdog.FrameSeen()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.turn != nil && d.turn.watchdog != nil {
+		d.turn.watchdog.FrameSeen()
+	}
+}
+
+// probeAnswered ends the probe window once the agent moves again, so its next
+// quiet spell gets the full SilenceAfter and a probe of its own.
+func (d *Driver) probeAnswered() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if t := d.turn; t != nil && t.probing && t.watchdog != nil {
+		t.probing = false
+		d.arm(t, d.opts.SilenceAfter)
 	}
 }
 
 // toolInFlight records a tool execution starting or ending. A tool that is
 // still running keeps a quiet agent alive: see onExpiry.
 func (d *Driver) toolInFlight(id string, running bool) {
-	d.wdMu.Lock()
-	defer d.wdMu.Unlock()
-	if d.tools == nil {
-		return
-	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	if running {
 		d.tools[id] = struct{}{}
 	} else {
@@ -700,59 +972,60 @@ func (d *Driver) toolInFlight(id string, running bool) {
 // deadline expiry, aborts and runs the kill ladder, delivering a
 // retryable watchdog-kill outcome. Silence while a tool execution is in
 // flight is not a stall: a long build or test run is quiet by nature, so the
-// silence timer re-arms instead and only MaxRun bounds the tool.
-func (d *Driver) onExpiry(reason proc.ExpiryReason) {
-	select {
-	case <-d.closed:
-		return
-	default:
-	}
-	d.stopWatchdog()
+// silence timer re-arms instead and only MaxRun bounds the tool. The same goes
+// for a held turn whose swarm reported itself recently. A held turn with a
+// stale swarm gets the probe window but no steer: its session is idle, and Pi
+// only queues a steer until some later turn.
+func (d *Driver) onExpiry(t *turn, armed int, reason proc.ExpiryReason) {
 	d.mu.Lock()
 	client := d.client
-	d.mu.Unlock()
-	if client == nil {
+	if t.armed != armed || client == nil {
+		d.mu.Unlock()
 		return
 	}
-	if reason == proc.ReasonSilence && d.opts.SilenceAfter > 0 {
-		d.wdMu.Lock()
-		busy := len(d.tools) > 0
-		if busy {
-			d.escalation.Store(0)
-			d.watchdog = proc.NewWatchdog(d.remainingRun(), d.opts.SilenceAfter, d.onExpiry)
-		}
-		d.wdMu.Unlock()
-		if busy {
+	silenceAfter := d.opts.SilenceAfter
+	held := t.held
+	if reason == proc.ReasonSilence && silenceAfter > 0 {
+		swarming := held && !d.swarmSeen.IsZero() && time.Since(d.swarmSeen) < d.swarmStale
+		if len(d.tools) > 0 || swarming {
+			t.probing = false
+			d.arm(t, silenceAfter)
+			d.mu.Unlock()
 			return
 		}
 	}
-	if reason == proc.ReasonDeadline || d.escalation.Add(1) > 1 {
-		d.kill(client, reason.String())
+	if reason == proc.ReasonDeadline || t.probing {
+		t.disarm()
+		d.mu.Unlock()
+		d.kill(client, t, reason.String())
 		return
 	}
-	d.log.Warn("silence watchdog fired; sending steer probe", "silence_after", d.opts.SilenceAfter)
+	t.probing = true
+	d.arm(t, d.opts.ProbeWindow)
+	d.mu.Unlock()
+	if held {
+		d.log.Warn("held turn went silent; its swarm stopped reporting", "silence_after", silenceAfter)
+		return
+	}
+	d.log.Warn("silence watchdog fired; sending steer probe", "silence_after", silenceAfter)
 	if err := client.Notify(Command{Type: CmdSteer, Message: d.opts.SteerProbeMessage}); err != nil {
 		d.log.Warn("steer probe failed", "err", err)
 	}
-	d.wdMu.Lock()
-	d.watchdog = proc.NewWatchdog(d.remainingRun(), d.opts.ProbeWindow, d.onExpiry)
-	d.wdMu.Unlock()
 }
 
 // kill aborts the agent best-effort, delivers the retryable watchdog-kill
-// outcome, then runs the group kill ladder. The outcome is delivered
+// outcome to t, then runs the group kill ladder. The outcome is delivered
 // before the ladder so a Run racing process-exit still reports the kill.
-// Idempotent per run.
-func (d *Driver) kill(client *Client, reason string) {
-	if !d.killed.CompareAndSwap(false, true) {
+// Idempotent per process.
+func (d *Driver) kill(client *Client, t *turn, reason string) {
+	if !client.killed.CompareAndSwap(false, true) {
 		return
 	}
-	d.stopWatchdog()
 	d.log.Warn("killing agent process group", "reason", reason)
 	ctx, cancel := context.WithTimeout(context.Background(), DefaultCallTimeout)
 	defer cancel()
 	_ = client.Notify(Command{Type: CmdAbort})
-	d.deliverResult(harness.Outcome{
+	deliver(t, harness.Outcome{
 		Kind:            harness.OutcomeWatchdogKilled,
 		Retryable:       true,
 		AttemptConsumed: true,
@@ -764,21 +1037,20 @@ func (d *Driver) kill(client *Client, reason string) {
 }
 
 // shutdown tears the process down and waits for the event loop; it does
-// not close the event stream, so Resume can restart.
+// not close the event stream, so Resume can restart. Caller holds lifeMu.
 func (d *Driver) shutdown(ctx context.Context) error {
-	d.stopWatchdog()
 	d.mu.Lock()
 	client := d.client
 	d.client = nil
-	d.result = nil
+	if d.turn != nil {
+		d.turn.disarm()
+	}
 	done := d.loopDone
 	d.mu.Unlock()
 	if client == nil {
 		return nil
 	}
 	err := client.Close(ctx, d.opts.TerminateGrace)
-	if done != nil {
-		<-done
-	}
+	<-done
 	return err
 }

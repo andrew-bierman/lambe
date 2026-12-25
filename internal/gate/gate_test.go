@@ -1092,13 +1092,13 @@ func TestGhCLICheckRunConclusions(t *testing.T) {
 			called := false
 			cli := &gate.GhCLI{Exec: func(_ context.Context, _ string, argv ...string) (string, error) {
 				called = true
-				want := []string{"gh", "run", "view", fullSha, "--json", "status,conclusion"}
+				want := []string{"gh", "run", "view", "4242", "--json", "status,conclusion"}
 				if fmt.Sprint(argv) != fmt.Sprint(want) {
 					t.Errorf("argv = %v, want %v", argv, want)
 				}
 				return tc.json, tc.execErr
 			}}
-			res, err := cli.CheckRun(context.Background(), fullSha)
+			res, err := cli.CheckRun(context.Background(), "4242")
 			if called != true {
 				t.Fatal("exec seam not invoked")
 			}

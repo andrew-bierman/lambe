@@ -65,8 +65,30 @@ const (
 	EventAutoRetrySt   = "auto_retry_start"
 	EventAutoRetryEnd  = "auto_retry_end"
 	EventExtensionErr  = "extension_error"
+	EventExtensionUI   = "extension_ui_request"
 	EventResponse      = "response"
 )
+
+// Extension UI methods. Pi blocks the calling extension on a dialog method
+// until the client answers; the others expect no answer.
+const (
+	uiSelect        = "select"
+	uiConfirm       = "confirm"
+	uiInput         = "input"
+	uiEditor        = "editor"
+	uiNotify        = "notify"
+	uiSetStatus     = "setStatus"
+	uiSetWidget     = "setWidget"
+	uiSetTitle      = "setTitle"
+	uiSetEditorText = "set_editor_text"
+)
+
+// wireDialogCancel is the extension_ui_response that dismisses a dialog.
+type wireDialogCancel struct {
+	Type      string `json:"type"`
+	ID        string `json:"id"`
+	Cancelled bool   `json:"cancelled"`
+}
 
 // Command is one Pi stdin command. Command fields serialize flat onto the
 // wire (Pi has no data wrapper for commands); only fields relevant to Type
@@ -143,6 +165,12 @@ type Record struct {
 	ToolName     string       `json:"toolName"`
 	IsError      bool         `json:"isError"`
 	Extension    string       `json:"extensionPath"`
+
+	// Extension UI request fields below.
+	Method     string `json:"method"`
+	Title      string `json:"title"`
+	StatusKey  string `json:"statusKey"`
+	StatusText string `json:"statusText"`
 }
 
 // IsResponse reports whether the record responds to a command. Parse
@@ -160,6 +188,18 @@ type WireMessage struct {
 	Role       string          `json:"role"`
 	Content    json.RawMessage `json:"content"`
 	StopReason string          `json:"stopReason"`
+}
+
+// UnmarshalJSON decodes a message object. Extension UI requests (confirm,
+// notify) carry a plain string under the same key; it becomes the content of
+// a message without a role.
+func (m *WireMessage) UnmarshalJSON(data []byte) error {
+	if len(data) > 0 && data[0] == '"' {
+		*m = WireMessage{Content: append(json.RawMessage(nil), data...)}
+		return nil
+	}
+	type plain WireMessage
+	return json.Unmarshal(data, (*plain)(m))
 }
 
 // Text extracts the message's text content. Content is either a plain

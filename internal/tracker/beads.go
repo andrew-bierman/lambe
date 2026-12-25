@@ -21,6 +21,8 @@ type Beads struct {
 	t     Transport
 	actor string
 
+	flushMu sync.Mutex // serializes FlushWrites so no batch is applied twice
+
 	mu      sync.Mutex
 	prefix  string
 	pending []BatchOp
@@ -265,11 +267,25 @@ func (b *Beads) Heartbeat(ctx context.Context, id string) error {
 	if typed := classifyExit(err); typed != nil {
 		return fmt.Errorf("heartbeat %s: %w", id, typed)
 	}
-	text := strings.ToLower(exitText(err))
-	if strings.Contains(text, "claim") || strings.Contains(text, "lease") || strings.Contains(text, "not owner") {
+	if lostClaim(exitText(err)) {
 		return fmt.Errorf("heartbeat %s: %w: %w", id, ErrNotOwner, err)
 	}
 	return fmt.Errorf("heartbeat %s: %w", id, err)
+}
+
+// lostClaim recognizes bd's two refusals to extend a lease: another actor
+// holds the claim, or the issue is no longer in progress. It matches whole
+// phrases because every bd error repeats the issue id, and a false match
+// kills a healthy agent: "claim" alone matches an id like hq-claim-9, and
+// "lease" alone matches "release" and "please retry".
+func lostClaim(text string) bool {
+	text = strings.ToLower(text)
+	for _, phrase := range []string{"already claimed by", "not claimable", "not owner"} {
+		if strings.Contains(text, phrase) {
+			return true
+		}
+	}
+	return false
 }
 
 // Reclaim implements Tracker.
@@ -285,16 +301,42 @@ func (b *Beads) Reclaim(ctx context.Context, olderThan time.Duration, ids []stri
 }
 
 // Defer implements Tracker: the until date is the wake timer, enforced
-// lazily by the next dispatch read.
+// lazily by the next dispatch read. `bd defer` itself checks nothing, so a
+// stale owner could park a peer's live claim or reopen a closed issue. The
+// write is instead a guarded update: it expects our own running claim, and
+// on a mismatch re-reads the issue and tries once more against what it saw.
+// An issue held by another actor, or closed, fails with ErrNotOwner.
 func (b *Beads) Defer(ctx context.Context, id string, until time.Time, reason string) error {
-	_, err := b.t.Defer(ctx, id, &until, reason)
-	if err != nil {
-		if typed := classifyExit(err); typed != nil {
-			return fmt.Errorf("defer %s: %w", id, typed)
+	err := b.deferGuarded(ctx, id, until, reason, b.actor, StatusInProgress)
+	if errors.Is(err, ErrLostRace) {
+		res, showErr := b.t.Show(ctx, id)
+		if showErr != nil {
+			return fmt.Errorf("defer %s: recheck owner: %w", id, showErr)
 		}
+		issue, decErr := decodeOneIssue(res.Data)
+		if decErr != nil {
+			return fmt.Errorf("defer %s: recheck owner: %w", id, decErr)
+		}
+		if issue.Status == StatusClosed || (issue.Assignee != "" && issue.Assignee != b.actor) {
+			return fmt.Errorf("defer %s: %w: status %s, held by %q", id, ErrNotOwner, issue.State, issue.Assignee)
+		}
+		err = b.deferGuarded(ctx, id, until, reason, issue.Assignee, Status(issue.State))
+	}
+	if err != nil {
 		return fmt.Errorf("defer %s: %w", id, err)
 	}
 	return nil
+}
+
+func (b *Beads) deferGuarded(ctx context.Context, id string, until time.Time, reason, assignee string, status Status) error {
+	_, err := b.t.Update(ctx, UpdateRequest{
+		ID: id, IfAssignee: &assignee, IfStatus: status,
+		Status: StatusDeferred, DeferUntil: &until, DeferReason: reason,
+	})
+	if typed := classifyExit(err); typed != nil {
+		return typed
+	}
+	return err
 }
 
 // eventJSON mirrors one journal record line.
@@ -669,10 +711,12 @@ func (b *Beads) QueueDepRemove(fromID, toID string) error {
 // kept and the caller may retry (or drop it by re-queuing nothing and
 // abandoning the tracker). Claims, defers, and heartbeats are outside the
 // batch grammar and always go single-op; queue only what the grammar
-// allows.
+// allows. Writes queued while a flush is running stay queued for the next.
 func (b *Beads) FlushWrites(ctx context.Context) error {
+	b.flushMu.Lock()
+	defer b.flushMu.Unlock()
 	b.mu.Lock()
-	pending := b.pending
+	pending := b.pending[:len(b.pending):len(b.pending)]
 	b.mu.Unlock()
 	if len(pending) == 0 {
 		return nil
@@ -684,7 +728,7 @@ func (b *Beads) FlushWrites(ctx context.Context) error {
 		return fmt.Errorf("flush writes: %w", err)
 	}
 	b.mu.Lock()
-	b.pending = nil
+	b.pending = b.pending[len(pending):]
 	b.mu.Unlock()
 	return nil
 }
@@ -712,11 +756,20 @@ func decodeOneIssue(data json.RawMessage) (Issue, error) {
 		if len(rows) != 1 {
 			return Issue{}, fmt.Errorf("expected one issue, got %d", len(rows))
 		}
-		return rows[0].toIssue(), nil
+		return identified(rows[0])
 	}
 	var row issueJSON
 	if err := json.Unmarshal(data, &row); err != nil {
 		return Issue{}, err
+	}
+	return identified(row)
+}
+
+// identified rejects a reply that decodes but names no issue (null, {}, or
+// an unrelated object), which would otherwise pass as a successful write.
+func identified(row issueJSON) (Issue, error) {
+	if row.ID == "" {
+		return Issue{}, fmt.Errorf("issue payload has no id")
 	}
 	return row.toIssue(), nil
 }

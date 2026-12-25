@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/andrew-bierman/lambe/internal/tracker"
 )
@@ -42,6 +43,10 @@ const MetaLastGateOutput = "lambe_last_gate_output"
 // held: another actor won, nothing was written.
 var ErrCloseRace = errors.New("gate close lost race")
 
+// ErrCloseComment reports a close that succeeded but whose reason comment
+// could not be written. The issue is closed.
+var ErrCloseComment = errors.New("gate close reason comment failed")
+
 // Hub is the bd writeback surface the gate layer owns: comments,
 // CAS-guarded close, gate-retry defers, needs-human transitions, and
 // dispatch tombstones. Everything it writes is readable through bd.
@@ -50,7 +55,8 @@ type Hub interface {
 	Comment(ctx context.Context, issue, body string) error
 	// Close moves the issue to closed, guarded by ifAssignee when
 	// non-empty. A lost guard race returns an error wrapping
-	// ErrCloseRace.
+	// ErrCloseRace; a close that landed without its reason comment returns
+	// one wrapping ErrCloseComment.
 	Close(ctx context.Context, issue, ifAssignee, reason string) error
 	// Defer parks the issue until until with a reason.
 	Defer(ctx context.Context, issue string, until time.Time, reason string) error
@@ -132,7 +138,7 @@ func (h *BdHub) Close(ctx context.Context, issue, ifAssignee, reason string) err
 	}
 	if reason != "" {
 		if cerr := h.Comment(ctx, issue, reason); cerr != nil {
-			return fmt.Errorf("close %s: comment reason: %w", issue, cerr)
+			return fmt.Errorf("close %s: %w: %w", issue, ErrCloseComment, cerr)
 		}
 	}
 	return nil
@@ -151,6 +157,7 @@ func (h *BdHub) Defer(ctx context.Context, issue string, until time.Time, reason
 // comment carrying the reason and the last gate output, so the
 // escalation is readable through bd alone.
 func (h *BdHub) NeedsHuman(ctx context.Context, issue, reason, lastGateOutput string) error {
+	lastGateOutput = boundOutput(lastGateOutput)
 	meta := map[string]string{MetaNeedsHumanReason: reason, MetaLastGateOutput: lastGateOutput}
 	if _, err := h.tr.Update(ctx, tracker.UpdateRequest{
 		ID:       issue,
@@ -282,6 +289,26 @@ func isGuardMismatch(err error) bool {
 // unmarshalStrict decodes JSON after trimming surrounding noise.
 func unmarshalStrict(data string, v any) error {
 	return json.Unmarshal([]byte(strings.TrimSpace(data)), v)
+}
+
+// maxHubOutput bounds the gate output copied into one tracker write. bd takes
+// text as command arguments, and Linux refuses to start a process with a
+// single argument over 128 KiB.
+const maxHubOutput = 32 << 10
+
+// boundOutput makes gate output safe to pass to bd as an argument: no NUL
+// bytes, valid UTF-8, and only the end when it is long, which is where
+// failing commands report their errors.
+func boundOutput(output string) string {
+	output = strings.ToValidUTF8(strings.ReplaceAll(output, "\x00", ""), "\uFFFD")
+	if len(output) <= maxHubOutput {
+		return output
+	}
+	cut := len(output) - maxHubOutput
+	for !utf8.RuneStart(output[cut]) {
+		cut++
+	}
+	return fmt.Sprintf("[%d earlier bytes omitted]\n", cut) + output[cut:]
 }
 
 // trimSpace is strings.TrimSpace, kept local for the runner's import
