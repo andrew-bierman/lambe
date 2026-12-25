@@ -369,6 +369,19 @@ func (d *Driver) Steer(ctx context.Context, text string) error {
 	return err
 }
 
+// await runs call, which may block on an agent that has stopped reading stdin,
+// but no longer than ctx allows. A call left behind ends with the process.
+func await(ctx context.Context, call func() error) error {
+	done := make(chan error, 1)
+	go func() { done <- call() }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // Abort asks the agent to abort its current operation via the session/cancel
 // notification. Agents that honor it answer the in-flight prompt with
 // stopReason "cancelled" or a cancellation error.
@@ -387,7 +400,7 @@ func (d *Driver) Abort(ctx context.Context) error {
 	}
 	cctx, cancel := context.WithTimeout(ctx, d.opts.CallTimeout)
 	defer cancel()
-	err := client.cancel(cctx, sessionID)
+	err := await(cctx, func() error { return client.cancel(cctx, sessionID) })
 	if err != nil && turn != nil {
 		d.mu.Lock()
 		if d.result == turn {

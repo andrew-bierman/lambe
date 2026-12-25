@@ -33,15 +33,22 @@
 //	close-stdout    closes stdout instead of answering and keeps running
 //	burst           writes 20000 message chunks at once, then ends the turn
 //	resume-burst    like work, but session/load replays such a burst first
+//	queue           like quiet-tool, but answers prompts one after another;
+//	                only session/cancel interrupts the tool
+//	deaf            starts a tool call as soon as a prompt begins to arrive,
+//	                then stops reading stdin and never answers
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -64,7 +71,12 @@ func main() {
 		signal.Ignore(syscall.SIGPIPE)
 	}
 	agent := &fakeAgent{behavior: behavior, sessions: map[string]string{}}
-	conn := acpsdk.NewAgentSideConnection(agent, os.Stdout, os.Stdin)
+	agent.interrupted, agent.interrupt = context.WithCancel(context.Background())
+	var in io.Reader = os.Stdin
+	if behavior == "deaf" {
+		in = &deafReader{r: os.Stdin}
+	}
+	conn := acpsdk.NewAgentSideConnection(agent, os.Stdout, in)
 	currentConn = conn
 	<-conn.Done()
 	if behavior == "e2e" && os.Getenv("LAMBE_FAKE_SURVIVE") == "1" {
@@ -72,6 +84,24 @@ func main() {
 		// orphan reconciliation.
 		time.Sleep(time.Minute)
 	}
+}
+
+// deafReader stops reading for good once a prompt has come through.
+type deafReader struct {
+	r    io.Reader
+	deaf bool
+}
+
+// Read implements io.Reader.
+func (d *deafReader) Read(p []byte) (int, error) {
+	if d.deaf {
+		time.Sleep(time.Hour)
+	}
+	n, err := d.r.Read(p)
+	if d.deaf = bytes.Contains(p[:n], []byte(`"session/prompt"`)); d.deaf {
+		_, _ = os.Stdout.WriteString(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fake-1","update":{"sessionUpdate":"tool_call","toolCallId":"deaf-1","title":"deaf"}}}` + "\n")
+	}
+	return n, err
 }
 
 // writeBurst writes 20000 one-character message chunks as fast as the pipe
@@ -114,6 +144,10 @@ type fakeAgent struct {
 	behavior string
 	sessions map[string]string // session id → behavior at creation
 	nextID   int
+
+	turnMu      sync.Mutex      // serializes the turns of "queue"
+	interrupted context.Context // done after session/cancel
+	interrupt   context.CancelFunc
 }
 
 func (a *fakeAgent) Initialize(_ context.Context, _ acpsdk.InitializeRequest) (acpsdk.InitializeResponse, error) {
@@ -146,7 +180,10 @@ func (a *fakeAgent) Logout(context.Context, acpsdk.LogoutRequest) (acpsdk.Logout
 	return acpsdk.LogoutResponse{}, nil
 }
 
-func (a *fakeAgent) Cancel(context.Context, acpsdk.CancelNotification) error { return nil }
+func (a *fakeAgent) Cancel(context.Context, acpsdk.CancelNotification) error {
+	a.interrupt()
+	return nil
+}
 
 func (a *fakeAgent) DeleteSession(context.Context, acpsdk.DeleteSessionRequest) (acpsdk.DeleteSessionResponse, error) {
 	return acpsdk.DeleteSessionResponse{}, acpsdk.NewMethodNotFound(acpsdk.AgentMethodSessionDelete)
@@ -210,6 +247,11 @@ func (a *fakeAgent) Prompt(ctx context.Context, p acpsdk.PromptRequest) (acpsdk.
 		return a.turnLateToolUpdate(ctx, p)
 	case "quiet-tool", "quiet-tool-no-status":
 		return a.turnQuietTool(ctx, p)
+	case "queue":
+		// The SDK ends a turn's context when the next prompt arrives.
+		a.turnMu.Lock()
+		defer a.turnMu.Unlock()
+		return a.turnQuietTool(a.interrupted, p)
 	case "e2e":
 		return a.turnE2E(ctx, p)
 	case "chatty":
@@ -236,7 +278,7 @@ func (a *fakeAgent) Prompt(ctx context.Context, p acpsdk.PromptRequest) (acpsdk.
 			return acpsdk.PromptResponse{}, err
 		}
 		return acpsdk.PromptResponse{StopReason: acpsdk.StopReasonEndTurn}, nil
-	case "silent":
+	case "silent", "deaf":
 		<-make(chan struct{}) // never answer; only the watchdog ends this
 		return acpsdk.PromptResponse{}, nil
 	case "stop-die", "resume-stop-die":

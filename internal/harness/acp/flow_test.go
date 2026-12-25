@@ -1,6 +1,7 @@
 package acp_test
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -36,4 +37,41 @@ func TestUpdateBurstKeepsTheConnection(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAbortReturnsWhenTheAgentStopsReading pins that Abort honors its context
+// while an earlier message is stuck in the agent's full stdin pipe.
+func TestAbortReturnsWhenTheAgentStopsReading(t *testing.T) {
+	drv, events := newDriver(t, "deaf", func(o *acp.Options) {
+		o.SilenceAfter = time.Minute
+		o.TerminateGrace = 200 * time.Millisecond
+	})
+	if err := drv.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ran := make(chan struct{})
+	go func() {
+		defer close(ran)
+		_, _ = drv.Run(t.Context(), strings.Repeat("x", 1<<20)) // more than a pipe holds
+	}()
+	waitEvent(t, events, 30*time.Second, func(e harness.Event) bool {
+		_, ok := e.(harness.ToolExecutionStartedEvent)
+		return ok
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	aborted := make(chan error, 1)
+	go func() { aborted <- drv.Abort(ctx) }()
+	select {
+	case err := <-aborted:
+		if err == nil {
+			t.Error("Abort reported success for a message the agent never read")
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("Abort still blocked 10s after its context ended")
+	}
+	if err := drv.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	<-ran
 }
