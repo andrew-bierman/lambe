@@ -25,7 +25,10 @@ can only be set in the file.
 | `wake_command` | list | unset | file only | Optional task-store notification command. Wait for a change, then exit zero to request an immediate scan; periodic scans continue. Relative executable paths resolve from the config directory. |
 | `workspace.root` | string | under the state directory | `LAMBE_WORKSPACE_ROOT` | Directory for per-issue workspaces. A relative path is resolved against the config file's directory. |
 | `labels` | list | unset | file only | Opt-in work lane: claim only issues carrying every listed label. Cannot be combined with `workflows`. |
-| `trackers` | list | one repo tracker `local` at `.` | file only | Task stores with `name`, `type` (`hub`, `repo`, or `command`) and `path`. Command stores also require `command` argv and support `formula_dir`. Only the first is supervised. |
+| `trackers` | list | one repo tracker `local` at `.` | file only | Task stores with `name`, `type` (`hub`, `repo`, or `command`) and `path`. Command stores also require `command` argv and support `formula_dir`. Only the first is supervised unless `multiplex.enable` is set; a multiplexed store may also set `workflow_path`. |
+| `multiplex.enable` | boolean | false | `LAMBE_MULTIPLEX_ENABLE` | Supervise every entry in `trackers` from one daemon. Each store keeps its own lock, claims, checkpoints and snapshot. See Many stores in OPERATIONS.md. |
+| `multiplex.max_workers` | integer | 10 | `LAMBE_MULTIPLEX_MAX_WORKERS` | Most agent workers running at once across all multiplexed stores. Each store's `agent.max_concurrent_agents` still applies within it. |
+| `multiplex.idle_poll` | duration | 5m | `LAMBE_MULTIPLEX_IDLE_POLL` | Longest a quiet multiplexed store goes between tracker scans. Embedded Beads stores are also scanned as soon as their database changes. |
 | `workflows` | list | unset | file only | Named workflows; each item has `name`, `label`, `path`, and optional `gate_dir` and `harness`. See Named workflows in REFERENCE.md. |
 | `acp.agent` | string | opencode | `LAMBE_ACP_AGENT` | Known ACP agent to run when `harness: acp`. |
 | `acp.command` | list | unset | file only | Explicit argv for the ACP agent; takes precedence over `acp.agent`. A relative executable path is resolved against the config file's directory. |

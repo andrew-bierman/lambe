@@ -297,6 +297,11 @@ func (s *Server) Wrap(mw func(http.Handler) http.Handler) {
 	s.http.Handler = mw(s.http.Handler)
 }
 
+// Handler returns the server's current route handler, including any Wrap
+// middleware, for a caller that serves several state sources from one
+// listener.
+func (s *Server) Handler() http.Handler { return s.http.Handler }
+
 // Start serves requests on the bound listener, blocking until the server is
 // shut down or the listener fails. Start always returns a non-nil error.
 func (s *Server) Start() error {

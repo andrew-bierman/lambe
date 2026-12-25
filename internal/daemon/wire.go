@@ -257,7 +257,7 @@ func (r *harnessRunner) RunTurn(ctx context.Context, req symphony.TurnRequest) (
 	name, cfg := r.harnessFor(req)
 	isPi := cfg.Profile(name).Driver == "pi"
 	backend := backendKey(name, cfg)
-	foreign := req.ThreadID != "" && ((req.ThreadHarness != "" && req.ThreadHarness != backend) || (!isPi && req.ThreadID == sessionIDFor(req.SessionID)))
+	foreign := req.ThreadID != "" && ((req.ThreadHarness != "" && req.ThreadHarness != backend) || (!isPi && req.ThreadID == r.sessionID(req.SessionID)))
 	if foreign {
 		if req.Turn > 1 {
 			return symphony.TurnResult{Exit: symphony.TurnFailure}, symphony.ErrRestartFromFullPrompt
@@ -265,7 +265,7 @@ func (r *harnessRunner) RunTurn(ctx context.Context, req symphony.TurnRequest) (
 		logging.Default().Warn("harness changed; starting from the full task prompt", "issue", req.SessionID)
 		req.ThreadID = ""
 		if isPi {
-			req.ThreadID = sessionIDFor(req.SessionID) + "-" + rand.Text()
+			req.ThreadID = r.sessionID(req.SessionID) + "-" + rand.Text()
 		}
 	}
 	sd, err := r.driverFor(req)
@@ -294,7 +294,7 @@ func (r *harnessRunner) RunTurn(ctx context.Context, req symphony.TurnRequest) (
 		r.retire(req.SessionID, sd)
 		return symphony.TurnResult{Exit: symphony.TurnFailure}, err
 	}
-	thread := sessionIDFor(req.SessionID)
+	thread := r.sessionID(req.SessionID)
 	if isPi {
 		if req.ThreadID != "" {
 			thread = req.ThreadID
@@ -435,7 +435,7 @@ func threadUnavailable(err error) bool {
 // workspace and derived session id, wiring the persist seam so the process
 // group id lands on the session's attempt bead before Start returns.
 func (r *harnessRunner) newDriver(req symphony.TurnRequest) (harness.Driver, error) {
-	sess := sessionIDFor(req.SessionID)
+	sess := r.sessionID(req.SessionID)
 	if req.ThreadID != "" {
 		sess = req.ThreadID
 	}
@@ -637,6 +637,16 @@ func retryPersistTimeout(ctx context.Context, operation func(context.Context) er
 // restarts resume the same session.
 func sessionIDFor(issueID string) string {
 	return "lambe-" + issueID
+}
+
+// sessionID is sessionIDFor scoped to a multiplexed store: independent stores
+// can use the same issue ids, and a shared backend session would mix their
+// conversations.
+func (r *harnessRunner) sessionID(issueID string) string {
+	if r.cfg == nil || r.cfg.Store == "" {
+		return sessionIDFor(issueID)
+	}
+	return strings.TrimSuffix(InstanceLockName(r.cfg), ".lock") + "-" + issueID
 }
 
 // gateCheckTimeout is the per-check gate bound: gate.check_timeout when set,

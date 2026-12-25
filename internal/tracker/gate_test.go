@@ -33,7 +33,7 @@ func slowBD(t *testing.T, secs string) string {
 // second, background last, regardless of arrival order.
 func TestGateServesLanesByPriority(t *testing.T) {
 	g := newGate(1)
-	hold, err := g.acquire(t.Context(), LaneRead, time.Minute)
+	hold, err := g.acquire(t.Context(), LaneRead, "a", time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestGateServesLanesByPriority(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			release, err := g.acquire(t.Context(), lane, time.Minute)
+			release, err := g.acquire(t.Context(), lane, "a", time.Minute)
 			if err != nil {
 				t.Error(err)
 				return

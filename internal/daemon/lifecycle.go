@@ -65,6 +65,10 @@ type Options struct {
 	// package. It runs before trackers open and may fill any Assembly
 	// field; whatever it leaves unset gets the local default.
 	Wire func(*Assembly) error
+	// mux is set when a Mux drives this daemon as one of its stores. The Mux
+	// then owns signals, tick scheduling, the state listener, and the shared
+	// limits; everything else stays private to the store.
+	mux *muxStore
 }
 
 // Assembly carries the seams this package consumes but other units own: the
@@ -148,6 +152,11 @@ type Daemon struct {
 	// stateapi is the bound HTTP state surface for this daemon life; nil
 	// when the surface is disabled or failed to start.
 	stateapi *stateAPISurface
+	// outcome is what the last completed cycle left the loop waiting for.
+	outcome atomic.Pointer[tickOutcome]
+	// loaders are the workflow files a multiplexed store re-reads before
+	// each scan, in place of one file watcher per store.
+	loaders []*symphony.Loader
 	// live is the projection the cycle stamps its heartbeat on; nil before
 	// Run starts it.
 	live *liveView
@@ -228,7 +237,8 @@ func New(opts Options) (*Daemon, error) {
 		log = slog.Default()
 	}
 
-	asm, err := assemble(opts.Wire, log, opts.Config.RexEnabled)
+	// A Mux detects Rex once and shares the adapter through Wire.
+	asm, err := assemble(opts.Wire, log, opts.Config.RexEnabled && opts.mux == nil)
 	if err != nil {
 		return nil, err
 	}
@@ -287,13 +297,9 @@ func (d *Daemon) trackers(ctx context.Context) ([]tracker.Tracker, error) {
 	if len(d.asm.Trackers) > 0 {
 		return d.asm.Trackers, nil
 	}
-	sup := d.config().Supervisor
-	tracker.SetLimits(tracker.Limits{
-		MaxConcurrent: sup.BdMaxConcurrency,
-		Timeout:       sup.BdTimeout,
-		WriteTimeout:  sup.BdWriteTimeout,
-		QueueWait:     sup.BdQueueWait,
-	})
+	if d.opts.mux == nil {
+		tracker.SetLimits(trackerLimits(d.config().Supervisor))
+	}
 	var trackers []tracker.Tracker
 	for _, t := range d.config().Trackers {
 		local, err := OpenTracker(t, d.opts.BdBin, d.opts.Actor)
@@ -309,6 +315,17 @@ func (d *Daemon) trackers(ctx context.Context) ([]tracker.Tracker, error) {
 		return nil, errors.New("no trackers configured")
 	}
 	return trackers, nil
+}
+
+// trackerLimits maps the supervisor's bd settings onto the process-wide
+// tracker limits.
+func trackerLimits(sup config.Supervisor) tracker.Limits {
+	return tracker.Limits{
+		MaxConcurrent: sup.BdMaxConcurrency,
+		Timeout:       sup.BdTimeout,
+		WriteTimeout:  sup.BdWriteTimeout,
+		QueueWait:     sup.BdQueueWait,
+	}
 }
 
 // Run executes one daemon life in the mandated order — acquire lock, open
@@ -327,8 +344,10 @@ func (d *Daemon) Run(ctx context.Context) error {
 	defer stopCancel()
 
 	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
-	defer signal.Stop(sig)
+	if d.opts.mux == nil {
+		signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+		defer signal.Stop(sig)
+	}
 
 	lockName := d.lockName()
 	lock, err := AcquireStateLock(filepath.Join(d.opts.StateDir, lockName))
@@ -353,10 +372,16 @@ func (d *Daemon) Run(ctx context.Context) error {
 	// daemon as running while startup reconciliation is still in flight.
 	view := newLiveView(LivePath(d.opts.StateDir, d.config()), func(err error) { d.log.Warn("live view update failed", "error", err) })
 	view.registry = d.asm.Registry
+	if d.opts.mux != nil {
+		view.changed = d.opts.mux.viewChanged
+	}
 	d.live = view
 	view.start()
 	defer view.close()
-	defer d.asm.Registry.ClearSurface()
+	if d.opts.mux == nil {
+		// Shared by every store of a Mux, which clears it once at the end.
+		defer d.asm.Registry.ClearSurface()
+	}
 
 	// The state surface binds after the instance lock is held and the
 	// trackers are open: its descriptor advertises a listener only this
@@ -442,9 +467,11 @@ func (d *Daemon) startBackground(runCtx context.Context, primary tracker.Tracker
 		Interval: func() time.Duration { return d.config().Supervisor.HeartbeatInterval },
 		Log:      d.log,
 		Orphans:  orphans,
+		Idle:     d.holdsNoClaims,
 	})
 
-	if sup := d.config().Supervisor; sup.AutoReclaim {
+	// A multiplexed store reclaims as part of its own scans.
+	if sup := d.config().Supervisor; sup.AutoReclaim && d.opts.mux == nil {
 		d.log.Info("auto reclaim enabled", "grace", sup.ReclaimGrace.String())
 		go ReclaimLoop(runCtx, primary, time.Duration(sup.TickSeconds)*time.Second, sup.ReclaimGrace, d.log)
 	}
@@ -468,6 +495,9 @@ func (d *Daemon) logRunning(trackerCount int) {
 // startTicks runs periodic ticks and task-store notifications until runCtx ends.
 func (d *Daemon) startTicks(runCtx context.Context) <-chan struct{} {
 	cfg := d.config()
+	if d.opts.mux != nil {
+		return d.opts.mux.serveTicks(runCtx, d)
+	}
 	ticksDone := make(chan struct{})
 	go func() {
 		defer close(ticksDone)
@@ -578,7 +608,12 @@ func (d *Daemon) startStateAPI() *stateAPISurface {
 		d.log.Warn("stateapi token generation failed; continuing without the state surface", "error", err)
 		return nil
 	}
-	ln, err := httpstate.Listen(cfg.StateAPI.Addr)
+	var ln net.Listener
+	if d.opts.mux != nil {
+		ln, err = d.opts.mux.mux.stateListener()
+	} else {
+		ln, err = httpstate.Listen(cfg.StateAPI.Addr)
+	}
 	if err != nil {
 		d.log.Warn("stateapi bind failed; continuing without the state surface",
 			"addr", cfg.StateAPI.Addr, "error", err)
@@ -607,17 +642,25 @@ func (d *Daemon) startStateAPI() *stateAPISurface {
 		desc.Identity = id
 	}
 	surface := &stateAPISurface{server: srv}
+	if d.opts.mux != nil {
+		// The Mux serves every store's routes from one listener and picks
+		// the store by its bearer token.
+		surface.server = nil
+		surface.unregister = d.opts.mux.mux.api.register(token, srv.Handler())
+	}
 	if err := WriteStateAPIDescriptor(descriptorPath, desc); err != nil {
 		d.log.Warn("stateapi descriptor write failed; serving unadvertised", "path", descriptorPath, "error", err)
 	} else {
 		surface.descriptor = descriptorPath
 		d.log.Info("stateapi listening", "addr", desc.Addr, "descriptor", descriptorPath)
 	}
-	go func() {
-		if err := srv.Start(); err != nil {
-			d.log.Warn("stateapi server stopped", "error", err)
-		}
-	}()
+	if d.opts.mux == nil {
+		go func() {
+			if err := srv.Start(); err != nil {
+				d.log.Warn("stateapi server stopped", "error", err)
+			}
+		}()
+	}
 	return surface
 }
 
@@ -732,7 +775,7 @@ func (d *Daemon) closeLoop(ctx context.Context) {
 			d.log.Error("worker shutdown incomplete", "error", err)
 		}
 	}
-	if ctx.Err() == nil {
+	if ctx.Err() == nil && d.opts.mux == nil {
 		d.refreshReport(ctx)
 	}
 }
@@ -774,9 +817,13 @@ func (d *Daemon) cycle(ctx context.Context, prefix string, immediate bool) {
 	}
 	cancel()
 	if d.loop != nil {
-		if err := d.loop.Tick(ctx); err != nil {
+		err := d.loop.Tick(ctx)
+		if err != nil {
 			d.log.Warn(prefix+": tick failed, continuing",
 				"category", ErrorCategory(err), "error", err)
+		}
+		if loop, ok := d.loop.(interface{ Activity() symphony.Activity }); ok {
+			d.outcome.Store(&tickOutcome{Activity: loop.Activity(), err: err})
 		}
 	}
 	wctx, wcancel := context.WithTimeout(ctx, d.cycleBound())
@@ -800,9 +847,25 @@ func (d *Daemon) cycle(ctx context.Context, prefix string, immediate bool) {
 				"category", ErrorCategory(err), "error", err)
 		}
 	}
+	if d.opts.mux != nil && !d.config().StateAPI.Enable {
+		return // nothing else reads the cached report
+	}
 	if immediate || d.tickCount.Add(1)%reportRefreshTicks == 1 {
 		d.refreshReport(ctx)
 	}
+}
+
+// tickOutcome is what one completed cycle reported.
+type tickOutcome struct {
+	symphony.Activity
+	err error
+}
+
+// holdsNoClaims reports that the last cycle succeeded and left no claim to
+// heartbeat, so the heartbeat's tracker read can be skipped.
+func (d *Daemon) holdsNoClaims() bool {
+	last := d.outcome.Load()
+	return last != nil && last.err == nil && !last.HoldsClaims
 }
 
 // cycleBound bounds control operations, not agent execution: half the
@@ -856,6 +919,9 @@ const (
 // immediate pull → tick → flush → push → report-refresh cycle in the
 // background. Overlapping pokes collapse; a poke never blocks its caller.
 func (d *Daemon) poke() bool {
+	if d.opts.mux != nil {
+		return d.opts.mux.wake()
+	}
 	if !d.poking.CompareAndSwap(pokeIdle, pokeRunning) {
 		return false
 	}
@@ -874,6 +940,10 @@ func (d *Daemon) poke() bool {
 // scheduleDispatch retains one scan for a task change that arrives during a
 // refresh, which may already have read the dispatch front.
 func (d *Daemon) scheduleDispatch() {
+	if d.opts.mux != nil {
+		d.opts.mux.wake() // a wake during a scan is kept for the next one
+		return
+	}
 	for d.runCtx.Err() == nil {
 		switch d.poking.Load() {
 		case pokeIdle:

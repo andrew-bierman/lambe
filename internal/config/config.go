@@ -91,6 +91,9 @@ type Tracker struct {
 	Path       string
 	Command    []string
 	FormulaDir string
+	// WorkflowPath is this store's own WORKFLOW.md, used only by a
+	// multiplexed daemon; empty follows the search order of Config.Stores.
+	WorkflowPath string
 }
 
 // FormulasDir resolves the configured formulas directory or the backend default.
@@ -183,6 +186,14 @@ type Config struct {
 	StateAPI StateAPI
 	// RexEnabled opts in to daemon-side Rex sessions and status badges.
 	RexEnabled bool
+	// Multiplex makes one daemon supervise every configured tracker.
+	Multiplex Multiplex
+	// Store names the tracker this configuration was narrowed to by Stores;
+	// empty for a whole configuration.
+	Store string
+	// sharedWorkflow is an operator-selected workflow that every multiplexed
+	// store without its own workflow_path uses.
+	sharedWorkflow string
 	// Labels is the opt-in work lane: when non-empty, the daemon claims
 	// only issues that carry every listed label. An empty slice (the
 	// default) dispatches every ready issue, preserving the pre-filter
@@ -301,6 +312,11 @@ func Load(opts Options) (*Config, error) {
 		WorkflowPath:  strings.TrimSpace(k.String("workflow_path")),
 		WorkspaceRoot: strings.TrimSpace(k.String("workspace.root")),
 		RexEnabled:    k.Bool("rex.enable"),
+		Multiplex: Multiplex{
+			Enable:     k.Bool("multiplex.enable"),
+			MaxWorkers: k.Int("multiplex.max_workers"),
+			IdlePoll:   k.Duration("multiplex.idle_poll"),
+		},
 		StateAPI: StateAPI{
 			Enable: k.Bool("stateapi.enable"),
 			Addr:   strings.TrimSpace(k.String("stateapi.addr")),
@@ -365,12 +381,17 @@ func Load(opts Options) (*Config, error) {
 				return nil, fmt.Errorf("resolve trackers[%d].path: %w", i, err)
 			}
 		}
+		storeWorkflow := strings.TrimSpace(raw.String("workflow_path"))
+		if storeWorkflow != "" && !filepath.IsAbs(storeWorkflow) && opts.File != "" {
+			storeWorkflow = filepath.Join(filepath.Dir(opts.File), storeWorkflow)
+		}
 		cfg.Trackers = append(cfg.Trackers, Tracker{
-			Name:       raw.String("name"),
-			Type:       kind,
-			Path:       path,
-			Command:    command,
-			FormulaDir: raw.String("formula_dir"),
+			Name:         raw.String("name"),
+			Type:         kind,
+			Path:         path,
+			Command:      command,
+			FormulaDir:   raw.String("formula_dir"),
+			WorkflowPath: storeWorkflow,
 		})
 	}
 
@@ -438,9 +459,11 @@ func Load(opts Options) (*Config, error) {
 		cfg.WorkspaceRoot = absolute
 	}
 
+	cfg.sharedWorkflow = cfg.WorkflowPath
 	if cfg.WorkflowPath == "" {
 		if len(cfg.Workflows) > 0 {
 			cfg.WorkflowPath = cfg.Workflows[0].Path
+			cfg.sharedWorkflow = cfg.WorkflowPath
 		} else {
 			cfg.WorkflowPath = DefaultWorkflowPath(cfg.Trackers)
 		}
@@ -456,6 +479,11 @@ func defaultsProvider() *confmap.Confmap {
 	return confmap.Provider(map[string]any{
 		"workspace": map[string]any{"root": ""},
 		"trackers":  []any{map[string]any{"name": "local", "type": "repo", "path": "."}},
+		"multiplex": map[string]any{
+			"enable":      false,
+			"max_workers": defaultMultiplexWorkers,
+			"idle_poll":   defaultMultiplexIdlePoll.String(),
+		},
 		"stateapi": map[string]any{
 			"enable": false,
 			"addr":   defaultStateAPIAddr,
@@ -732,7 +760,7 @@ func validate(cfg *Config) []error {
 		}
 	}
 
-	return errs
+	return append(errs, validateMultiplex(cfg)...)
 }
 
 // validateLoopbackAddr accepts only the exact loopback literal 127.0.0.1
@@ -762,6 +790,10 @@ func (c *Config) Summary() string {
 	b.WriteString(" stall_after=" + c.Supervisor.StallAfter.String())
 	b.WriteString(" auto_reclaim=" + strconv.FormatBool(c.Supervisor.AutoReclaim))
 	b.WriteString(" trackers=" + strconv.Itoa(len(c.Trackers)))
+	if c.Multiplexed() {
+		b.WriteString(" multiplex=on max_workers=" + strconv.Itoa(c.Multiplex.MaxWorkers))
+		b.WriteString(" idle_poll=" + c.Multiplex.IdlePoll.String())
+	}
 	if c.StateAPI.Enable {
 		b.WriteString(" stateapi=on addr=" + c.StateAPI.Addr)
 	} else {
