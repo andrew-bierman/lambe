@@ -323,6 +323,14 @@ func (b *loopBuilder) wireOverrides(routes []config.NamedWorkflow) error {
 		if err != nil {
 			return wf, err
 		}
+		if plan.Gates == nil && len(cfg.Trackers) > 0 {
+			// The gate runner keeps the first gates it loads for a workflow
+			// revision, so without a snapshot a formula edit would not reach
+			// new runs until the workflow changes too.
+			if plan.Gates, err = gate.LoadDir(cfg.Trackers[0].FormulasDir()); err != nil {
+				return wf, fmt.Errorf("%w: %w", errGates, err)
+			}
+		}
 		if primary := plan.Settings.Chain()[0]; plan.Sources["harness"] != "config" {
 			// Startup checked the harness of that day; an edit can name one
 			// that is not installed. Leave the task unclaimed until it is.
