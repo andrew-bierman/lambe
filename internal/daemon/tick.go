@@ -326,7 +326,7 @@ func backoffSkips(slow int) int {
 func beatRound(ctx context.Context, tr tracker.Tracker, actor string, labels []string, orphans *symphony.OrphanRegistry, log *slog.Logger, bound time.Duration) (slow bool) {
 	roundCtx, roundCancel := context.WithTimeout(ctx, bound)
 	defer roundCancel()
-	issues, err := tr.Dispatchable(roundCtx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusInProgress}, Labels: labels})
+	issues, err := tr.Dispatchable(roundCtx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusInProgress}, Labels: labels, Unlimited: true})
 	if err != nil {
 		log.Warn("heartbeat dispatch read failed", "category", ErrorCategory(err), "error", err)
 		return roundCtx.Err() != nil && ctx.Err() == nil

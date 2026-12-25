@@ -124,7 +124,7 @@ func buildReport(ctx context.Context, tr tracker.Tracker, labels []string) (Repo
 	attempts, attemptsErr := readAttempts(ctx, tr)
 	rep.AttemptsUnreadable = attemptsErr != nil
 
-	issues, err := tr.Dispatchable(ctx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusInProgress}, Labels: labels})
+	issues, err := tr.Dispatchable(ctx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusInProgress}, Labels: labels, Unlimited: true})
 	if err != nil {
 		return rep, fmt.Errorf("read active runs: %w", err)
 	}
@@ -142,7 +142,7 @@ func buildReport(ctx context.Context, tr tracker.Tracker, labels []string) (Repo
 	// front. "ready" is a bd pseudo-status only valid as a sole filter, so
 	// the multi-status read must not include it; a deferred run's issue
 	// stays open until its wake fires.
-	deferred, err := tr.Dispatchable(ctx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusOpen, tracker.StatusDeferred}, Labels: labels})
+	deferred, err := tr.Dispatchable(ctx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusOpen, tracker.StatusDeferred}, Labels: labels, Unlimited: true})
 	if err == nil {
 		now := time.Now()
 		for _, issue := range deferred {
