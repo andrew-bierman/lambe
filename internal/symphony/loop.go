@@ -62,8 +62,10 @@ type TurnRequest struct {
 	Attempt       int
 	Turn          int
 	Prompt        string
-	Workspace     string
-	Revision      Revision
+	// Host names the worker host that holds Workspace; empty is this host.
+	Host      string
+	Workspace string
+	Revision  Revision
 }
 
 // TurnExit classifies how a turn ended.
@@ -103,8 +105,10 @@ type GateEvaluator interface {
 
 // GateRequest is the gate input for one settled turn.
 type GateRequest struct {
-	Issue     tracker.Issue
-	Attempt   int
+	Issue   tracker.Issue
+	Attempt int
+	// Host names the worker host that holds Workspace; empty is this host.
+	Host      string
 	Workspace string
 	Revision  Revision
 	GateSpec  json.RawMessage

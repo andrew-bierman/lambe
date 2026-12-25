@@ -164,6 +164,14 @@ type Config struct {
 	// "lambe@<machine>"; see Identity.
 	Actor string
 
+	// Capabilities describe this host for lambe/requires:<capability> and
+	// lambe/prefers:<capability> labels.
+	Capabilities []string
+	// Hosts lists the other machines this one can reach, in preference order.
+	Hosts []Host
+	// Worker tunes placement of runs across this host and the worker Hosts.
+	Worker Worker
+
 	Supervisor Supervisor
 	Gate       Gate
 	// Harness selects a built-in driver or a named harness profile.
@@ -295,7 +303,14 @@ func Load(opts Options) (*Config, error) {
 			BdMaxConcurrency:   k.Int("supervisor.bd_max_concurrency"),
 			BdQueueWait:        k.Duration("supervisor.bd_queue_wait"),
 		},
-		Gate:          Gate{CheckTimeout: k.Duration("gate.check_timeout")},
+		Gate: Gate{CheckTimeout: k.Duration("gate.check_timeout")},
+		Worker: Worker{
+			Local:              k.Bool("worker.local"),
+			LocalMaxConcurrent: k.Int("worker.local_max_concurrent"),
+			OfflineGrace:       k.Duration("worker.offline_grace"),
+			ProbeInterval:      k.Duration("worker.probe_interval"),
+			ProbeTimeout:       k.Duration("worker.probe_timeout"),
+		},
 		Machine:       strings.TrimSpace(k.String("machine")),
 		Actor:         strings.TrimSpace(k.String("actor")),
 		WorkflowPath:  strings.TrimSpace(k.String("workflow_path")),
@@ -329,6 +344,13 @@ func Load(opts Options) (*Config, error) {
 		return nil, err
 	}
 	cfg.HarnessProfiles = profiles
+
+	if cfg.Capabilities, err = stringList("capabilities", k.Get("capabilities")); err != nil {
+		return nil, err
+	}
+	if cfg.Hosts, err = loadHosts(k); err != nil {
+		return nil, err
+	}
 
 	for i, raw := range k.Slices("trackers") {
 		var command []string
@@ -459,6 +481,13 @@ func defaultsProvider() *confmap.Confmap {
 		"stateapi": map[string]any{
 			"enable": false,
 			"addr":   defaultStateAPIAddr,
+		},
+		"worker": map[string]any{
+			"local":                true,
+			"local_max_concurrent": 0,
+			"offline_grace":        defaultOfflineGrace.String(),
+			"probe_interval":       defaultProbeInterval.String(),
+			"probe_timeout":        defaultProbeTimeout.String(),
 		},
 		"supervisor": map[string]any{
 			"tick_seconds":         defaultTickSeconds,
@@ -699,6 +728,8 @@ func validate(cfg *Config) []error {
 	if s.AutoReclaim && s.ReclaimGrace <= time.Duration(s.TickSeconds)*time.Second {
 		errs = append(errs, fmt.Errorf("supervisor.reclaim_grace (%s) must exceed the tick interval (%ds): a slow sync must not read as a dead worker", s.ReclaimGrace, s.TickSeconds))
 	}
+
+	errs = append(errs, validateHosts(cfg)...)
 
 	if cfg.StateAPI.Enable {
 		if err := validateLoopbackAddr(cfg.StateAPI.Addr); err != nil {
