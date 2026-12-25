@@ -61,7 +61,8 @@ type Hub interface {
 	// Defer parks the issue until until with a reason.
 	Defer(ctx context.Context, issue string, until time.Time, reason string) error
 	// NeedsHuman moves the issue to the needs-human status and comments
-	// the reason together with the last gate output.
+	// the reason together with the last gate output. It leaves an issue that
+	// is closed or held by another actor alone.
 	NeedsHuman(ctx context.Context, issue, reason, lastGateOutput string) error
 	// Tombstone marks the issue as completed-and-cleaned.
 	Tombstone(ctx context.Context, issue string) error
@@ -170,27 +171,26 @@ func (h *BdHub) Defer(ctx context.Context, issue string, until time.Time, reason
 // NeedsHuman implements Hub: the status move — stamped with the reason
 // and last-gate-output metadata, mirroring the blocked fallback — plus a
 // comment carrying the reason and the last gate output, so the
-// escalation is readable through bd alone.
+// escalation is readable through bd alone. The move expects the actor's own
+// running claim, and on a mismatch re-reads the issue and tries once more
+// against what it saw. An issue held by another actor, or closed, is left
+// alone and fails with tracker.ErrNotOwner.
 func (h *BdHub) NeedsHuman(ctx context.Context, issue, reason, lastGateOutput string) error {
 	lastGateOutput = boundOutput(lastGateOutput)
 	meta := map[string]string{MetaNeedsHumanReason: reason, MetaLastGateOutput: lastGateOutput}
-	if _, err := h.tr.Update(ctx, tracker.UpdateRequest{
-		ID:       issue,
-		Status:   StatusNeedsHuman,
-		Metadata: meta,
-	}); err != nil {
-		// bd rejects needs-human unless the custom status is configured
-		// (EnsureNeedsHumanStatus). Escalation must still park the issue:
-		// fall back to blocked, which hides it from dispatch, and keep
-		// the reason and gate output in metadata so the parking is
-		// auditable.
-		if _, berr := h.tr.Update(ctx, tracker.UpdateRequest{
-			ID:       issue,
-			Status:   tracker.StatusBlocked,
-			Metadata: meta,
-		}); berr != nil {
-			return fmt.Errorf("needs-human %s: %w (blocked fallback: %w)", issue, err, berr)
+	err := h.park(ctx, issue, h.actor, tracker.StatusInProgress, meta)
+	if err != nil && isGuardMismatch(err) {
+		seen, readErr := tracker.NewBeads(h.tr, h.actor).Dispatchable(ctx, tracker.DispatchQuery{IDs: []string{issue}, IncludeClosed: true})
+		if readErr != nil {
+			return fmt.Errorf("needs-human %s: recheck owner: %w", issue, readErr)
 		}
+		if len(seen) != 1 || seen[0].Status == StatusClosed || (seen[0].Assignee != "" && seen[0].Assignee != h.actor) {
+			return fmt.Errorf("needs-human %s: %w: %w", issue, tracker.ErrNotOwner, err)
+		}
+		err = h.park(ctx, issue, seen[0].Assignee, tracker.Status(seen[0].State), meta)
+	}
+	if err != nil {
+		return fmt.Errorf("needs-human %s: %w", issue, err)
 	}
 	body := "lambe gate escalated this issue to needs-human: " + reason + "."
 	if lastGateOutput != "" {
@@ -200,6 +200,25 @@ func (h *BdHub) NeedsHuman(ctx context.Context, issue, reason, lastGateOutput st
 		return fmt.Errorf("needs-human %s: comment: %w", issue, err)
 	}
 	return nil
+}
+
+// park moves the issue to needs-human if it still has the given assignee and
+// status. bd rejects needs-human unless the custom status is configured
+// (EnsureNeedsHumanStatus). Escalation must still park the issue: fall back to
+// blocked, which hides it from dispatch, and keep the reason and gate output
+// in metadata so the parking is auditable.
+func (h *BdHub) park(ctx context.Context, issue, assignee string, status tracker.Status, meta map[string]string) error {
+	req := tracker.UpdateRequest{ID: issue, IfAssignee: &assignee, IfStatus: status, Status: StatusNeedsHuman, Metadata: meta}
+	_, err := h.tr.Update(ctx, req)
+	if err == nil || isGuardMismatch(err) {
+		return err
+	}
+	req.Status = tracker.StatusBlocked
+	_, berr := h.tr.Update(ctx, req)
+	if berr == nil || isGuardMismatch(berr) {
+		return berr // bd checks the status name before the guard
+	}
+	return fmt.Errorf("%w (blocked fallback: %w)", err, berr)
 }
 
 // Tombstone implements Hub.

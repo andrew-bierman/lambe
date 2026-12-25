@@ -113,7 +113,7 @@ command = "head -c 300000 /dev/zero | tr '\\0' 'é'; printf 'a\\0b FINAL ERROR';
 		want    string
 	}{
 		{"rejection comment", 1, "comment " + testIssue().ID + " lambe gate rejected attempt 1."},
-		{"escalation at the cap", gate.DefaultAttemptCap, "update " + testIssue().ID + " --json --status needs-human"},
+		{"escalation at the cap", gate.DefaultAttemptCap, "update " + testIssue().ID + " --json --if-assignee lambe@test --if-status in_progress --status needs-human"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hub, calls := newFakeBdHub(t, `echo '{}'`)

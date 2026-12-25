@@ -140,8 +140,8 @@ func TestBdHubNeedsHumanFallsBackToBlockedAndStampsMetadata(t *testing.T) {
 	got := calls()
 	meta := "--set-metadata lambe_last_gate_output=last out --set-metadata lambe_needs_human_reason=why"
 	want := []string{
-		"update bd-1 --json --status needs-human " + meta,
-		"update bd-1 --json --status blocked " + meta,
+		"update bd-1 --json --if-assignee lambe@test --if-status in_progress --status needs-human " + meta,
+		"update bd-1 --json --if-assignee lambe@test --if-status in_progress --status blocked " + meta,
 		"comment bd-1 lambe gate escalated this issue to needs-human: why.\nLast gate output:\nlast out",
 	}
 	// The comment body spans lines, which the one-call-per-line log splits.
