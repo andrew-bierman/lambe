@@ -272,3 +272,20 @@ func TestControlAdapterSpawnUsesTheRealIssue(t *testing.T) {
 		t.Errorf("open issues = %+v, %v; want only q-sp1", issues, err)
 	}
 }
+
+// Nothing here can stop a run that has no process recorded: its issue is open
+// and a daemon may be running it, so the cancel must fail, not claim success.
+func TestControlAdapterCancelRefusesWhatItCannotStop(t *testing.T) {
+	t.Parallel()
+	ctl := &ControlAdapter{Registry: NewRunRegistry(nil, nil), Tracker: newFakeTracker()}
+	h, err := ctl.SpawnRun(t.Context(), mcp.RunSpec{IssueID: "run-1", Prompt: "p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := ctl.CancelRun(t.Context(), h); err == nil {
+		t.Errorf("cancel = %+v, want an error", res)
+	}
+	if st, err := ctl.RunStatus(t.Context(), h); err != nil || st.State != mcp.StatePending {
+		t.Errorf("status after the refused cancel = %+v, %v; want pending", st, err)
+	}
+}

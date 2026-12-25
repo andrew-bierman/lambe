@@ -115,9 +115,9 @@ func (a *ControlAdapter) RunOutput(_ context.Context, handle mcp.RunHandle) (mcp
 	return mcp.RunOutput{Tail: run.Tail}, nil
 }
 
-// CancelRun requests a best-effort cancel: the run is marked canceled and,
-// when a live process group is recorded, the bounded kill ladder runs
-// against it.
+// CancelRun stops a live run's recorded process group with the bounded kill
+// ladder and marks the run canceled. A run it cannot stop is an error and
+// keeps its state.
 func (a *ControlAdapter) CancelRun(_ context.Context, handle mcp.RunHandle) (mcp.CancelResult, error) {
 	run, ok := a.Registry.Lookup(handle.String())
 	if !ok {
@@ -125,6 +125,9 @@ func (a *ControlAdapter) CancelRun(_ context.Context, handle mcp.RunHandle) (mcp
 	}
 	if !runLive(run.State) {
 		return mcp.CancelResult{State: run.State, Outcome: run.Outcome}, nil
+	}
+	if run.PGID <= 0 && !run.ProjectionOnly {
+		return mcp.CancelResult{}, fmt.Errorf("run %q was not canceled: no agent process is recorded here, and a daemon can still run its issue; change its tracker state to stop it", handle.String())
 	}
 	if run.ProjectionOnly {
 		return mcp.CancelResult{}, fmt.Errorf("run %q is owned by the supervisor; change its tracker state to stop it", handle.String())
@@ -135,6 +138,7 @@ func (a *ControlAdapter) CancelRun(_ context.Context, handle mcp.RunHandle) (mcp
 			log = slog.Default()
 		}
 		log.Warn("cancel: group termination reported an error", "run", handle.String(), "error", err)
+		return mcp.CancelResult{}, fmt.Errorf("run %q was not canceled: %w", handle.String(), err)
 	}
 	a.Registry.MarkCanceled(handle.String())
 	return mcp.CancelResult{State: mcp.StateCanceled, Outcome: "canceled by caller"}, nil
