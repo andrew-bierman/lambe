@@ -267,7 +267,7 @@ func Load(opts Options) (*Config, error) {
 		if len(data) > MaxConfigBytes {
 			return nil, fmt.Errorf("config file %s is larger than %d bytes", opts.File, MaxConfigBytes)
 		}
-		values, err := yaml.Parser().Unmarshal(data)
+		values, err := oneDocument{yaml.Parser()}.Unmarshal(data)
 		if err != nil {
 			return nil, fmt.Errorf("config file: %w", err)
 		}
