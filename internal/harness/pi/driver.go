@@ -3,11 +3,13 @@ package pi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/andrew-bierman/lambe/internal/harness"
@@ -39,6 +41,10 @@ type Options struct {
 	// Args are extra command-line arguments after the mode and session
 	// arguments.
 	Args []string
+	// Wrap, when set, turns the complete Pi argv into the one to spawn, for
+	// example an ssh command that runs Pi in a workspace on another host.
+	// Dir and Env then apply only to the spawned command.
+	Wrap func(argv []string) []string
 	// Dir is the workspace directory Pi runs in; it controls Pi's config
 	// discovery. Empty means the parent's directory.
 	Dir string
@@ -168,6 +174,13 @@ func (d *Driver) Start(ctx context.Context) error {
 		args = append(args, "--session-id", d.opts.SessionID)
 	}
 	args = append(args, d.opts.Args...)
+	if d.opts.Wrap != nil {
+		argv := d.opts.Wrap(append([]string{path}, args...))
+		if len(argv) == 0 {
+			return errors.New("pi: Wrap returned an empty argv")
+		}
+		path, args = argv[0], argv[1:]
+	}
 
 	client, err := StartClient(ClientOptions{
 		Path:      path,
@@ -192,7 +205,11 @@ func (d *Driver) Start(ctx context.Context) error {
 	go d.loop(client)
 
 	if err := d.refreshState(ctx, client); err != nil {
+		disconnected := client.ended() || errors.Is(err, syscall.EPIPE)
 		_ = client.Close(context.WithoutCancel(ctx), d.opts.TerminateGrace)
+		if disconnected {
+			err = harness.WithExit(err, client.WaitErr())
+		}
 		d.mu.Lock()
 		if d.client == client {
 			d.client = nil

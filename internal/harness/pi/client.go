@@ -97,6 +97,16 @@ func (c *Client) Events() <-chan Record { return c.events }
 // exit, EOF, or bounded teardown).
 func (c *Client) Done() <-chan struct{} { return c.done }
 
+// ended reports whether the stdout stream has ended.
+func (c *Client) ended() bool {
+	select {
+	case <-c.done:
+		return true
+	default:
+		return false
+	}
+}
+
 // Pgid returns the managed process's group id.
 func (c *Client) Pgid() int { return c.proc.Pgid() }
 

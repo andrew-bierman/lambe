@@ -867,15 +867,15 @@ func TestWorkflowHarnessSelectsDriverPerIssue(t *testing.T) {
 		Supervisor: config.Supervisor{SilenceTimeout: time.Minute, TurnTimeout: time.Hour},
 	}
 	r := newHarnessRunner("pi", cfg)
-	pi, err := r.newDriver(symphony.TurnRequest{SessionID: "a", Issue: tracker.Issue{Labels: []string{"lambe:repo"}}})
+	pi, err := r.newDriver(symphony.TurnRequest{SessionID: "a", Issue: tracker.Issue{Labels: []string{"lambe:repo"}}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	fleet, err := r.newDriver(symphony.TurnRequest{SessionID: "b", Issue: tracker.Issue{Labels: []string{"lambe:fleet"}}})
+	fleet, err := r.newDriver(symphony.TurnRequest{SessionID: "b", Issue: tracker.Issue{Labels: []string{"lambe:fleet"}}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { closeDriver(pi); closeDriver(fleet) })
+	t.Cleanup(func() { _, _ = pi.Close(context.Background()), fleet.Close(context.Background()) })
 	if _, ok := fleet.(*acpdrv.Driver); !ok {
 		t.Fatalf("fleet workflow driver = %T, want *acp.Driver", fleet)
 	}
