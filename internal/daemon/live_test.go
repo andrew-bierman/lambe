@@ -2,7 +2,10 @@ package daemon
 
 import (
 	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -194,5 +197,58 @@ func TestNeedsAttention(t *testing.T) {
 				t.Fatalf("got %q, %v want %q", reason, ok, tc.want)
 			}
 		})
+	}
+}
+
+// A SIGKILL between writing and renaming a snapshot leaves its temporary file.
+// The next daemon life on the same snapshot removes it, and no one else's.
+func TestLiveViewRemovesTemporariesOfAKilledDaemon(t *testing.T) {
+	const writerEnv, name = "LAMBE_LIVE_WRITER", "lambe-a.json"
+	if os.Getenv(writerEnv) != "" {
+		view := newLiveView(name, nil) // in the working directory
+		view.progress(symphony.Progress{IssueID: strings.Repeat("x", 4<<20), Phase: "running", Attempt: 1})
+		for {
+			_ = view.save()
+		}
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, name)
+	temporaries := func() (names []string) {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if e.Name() != name {
+				names = append(names, e.Name())
+			}
+		}
+		return names
+	}
+	for deadline := time.Now().Add(time.Minute); len(temporaries()) == 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("no kill landed inside a snapshot write")
+		}
+		writer := exec.Command(os.Args[0], "-test.run=^TestLiveViewRemovesTemporariesOfAKilledDaemon$") // #nosec G204 G702 -- this test binary
+		writer.Dir, writer.Env = dir, append(os.Environ(), writerEnv+"=1")
+		if err := writer.Start(); err != nil {
+			t.Fatal(err)
+		}
+		for len(temporaries()) == 0 && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		_ = writer.Process.Kill()
+		_ = writer.Wait()
+	}
+
+	// Another instance shares the directory and may be mid-write.
+	other, err := os.CreateTemp(dir, ".live-lambe-b.json-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = other.Close()
+	newLiveView(path, func(err error) { t.Error(err) })
+	if got, want := temporaries(), []string{filepath.Base(other.Name())}; !slices.Equal(got, want) {
+		t.Fatalf("files beside the snapshot = %v, want %v", got, want)
 	}
 }

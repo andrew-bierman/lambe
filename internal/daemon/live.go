@@ -211,6 +211,7 @@ const maxLiveHistory = 100
 func newLiveView(path string, report func(error)) *liveView {
 	identity, _ := proc.ProcessIdentity(os.Getpid())
 	v := &liveView{stop: make(chan struct{}), done: make(chan struct{}), dirty: make(chan struct{}, 1), path: path, snapshot: LiveSnapshot{PID: os.Getpid(), Identity: identity, UpdatedAt: time.Now()}, logError: report}
+	removeTemporaries(path)
 	previous, _, err := ReadLive(path)
 	if err == nil {
 		v.snapshot.History = previous.History
@@ -393,12 +394,30 @@ func (v *liveView) save() error {
 	return writeProjection(v.path, data)
 }
 
+// temporaryPrefix starts the name of every temporary file for the projection
+// at path. Other instances write theirs to the same directory.
+func temporaryPrefix(path string) string { return ".live-" + filepath.Base(path) + "-" }
+
+// removeTemporaries deletes what a killed daemon left of its own writes to
+// path. The caller holds the instance lock, so no write is in progress.
+func removeTemporaries(path string) {
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		return // no directory yet; the first write reports anything worse
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), temporaryPrefix(path)) {
+			_ = os.Remove(filepath.Join(filepath.Dir(path), e.Name()))
+		}
+	}
+}
+
 // writeProjection atomically replaces the projection at path.
 func writeProjection(path string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".live-*")
+	f, err := os.CreateTemp(filepath.Dir(path), temporaryPrefix(path)+"*")
 	if err != nil {
 		return err
 	}
