@@ -18,6 +18,10 @@ const TerminateGrace = 5 * time.Second
 // already exited, so an orderly exit does not cost the whole grace period.
 const terminatePoll = 25 * time.Millisecond
 
+// killSettle bounds the wait for a SIGKILLed group to disappear. Death is
+// normally immediate; the bound covers members no parent reaps.
+const killSettle = 500 * time.Millisecond
+
 // Kill sends sig to every process in the process group identified by pgid.
 // The negative pid form is what makes this a group-wide signal.
 func Kill(pgid int, sig syscall.Signal) error {
@@ -35,7 +39,9 @@ func GroupAlive(pgid int) bool {
 // to the group, a grace period for orderly exit, then SIGKILL to the group.
 // It returns as soon as the group is gone rather than waiting out the grace.
 // If the context is done before the grace period expires, the ladder skips
-// straight to SIGKILL. A group that is already gone is a success.
+// straight to SIGKILL. A group that is already gone is a success. After
+// SIGKILL it waits briefly, even on a done context, for the group to vanish, so
+// callers that probe the group next do not mistake dying members for live ones.
 func TerminateGroup(ctx context.Context, pgid int, grace time.Duration) error {
 	if grace <= 0 {
 		grace = TerminateGrace
@@ -68,6 +74,9 @@ wait:
 	}
 	if err := Kill(pgid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return fmt.Errorf("kill group %d: %w", pgid, err)
+	}
+	for deadline := time.Now().Add(killSettle); GroupAlive(pgid) && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
 	}
 	return nil
 }

@@ -48,6 +48,9 @@ type checkpoint struct {
 	Workspace     string          `json:"workspace,omitempty"`
 	Retry         *Retry          `json:"retry,omitempty"`
 	Error         string          `json:"error,omitempty"`
+	// AgentMark is private to this file and the agent's environment. It is
+	// absent from checkpoints written before the marker existed.
+	AgentMark string `json:"agent_mark,omitempty"`
 	// BlockedSince is when recovery first found no durable continuation
 	// for this claim. It is persisted so the orphan clock survives daemon
 	// restarts.
@@ -60,10 +63,19 @@ func (l *Loop) checkpointPath(id string) string {
 
 func (l *Loop) saveCheckpoint(s *session, phase checkpointPhase, retry *Retry) error {
 	l.progress(s, string(phase), retry)
+	return l.persistCheckpoint(s, phase, retry)
+}
+
+// persistCheckpoint writes the session's durable state without reporting progress.
+func (l *Loop) persistCheckpoint(s *session, phase checkpointPhase, retry *Retry) error {
 	if l.CheckpointDir == "" {
 		return nil
 	}
-	return l.writeCheckpoint(checkpoint{Version: 1, Phase: phase, Issue: s.issue, Workflow: s.wf, Attempt: s.attempt, Turn: s.turn, Thread: s.thread, ThreadHarness: s.threadHarness, LastGate: s.lastGate, GateOutput: s.gateOutput, Key: s.key, Workspace: s.workspace, Retry: retry})
+	return l.writeCheckpoint(sessionCheckpoint(s, phase, retry))
+}
+
+func sessionCheckpoint(s *session, phase checkpointPhase, retry *Retry) checkpoint {
+	return checkpoint{Version: 1, Phase: phase, Issue: s.issue, Workflow: s.wf, Attempt: s.attempt, Turn: s.turn, Thread: s.thread, ThreadHarness: s.threadHarness, LastGate: s.lastGate, GateOutput: s.gateOutput, Key: s.key, Workspace: s.workspace, Retry: retry, AgentMark: s.agentMark}
 }
 
 func (l *Loop) writeCheckpoint(saved checkpoint) error {
@@ -136,7 +148,32 @@ func (l *Loop) readCheckpoint(path string) (checkpoint, error) {
 }
 
 func checkpointSession(saved checkpoint) *session {
-	return &session{issue: saved.Issue, wf: saved.Workflow, attempt: saved.Attempt, turn: saved.Turn, thread: saved.Thread, threadHarness: saved.ThreadHarness, lastGate: saved.LastGate, gateOutput: saved.GateOutput, key: saved.Key, workspace: saved.Workspace}
+	return &session{issue: saved.Issue, wf: saved.Workflow, attempt: saved.Attempt, turn: saved.Turn, thread: saved.Thread, threadHarness: saved.ThreadHarness, lastGate: saved.LastGate, gateOutput: saved.GateOutput, key: saved.Key, workspace: saved.Workspace, agentMark: saved.AgentMark}
+}
+
+// resumePoint decides how a saved session re-enters the run path, whether its
+// claim survived the restart or has to be taken again. An interrupted turn is
+// replayed within its attempt, so it rewinds the session's turn counter.
+func resumePoint(saved checkpoint, s *session) Retry {
+	retry := Retry{IssueID: saved.Issue.ID, Kind: RetryContinuation, At: time.Now()}
+	switch saved.Phase {
+	case checkpointRunning, checkpointInterrupted:
+		if s.turn > 0 {
+			s.turn--
+		}
+		if s.attempt == 0 {
+			retry.Kind = RetryFailure
+		}
+	case checkpointGate:
+		retry.Kind = RetryGate
+	default:
+		if saved.Retry != nil {
+			retry = *saved.Retry
+		} else if s.attempt == 0 {
+			retry.Kind = RetryFailure
+		}
+	}
+	return retry
 }
 
 func (l *Loop) removeCheckpoint(id string) {
@@ -410,7 +447,7 @@ func (l *Loop) resumeCheckpoint(ctx context.Context, saved checkpoint, look look
 		return true, nil
 	}
 	if disposition == issueTerminal {
-		if err := l.stopRecordedAgent(ctx, issue.ID); err != nil {
+		if err := l.stopMarkedAgent(ctx, issue.ID, saved.AgentMark); err != nil {
 			return false, err
 		}
 		if saved.Phase == checkpointGate {
@@ -426,7 +463,7 @@ func (l *Loop) resumeCheckpoint(ctx context.Context, saved checkpoint, look look
 	}
 	if disposition == issueInactive {
 		if l.SymphonyProfile {
-			if err := l.stopRecordedAgent(ctx, issue.ID); err != nil {
+			if err := l.stopMarkedAgent(ctx, issue.ID, saved.AgentMark); err != nil {
 				return false, err
 			}
 			if !l.releaseSession(ctx, checkpointSession(saved), disposition.reason()) {
@@ -435,7 +472,7 @@ func (l *Loop) resumeCheckpoint(ctx context.Context, saved checkpoint, look look
 			return true, nil
 		}
 		// Paused work keeps its workspace and continuation; never reopen it.
-		return false, l.stopRecordedAgent(ctx, issue.ID)
+		return false, l.stopMarkedAgent(ctx, issue.ID, saved.AgentMark)
 	}
 	if saved.Phase == checkpointLegacy {
 		return false, ErrNoContinuation
@@ -443,7 +480,7 @@ func (l *Loop) resumeCheckpoint(ctx context.Context, saved checkpoint, look look
 	if err := l.Tracker.Heartbeat(ctx, issue.ID); err != nil {
 		return false, err
 	}
-	if err := l.stopRecordedAgent(ctx, issue.ID); err != nil {
+	if err := l.stopMarkedAgent(ctx, issue.ID, saved.AgentMark); err != nil {
 		return false, err
 	}
 	if len(l.WorkflowRoutes) != 0 {
@@ -455,24 +492,7 @@ func (l *Loop) resumeCheckpoint(ctx context.Context, saved checkpoint, look look
 	}
 	s := checkpointSession(saved)
 	s.issue = issue
-	retry := Retry{IssueID: issue.ID, Kind: RetryContinuation, At: time.Now()}
-	switch saved.Phase {
-	case checkpointRunning, checkpointInterrupted:
-		if s.turn > 0 {
-			s.turn--
-		}
-		if s.attempt == 0 {
-			retry.Kind = RetryFailure
-		}
-	case checkpointGate:
-		retry.Kind = RetryGate
-	default:
-		if saved.Retry != nil {
-			retry = *saved.Retry
-		} else if s.attempt == 0 {
-			retry.Kind = RetryFailure
-		}
-	}
+	retry := resumePoint(saved, s)
 	if err := l.saveCheckpoint(s, checkpointRetry, &retry); err != nil {
 		return false, err
 	}
@@ -482,7 +502,16 @@ func (l *Loop) resumeCheckpoint(ctx context.Context, saved checkpoint, look look
 	return true, nil
 }
 
+// stopRecordedAgent stops the newest recorded agent of a session that has no
+// saved marker.
 func (l *Loop) stopRecordedAgent(ctx context.Context, id string) error {
+	return l.stopMarkedAgent(ctx, id, "")
+}
+
+// stopMarkedAgent stops the newest recorded agent of a session. The recorded
+// leader's kernel identity proves that the group is ours. Once the leader has
+// exited, only the marker in each remaining member's own environment does.
+func (l *Loop) stopMarkedAgent(ctx context.Context, id, mark string) error {
 	attempts, err := l.Tracker.Attempts(ctx, id)
 	if err != nil {
 		return err
@@ -511,10 +540,17 @@ func (l *Loop) stopRecordedAgent(ctx context.Context, id string) error {
 	if err != nil {
 		return fmt.Errorf("cannot verify recorded process group: %w", err)
 	}
+	stopCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if errors.Is(identityErr, os.ErrNotExist) && mark != "" {
+		if err := proc.TerminateMarkedGroup(stopCtx, latest.PGID, latest.ProcessIdentity, mark, time.Second); err != nil {
+			return fmt.Errorf("leader of recorded process group %d is gone: %w", latest.PGID, err)
+		}
+		l.Log.Info("stopped agent processes that outlived their leader", "issue", id, "pgid", latest.PGID)
+		return nil
+	}
 	if identityErr != nil || latest.ProcessIdentity == "" {
 		return fmt.Errorf("recorded process identity cannot be verified for group %d", latest.PGID)
 	}
-	stopCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
 	return proc.TerminateGroup(stopCtx, latest.PGID, time.Second)
 }

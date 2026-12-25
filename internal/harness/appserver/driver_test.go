@@ -10,7 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -204,6 +208,39 @@ func TestFailedTurns(t *testing.T) {
 				t.Errorf("outcome = %+v, want %s and %q", out, tc.kind, tc.err)
 			}
 		})
+	}
+}
+
+// TestWatchdogLetsServerStopItsTools pins that an expired turn gets the orderly
+// shutdown, not a bare SIGKILL: tools run in their own process groups, so only
+// the app-server itself can stop them.
+func TestWatchdogLetsServerStopItsTools(t *testing.T) {
+	t.Parallel()
+	opts := fakeOptions(t, "silent-tool")
+	pidFile := filepath.Join(t.TempDir(), "tool")
+	opts.Env = append(opts.Env, "LAMBE_APPSERVER_TOOL="+pidFile)
+	opts.SilenceAfter = time.Second
+	d := fakeDriver(t, opts)
+	out, _ := d.Run(t.Context(), "do the work")
+	if out.Kind != harness.OutcomeWatchdogKilled {
+		t.Fatalf("outcome = %+v, want watchdog_killed", out)
+	}
+	raw, err := os.ReadFile(pidFile) //nolint:gosec // G304: test-owned temp file
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(string(raw))
+	if err != nil || pid <= 1 {
+		t.Fatalf("tool pid %q: %v", raw, err)
+	}
+	if err := d.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(3 * time.Second); proc.GroupAlive(pid); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			_ = proc.Kill(pid, syscall.SIGKILL)
+			t.Fatal("tool process group outlived its app-server")
+		}
 	}
 }
 
@@ -467,6 +504,21 @@ func protocolChild(mode string) error {
 				time.Sleep(15 * time.Millisecond)
 			}
 			continue
+		}
+		if mode == "silent-tool" {
+			// A tool in its own process group: only this process can stop it.
+			tool := exec.Command("sleep", "30")
+			tool.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			if err := tool.Start(); err != nil {
+				return err
+			}
+			if err := os.WriteFile(os.Getenv("LAMBE_APPSERVER_TOOL"), []byte(strconv.Itoa(tool.Process.Pid)), 0o600); err != nil { //nolint:gosec // G703: test-owned path from the test environment
+				return err
+			}
+			for scanner.Scan() {
+			}
+			_ = tool.Process.Kill()
+			return tool.Wait()
 		}
 		if mode == "silent" || mode == "deadline" || mode == "transport-silent" {
 			continue

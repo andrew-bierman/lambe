@@ -44,6 +44,19 @@ matching `internal/tracker`'s pattern. CI arms them with
 `LAMBE_TEST_BD=1` and `bd` on `PATH`; the variable may also carry an
 explicit binary path. `-short` skips them as well.
 
+bd resolves its tracker by walking up from the working directory, so every
+scenario first creates a database in its own temp directory. The suite fails
+before running bd if a `.beads` directory exists above that directory or if
+`BEADS_DIR`/`BEADS_DB` is set, and again if bd resolves to any other tracker.
+Point `TMPDIR` outside a home directory that has a `~/.beads`.
+
+## Assembled-daemon scenarios
+
+Scenarios that run the built binary live next to it, in
+`cmd/lambe/*_e2e_test.go`: supervision and restart, the Pi harness with a
+running pi-swarm (`internal/harness/pi/fakepi`), two daemons on one Dolt
+server, and workflow hot reload.
+
 ## Wiring points
 
 **Assembled-daemon kill -9.** A true `kill -9` of the assembled supervisor

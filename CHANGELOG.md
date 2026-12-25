@@ -18,10 +18,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A tracker path outside any git repository now uses only its own `.beads`. `bd` searches parent directories, so a path without a database silently read and wrote a parent's tracker, such as `~/.beads`. Point the config at the parent, or export `BEADS_DIR`, to share one on purpose. Git repositories, linked worktrees, and `.beads/redirect` work as before.
 - `lambe status` no longer reads queue readiness, which it never printed, so it makes fewer tracker calls.
 
 ### Fixed
 
+- Pi extensions can no longer hang a run by opening a dialog. Lambe answers every dialog request with a cancellation and logs it; it never approves one.
+- A Pi session running a [pi-swarm](https://github.com/huggingface/pi-swarm) team is finished only when the swarm is. The completion gate used to run, and the team was killed, as soon as the coordinator's turn ended.
+- The Pi driver no longer hangs when the agent stops reading stdin or closes stdout without exiting, no longer spawns an agent after `Close` or several on concurrent starts, and no longer kills a healthy agent after it answered a probe.
+- After a daemon crash on Linux, agent processes that outlived their group leader are recognized by a per-run marker (`LAMBE_AGENT_RUN`) and stopped, so the task resumes. Unmarked groups, and macOS, keep the claim blocked as before.
+- Claims: a claim lost as its worker returns no longer leaves the agent running or drops a saved continuation, a claim recorded despite a `bd` error is recovered without a restart, and lost claims leave the live view.
+- An interrupted turn is replayed when its claim was reclaimed during a daemon outage, a blocked claim keeps the output its gate needs, and `after_run` also runs for attempts that reconciliation cancels.
+- `WORKFLOW.md` edits made during startup, or while a claim keeps failing, reach the next claim.
+- Deferring a task is guarded by owner and status, so a stale supervisor cannot park another's claim or reopen a closed task. A tracker outage is no longer mistaken for a lost claim when the task id or error text contains "claim" or "lease".
+- `bd` and adapter calls that succeed while a leftover child holds their output are no longer reported as failed.
+- `gh:run` gates on a commit SHA or a PR work: every workflow run on the commit must finish with at least one success, and any failure is red. `gh` now runs in the attempt's checkout.
+- Gate output is cut to its last 32 KiB for tracker comments; larger output made the write fail, so a rejected task was never escalated. A failed closing comment no longer reopens a finished task.
+- ACP: closing during startup or starting concurrently no longer leaks agents, an agent that exits between turns is restarted on its session, and tool updates without a status no longer confuse the silence watchdog. A Codex app-server watchdog kill lets the server stop its tools first.
+- The state API bounds slow request bodies to 5 seconds and its shutdown drain to 3, and `lambe mcp` cancels in-flight calls on `SIGTERM`.
+- `lambe logs -follow` reports a stopped daemon once and no longer drops output across attempts and restarts.
+- `lambe service install --force` restarts a changed systemd unit and waits for launchd to stop the old job.
 - `lambe init` no longer walks above `$HOME` when searching ancestor directories for an existing Beads store.
 - `lambe init` no longer creates `.beads/` when no Beads tracker exists, prints quoted working next steps (`bd init`, a fail-closed starter `[gate]` formula, then `lambe doctor`), and `lambe doctor` now requires an initialized Beads store instead of treating an empty `.beads/` directory as healthy.
 - `scripts/install.sh` now sends `GITHUB_TOKEN` when set and falls back to the `releases/latest` redirect when `api.github.com` rate-limits or fails.
