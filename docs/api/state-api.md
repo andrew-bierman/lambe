@@ -63,6 +63,11 @@ instance lock, and removes it during shutdown before the lock is released.
   file left by a crashed daemon may name a dead process — both are normal
   discovery outcomes, not errors.
 - Clients never delete descriptors; the owning daemon removes its own file.
+- A daemon that supervises [many stores](../OPERATIONS.md#many-stores) writes
+  one descriptor per open store. They share `addr` and `pid` but each has its
+  own `instance` and `bearer_token`, and the token selects the store a request
+  is about. Clients need no special handling: treat each descriptor as a
+  separate daemon. There is no combined endpoint.
 
 ### Descriptor schema (version 1)
 
@@ -543,6 +548,20 @@ are `null` when empty, as on the HTTP route. `daemon.version` is the CLI build a
 it loaded. Exit codes match `lambe doctor`: 0 ok, 1 a problem (nothing is
 printed to stdout), 2 usage. Use the HTTP route when you need live phases,
 stall verdicts, or gate history.
+
+With `multiplex.enable` and no `--store NAME`, the command prints a wrapper
+with one entry per configured store, in file order:
+
+```json
+{"schema_version":1,"stores":[
+  {"name":"api","path":"/home/you/code/api","snapshot":{"schema_version":1}},
+  {"name":"web","path":"/home/you/code/web","error":"read tracker web: ..."}
+]}
+```
+
+`snapshot` is the full `SnapshotResponse` that `--store NAME` prints on its own
+(shortened here). A store that cannot be read has `error` instead; the document
+is still complete, and the exit code is 1.
 
 ## Versioning and evolution
 

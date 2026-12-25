@@ -173,7 +173,7 @@ func writeLiveFixture(t *testing.T, snap daemon.LiveSnapshot) {
 	if err := runInit([]string{"-non-interactive"}, strings.NewReader(""), &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
-	cfg, _, err := parseCommon(nil)
+	cfg, _, err := loadConfig("")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,21 +2,28 @@ package daemon
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"github.com/andrew-bierman/lambe/internal/proc"
 )
 
 func (d *Daemon) watchWakeCommand(ctx context.Context, dir string, argv []string) {
+	watchWake(ctx, dir, argv, d.scheduleDispatch, d.log)
+}
+
+// watchWake runs the notification command until ctx ends, calling notify each
+// time it reports a task-store change.
+func watchWake(ctx context.Context, dir string, argv []string, notify func(), log *slog.Logger) {
 	for ctx.Err() == nil {
 		err := proc.WaitCommand(ctx, dir, argv...)
 		if ctx.Err() != nil {
 			return
 		}
 		if err == nil {
-			d.scheduleDispatch()
+			notify()
 		} else {
-			d.log.Warn("task-store notification command failed", "error", err)
+			log.Warn("task-store notification command failed", "error", err)
 		}
 		delay := time.NewTimer(time.Second)
 		select {

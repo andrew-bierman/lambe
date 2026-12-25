@@ -261,8 +261,8 @@ func appendGlobalSnapshots(ctx context.Context, dir string, queues *[]globalQueu
 			continue
 		}
 		snapshot, alive, err := daemon.ReadLive(filepath.Join(live, entry.Name()))
-		if err != nil || !alive {
-			continue
+		if err != nil || !alive || len(snapshot.Stores) > 0 {
+			continue // a combined snapshot repeats what its stores' own files say
 		}
 		queue := globalQueue{
 			StateDir: dir, Instance: instance, Rows: []httpstate.QueueRowDTO{},

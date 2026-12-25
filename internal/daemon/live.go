@@ -42,6 +42,47 @@ type LiveSnapshot struct {
 	TickAt  time.Time `json:",omitempty"`
 	Runs    []LiveRun
 	History []LiveRun `json:",omitempty"`
+	// Stores is set only in a multiplexed daemon's combined snapshot: one
+	// entry per configured store. Runs and History there carry
+	// "<store>/<issue>" ids.
+	Stores []LiveStore `json:",omitempty"`
+}
+
+// StoreState is what a multiplexed daemon is doing with one store.
+type StoreState string
+
+// The store states.
+const (
+	// StoreStarting means the store has not finished its first open.
+	StoreStarting StoreState = "starting"
+	// StoreDown means the store failed to open; it is retried with backoff.
+	StoreDown StoreState = "down"
+	// StoreFailing means the store is open but its last scan failed.
+	StoreFailing StoreState = "failing"
+	// StoreIdle means the store has no work.
+	StoreIdle StoreState = "idle"
+	// StoreActive means the store has workers or pending recovery.
+	StoreActive StoreState = "active"
+	// StoreWaiting means the store has work but no free worker slot.
+	StoreWaiting StoreState = "waiting"
+)
+
+// LiveStore is one store of a multiplexed daemon.
+type LiveStore struct {
+	// Name is the tracker name.
+	Name string
+	// Instance names the store's own snapshot, checkpoints, and lock.
+	Instance string
+	// Path is the store's directory.
+	Path string
+	// State is what the daemon is doing with the store.
+	State StoreState
+	// Active counts the store's unfinished runs.
+	Active int
+	// Error is why the store is down or failing.
+	Error string `json:",omitempty"`
+	// ScannedAt is when the store's last scan finished; zero before one.
+	ScannedAt time.Time `json:",omitempty"`
 }
 
 // Attention says why a run needs a human, for viewers that cannot apply
@@ -151,6 +192,11 @@ func LiveAlive(s LiveSnapshot) bool {
 type liveView struct {
 	stop chan struct{}
 	done chan struct{}
+	// dirty wakes the flusher; an unchanged view costs nothing.
+	dirty chan struct{}
+	// changed, when set, is told about every change; it must not block or
+	// call back into the view.
+	changed func()
 
 	registry *RunRegistry
 
@@ -164,7 +210,7 @@ const maxLiveHistory = 100
 
 func newLiveView(path string, report func(error)) *liveView {
 	identity, _ := proc.ProcessIdentity(os.Getpid())
-	v := &liveView{stop: make(chan struct{}), done: make(chan struct{}), path: path, snapshot: LiveSnapshot{PID: os.Getpid(), Identity: identity, UpdatedAt: time.Now()}, logError: report}
+	v := &liveView{stop: make(chan struct{}), done: make(chan struct{}), dirty: make(chan struct{}, 1), path: path, snapshot: LiveSnapshot{PID: os.Getpid(), Identity: identity, UpdatedAt: time.Now()}, logError: report}
 	previous, _, err := ReadLive(path)
 	if err == nil {
 		v.snapshot.History = previous.History
@@ -234,9 +280,32 @@ func (v *liveView) tick() {
 	v.snapshot.TickAt = time.Now()
 	v.snapshot.UpdatedAt = v.snapshot.TickAt
 	v.mu.Unlock()
+	v.touch()
+}
+
+// touch marks the view for the next flush.
+func (v *liveView) touch() {
+	select {
+	case v.dirty <- struct{}{}:
+	default:
+	}
+	if v.changed != nil {
+		v.changed()
+	}
+}
+
+// current returns a copy of the snapshot. Runs are values, so the copy shares
+// nothing mutable with the view.
+func (v *liveView) current() LiveSnapshot {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	snap := v.snapshot
+	snap.Runs, snap.History = slices.Clone(snap.Runs), slices.Clone(snap.History)
+	return snap
 }
 
 func (v *liveView) update(id string, change func(*LiveRun)) {
+	defer v.touch() // after the unlock below
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	index := -1
@@ -314,16 +383,21 @@ func (v *liveView) archive(run LiveRun) {
 }
 
 func (v *liveView) save() error {
-	if err := os.MkdirAll(filepath.Dir(v.path), 0o700); err != nil {
-		return err
-	}
 	v.mu.Lock()
 	data, err := json.Marshal(v.snapshot)
 	v.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(v.path), ".live-*")
+	return writeProjection(v.path, data)
+}
+
+// writeProjection atomically replaces the projection at path.
+func writeProjection(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".live-*")
 	if err != nil {
 		return err
 	}
@@ -336,14 +410,17 @@ func (v *liveView) save() error {
 	if closeErr != nil {
 		return closeErr
 	}
-	return os.Rename(f.Name(), v.path)
+	return os.Rename(f.Name(), path)
 }
 
+// liveFlushInterval bounds how often a changing view is written.
+const liveFlushInterval = 200 * time.Millisecond
+
+// start writes the view shortly after each change. It sleeps while nothing
+// changes, so an idle daemon does not wake for it.
 func (v *liveView) start() {
 	go func() {
 		defer close(v.done)
-		ticker := time.NewTicker(200 * time.Millisecond)
-		defer ticker.Stop()
 		var last time.Time
 		var warned time.Time
 		flush := func() {
@@ -358,6 +435,10 @@ func (v *liveView) start() {
 					v.logError(err)
 					warned = time.Now()
 				}
+				select { // retry
+				case v.dirty <- struct{}{}:
+				default:
+				}
 				return
 			}
 			last = updated
@@ -367,7 +448,15 @@ func (v *liveView) start() {
 			case <-v.stop:
 				flush()
 				return
-			case <-ticker.C:
+			case <-v.dirty:
+			}
+			pause := time.NewTimer(liveFlushInterval)
+			select {
+			case <-v.stop:
+				pause.Stop()
+				flush()
+				return
+			case <-pause.C:
 				flush()
 			}
 		}

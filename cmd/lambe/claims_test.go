@@ -116,7 +116,7 @@ func TestDoctorWarnsAboutOrphanedClaims(t *testing.T) {
 	state := t.TempDir()
 	cfg := &config.Config{Trackers: []config.Tracker{{Name: "t", Path: t.TempDir()}}}
 	e := doctorEnv{stateDir: state, now: func() time.Time { return time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC) }}
-	if got := checkOrphanClaims(e, cfg); len(got) != 0 {
+	if got := checkOrphanClaims(e, []*config.Config{cfg}); len(got) != 0 {
 		t.Fatalf("no orphans should add no check: %+v", got)
 	}
 	ckpt := daemon.CheckpointDir(state, cfg)
@@ -127,7 +127,7 @@ func TestDoctorWarnsAboutOrphanedClaims(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ckpt, "old-1.json"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got := checkOrphanClaims(e, cfg)
+	got := checkOrphanClaims(e, []*config.Config{cfg})
 	if len(got) != 1 || got[0].Status != statusWarn || !strings.Contains(got[0].Detail, "1 orphaned claim") || !strings.Contains(got[0].Detail, "48h0m0s") {
 		t.Fatalf("check = %+v", got)
 	}

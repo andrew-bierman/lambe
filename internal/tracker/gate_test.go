@@ -33,7 +33,7 @@ func slowBD(t *testing.T, secs string) string {
 // second, background last, regardless of arrival order.
 func TestGateServesLanesByPriority(t *testing.T) {
 	g := newGate(1)
-	hold, err := g.acquire(t.Context(), LaneRead, time.Minute)
+	hold, err := g.acquire(t.Context(), LaneRead, "a", time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestGateServesLanesByPriority(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			release, err := g.acquire(t.Context(), lane, time.Minute)
+			release, err := g.acquire(t.Context(), lane, "a", time.Minute)
 			if err != nil {
 				t.Error(err)
 				return
@@ -267,5 +267,34 @@ func TestAttemptsReadsByDeterministicIDs(t *testing.T) {
 	ids := ft.lists[0].IDs
 	if len(ids) != attemptProbeMax || ids[0] != "x-att-s1-1" || ids[len(ids)-1] != fmt.Sprintf("x-att-s1-%d", attemptProbeMax) {
 		t.Fatalf("ids = %v...", ids[:2])
+	}
+}
+
+func TestGatePerStoreCapPassesOverAFullStore(t *testing.T) {
+	t.Parallel()
+	g := newGate(2)
+	g.setMax(2, 1)
+	releaseA, err := g.acquire(t.Context(), LaneRead, "a", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A second call for the same store waits even though a slot is free, and
+	// its higher lane does not hold up another store.
+	if _, err := g.acquire(t.Context(), LaneWrite, "a", 10*time.Millisecond); !errors.Is(err, ErrQueueWait) {
+		t.Fatalf("second call for a full store: %v", err)
+	}
+	releaseB, err := g.acquire(t.Context(), LaneBackground, "b", time.Second)
+	if err != nil {
+		t.Fatalf("another store must get the free slot: %v", err)
+	}
+	releaseA()
+	releaseB()
+	again, err := g.acquire(t.Context(), LaneWrite, "a", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again()
+	if g.active != 0 || len(g.stores) != 0 {
+		t.Fatalf("leaked slots: active=%d stores=%v", g.active, g.stores)
 	}
 }

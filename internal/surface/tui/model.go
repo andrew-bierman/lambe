@@ -475,6 +475,8 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.openPalette()
 	case m.canQueueTask() && key.Matches(msg, m.keys.NewTask):
 		return m, m.openNewTask()
+	case m.combined() && !m.snapshotOnly && key.Matches(msg, m.keys.NewTask):
+		return m, m.showToast("Several stores: run lambe tui --store NAME to add tasks", true, false)
 	case key.Matches(msg, m.keys.Refresh):
 		return m, m.readNow(true)
 	case msg.String() == "1":

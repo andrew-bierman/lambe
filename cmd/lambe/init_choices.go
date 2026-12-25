@@ -18,7 +18,7 @@ import (
 func chooseInitHarness(in *bufio.Reader, out io.Writer) (string, config.ACP, error) {
 	names := acp.Agents()
 	slices.Sort(names)
-	names = append(append([]string{"pi"}, names...), "codex-app-server")
+	names = append(append([]string{"pi"}, names...), "codex-app-server", "claude", "agy")
 	var detected []string
 	for _, name := range names {
 		harness, opts := initHarnessChoice(name)
@@ -54,7 +54,7 @@ func chooseInitHarness(in *bufio.Reader, out io.Writer) (string, config.ACP, err
 
 func initHarnessChoice(name string) (string, config.ACP) {
 	switch name {
-	case "pi", "codex", "codex-app-server":
+	case "pi", "codex", "codex-app-server", "claude", "agy":
 		return name, config.ACP{}
 	default:
 		return "acp", config.ACP{Agent: name}

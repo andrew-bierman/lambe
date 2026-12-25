@@ -100,6 +100,22 @@ type Report struct {
 // way made a production-sized hub report take minutes; every section here
 // joins the same grouped set instead.
 func BuildReport(ctx context.Context, tr tracker.Tracker, labels, routeLabels []string) (Report, error) {
+	rep, err := buildReport(ctx, tr, labels)
+	if err != nil {
+		return rep, err
+	}
+	// A failed readiness read degrades to no rows rather than discarding the
+	// sections above: the queue is a viewer projection and the next refresh
+	// retries it.
+	if rows, err := tracker.QueueReadiness(ctx, tr, labels, routeLabels); err == nil {
+		rep.Queue = rows
+	}
+	return rep, nil
+}
+
+// buildReport reads every section but the queue, which `lambe status` does
+// not print and so does not pay for.
+func buildReport(ctx context.Context, tr tracker.Tracker, labels []string) (Report, error) {
 	rep := Report{}
 
 	// A failed attempt read degrades to "no attempts known": the sections
@@ -161,13 +177,6 @@ func BuildReport(ctx context.Context, tr tracker.Tracker, labels, routeLabels []
 			LastGateOutput: summarizeGateOutput(output),
 			Since:          issue.UpdatedAt,
 		})
-	}
-
-	// Queue readiness rides the same grouped read set; a failed readiness
-	// read degrades to no rows rather than discarding the sections above —
-	// the queue is a viewer projection and the next refresh retries it.
-	if rows, err := tracker.QueueReadiness(ctx, tr, labels, routeLabels); err == nil {
-		rep.Queue = rows
 	}
 
 	return rep, nil
@@ -232,104 +241,96 @@ func summarizeGateOutput(out string) string {
 // runs, deferred with wake times, needs-human items with last gate output,
 // and last-night gate rejections. No TUI dependencies. The first write
 // error aborts rendering and is returned.
-func RenderReport(w io.Writer, rep Report) error {
-	if err := reportf(w, "active runs:"); err != nil {
-		return err
-	}
-	if len(rep.Active) == 0 {
-		if err := reportf(w, "  (none)"); err != nil {
-			return err
-		}
-	} else {
-		tw := tabwriter.NewWriter(w, 2, 4, 2, ' ', 0)
-		if _, err := fmt.Fprintln(tw, "  ISSUE\tSESSION\tATTEMPT\tLAST FRAME\tASSIGNEE"); err != nil {
-			return err
-		}
-		for _, r := range rep.Active {
-			age := "unknown"
-			if r.LastFrameAge > 0 {
-				age = r.LastFrameAge.Truncate(time.Second).String() + " ago"
-			}
-			if _, err := fmt.Fprintf(tw, "  %s\t%s\t%d\t%s\t%s\n", r.Issue, r.Session, r.Attempt, age, orDash(r.Assignee)); err != nil {
-				return err
-			}
-		}
-		if err := tw.Flush(); err != nil {
-			return err
-		}
-	}
+func RenderReport(w io.Writer, rep Report) error { return renderReport(w, rep, "") }
 
-	if err := reportf(w, "deferred:"); err != nil {
-		return err
-	}
-	if len(rep.Deferred) == 0 {
-		if err := reportf(w, "  (none)"); err != nil {
-			return err
-		}
-	} else {
-		tw := tabwriter.NewWriter(w, 2, 4, 2, ' ', 0)
-		if _, err := fmt.Fprintln(tw, "  ISSUE\tWAKE AT"); err != nil {
-			return err
-		}
-		for _, d := range rep.Deferred {
-			if _, err := fmt.Fprintf(tw, "  %s\t%s\n", d.Issue, d.WakeAt.Format(time.RFC3339)); err != nil {
-				return err
-			}
-		}
-		if err := tw.Flush(); err != nil {
-			return err
-		}
-	}
+// reportSection is one table of the report. An empty table prints none in its
+// place, or nothing at all when none is empty.
+type reportSection struct {
+	title  string
+	header string // tab-separated column names
+	rows   []string
+	none   string
+}
 
-	if err := reportf(w, "needs human:"); err != nil {
-		return err
+// renderReport renders rep. A non-empty store makes it one part of a
+// multi-store report: sections with nothing in them are left out, and hints
+// name the store.
+func renderReport(w io.Writer, rep Report, store string) error {
+	release := "lambe claims release ISSUE"
+	if store != "" {
+		release = "lambe claims release --store " + store + " ISSUE"
 	}
-	if len(rep.NeedsHuman) == 0 {
-		if err := reportf(w, "  (none)"); err != nil {
-			return err
+	active := reportSection{title: "active runs:", header: "ISSUE\tSESSION\tATTEMPT\tLAST FRAME\tASSIGNEE", none: "(none)"}
+	for _, r := range rep.Active {
+		age := "unknown"
+		if r.LastFrameAge > 0 {
+			age = r.LastFrameAge.Truncate(time.Second).String() + " ago"
 		}
-	} else {
-		tw := tabwriter.NewWriter(w, 2, 4, 2, ' ', 0)
-		if _, err := fmt.Fprintln(tw, "  ISSUE\tLAST GATE OUTPUT"); err != nil {
-			return err
+		active.rows = append(active.rows, fmt.Sprintf("%s\t%s\t%d\t%s\t%s", r.Issue, r.Session, r.Attempt, age, orDash(r.Assignee)))
+	}
+	deferred := reportSection{title: "deferred:", header: "ISSUE\tWAKE AT", none: "(none)"}
+	for _, d := range rep.Deferred {
+		deferred.rows = append(deferred.rows, fmt.Sprintf("%s\t%s", d.Issue, d.WakeAt.Format(time.RFC3339)))
+	}
+	human := reportSection{title: "needs human:", header: "ISSUE\tLAST GATE OUTPUT", none: "(none)"}
+	for _, n := range rep.NeedsHuman {
+		human.rows = append(human.rows, fmt.Sprintf("%s\t%s", n.Issue, orDash(n.LastGateOutput)))
+	}
+	orphaned := reportSection{
+		title:  "orphaned claims (no continuation state; release with `" + release + "`):",
+		header: "ISSUE\tAGE\tOWNER\tWORKSPACE\tREASON",
+	}
+	for _, c := range rep.Orphaned {
+		ws := "absent"
+		if c.WorkspacePresent {
+			ws = "present"
 		}
-		for _, n := range rep.NeedsHuman {
-			if _, err := fmt.Fprintf(tw, "  %s\t%s\n", n.Issue, orDash(n.LastGateOutput)); err != nil {
-				return err
-			}
-		}
-		if err := tw.Flush(); err != nil {
-			return err
-		}
+		orphaned.rows = append(orphaned.rows, fmt.Sprintf("%s\t%s\t%s\t%s\t%s", c.Issue, time.Since(c.Since).Truncate(time.Minute), orDash(c.Owner), ws, c.Reason))
 	}
-
-	if rep.OrphanedError != "" {
-		if err := reportf(w, "orphaned claims: unavailable (%s)", rep.OrphanedError); err != nil {
-			return err
-		}
-	}
-	if err := renderOrphans(w, rep.Orphaned); err != nil {
-		return err
-	}
-	if err := reportf(w, "last-night gate rejections:"); err != nil {
-		return err
-	}
-	if len(rep.GateRejections) == 0 {
-		if rep.GateRejectionsKnown {
-			return reportf(w, "  (none)")
-		}
-		return reportf(w, "  (history unavailable)")
-	}
-	tw := tabwriter.NewWriter(w, 2, 4, 2, ' ', 0)
-	if _, err := fmt.Fprintln(tw, "  ISSUE\tATTEMPT\tWHEN\tOUTPUT"); err != nil {
-		return err
-	}
+	rejections := reportSection{title: "last-night gate rejections:", header: "ISSUE\tATTEMPT\tWHEN\tOUTPUT", none: "(none)"}
 	for _, g := range rep.GateRejections {
 		when := "-"
 		if !g.At.IsZero() {
 			when = g.At.Local().Format("Jan 2 15:04")
 		}
-		if _, err := fmt.Fprintf(tw, "  %s\t%d\t%s\t%s\n", g.Issue, g.Attempt, when, orDash(clip(g.Output, 160))); err != nil {
+		rejections.rows = append(rejections.rows, fmt.Sprintf("%s\t%d\t%s\t%s", g.Issue, g.Attempt, when, orDash(clip(g.Output, 160))))
+	}
+	if store != "" {
+		active.none, deferred.none, human.none, rejections.none = "", "", "", ""
+	}
+	if !rep.GateRejectionsKnown {
+		rejections.none = "(history unavailable)"
+	}
+
+	for _, s := range []reportSection{active, deferred, human} {
+		if err := s.render(w); err != nil {
+			return err
+		}
+	}
+	if rep.OrphanedError != "" {
+		if err := reportf(w, "orphaned claims: unavailable (%s)", rep.OrphanedError); err != nil {
+			return err
+		}
+	}
+	if err := orphaned.render(w); err != nil {
+		return err
+	}
+	return rejections.render(w)
+}
+
+func (s reportSection) render(w io.Writer) error {
+	if len(s.rows) == 0 && s.none == "" {
+		return nil
+	}
+	if err := reportf(w, "%s", s.title); err != nil {
+		return err
+	}
+	if len(s.rows) == 0 {
+		return reportf(w, "  %s", s.none)
+	}
+	tw := tabwriter.NewWriter(w, 2, 4, 2, ' ', 0)
+	for _, line := range append([]string{s.header}, s.rows...) {
+		if err := reportf(tw, "  %s", line); err != nil {
 			return err
 		}
 	}
@@ -344,7 +345,7 @@ func reportf(w io.Writer, format string, args ...any) error {
 
 // readReport reads the morning report from the first configured tracker.
 // No lock is taken and no daemon is contacted.
-func readReport(cfg *config.Config, machine string) (Report, error) {
+func readReport(ctx context.Context, cfg *config.Config, machine string) (Report, error) {
 	if len(cfg.Trackers) == 0 {
 		return Report{}, errors.New("no trackers configured")
 	}
@@ -353,15 +354,14 @@ func readReport(cfg *config.Config, machine string) (Report, error) {
 	if err != nil {
 		return Report{}, fmt.Errorf("open tracker %s: %w", t.Name, err)
 	}
-	labels, routeLabels := queueLanes(cfg)
-	rep, err := BuildReport(context.Background(), local, labels, routeLabels)
+	rep, err := buildReport(ctx, local, cfg.Labels)
 	if err != nil {
 		return rep, err
 	}
 	// A failed orphan scan must not pass for "none": record it and let the
 	// report stand.
 	var oerr error
-	if rep.Orphaned, oerr = ListOrphanClaims(context.Background(), local, DefaultStateDir(), cfg); oerr != nil {
+	if rep.Orphaned, oerr = ListOrphanClaims(ctx, local, DefaultStateDir(), cfg); oerr != nil {
 		rep.OrphanedError = oerr.Error()
 	}
 	// A failed read leaves the section "unavailable" rather than "none".
@@ -374,36 +374,12 @@ func readReport(cfg *config.Config, machine string) (Report, error) {
 	return rep, nil
 }
 
-func renderOrphans(w io.Writer, claims []symphony.OrphanClaim) error {
-	if len(claims) == 0 {
-		return nil
-	}
-	if err := reportf(w, "orphaned claims (no continuation state; release with `lambe claims release ISSUE`):"); err != nil {
-		return err
-	}
-	tw := tabwriter.NewWriter(w, 2, 4, 2, ' ', 0)
-	if _, err := fmt.Fprintln(tw, "  ISSUE\tAGE\tOWNER\tWORKSPACE\tREASON"); err != nil {
-		return err
-	}
-	for _, c := range claims {
-		ws := "absent"
-		if c.WorkspacePresent {
-			ws = "present"
-		}
-		age := time.Since(c.Since).Truncate(time.Minute).String()
-		if _, err := fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%s\n", c.Issue, age, orDash(c.Owner), ws, c.Reason); err != nil {
-			return err
-		}
-	}
-	return tw.Flush()
-}
-
 // Status reads the morning report from the configured local tracker and
 // writes it to w. It is the body of `lambe status`: no lock is taken and no
 // daemon needs to be running. Tracker open failures surface as errors so
 // the caller can report them distinctly from an empty report.
 func Status(w io.Writer, cfg *config.Config, machine string) error {
-	rep, err := readReport(cfg, machine)
+	rep, err := readReport(context.Background(), cfg, machine)
 	if err != nil {
 		return err
 	}
@@ -413,18 +389,26 @@ func Status(w io.Writer, cfg *config.Config, machine string) error {
 // StatusJSON is `lambe status -json`: the same tracker read as Status,
 // written as a state-API snapshot (see RenderStatusJSON).
 func StatusJSON(w io.Writer, cfg *config.Config, id httpstate.Daemon, now time.Time) error {
-	rep, err := readReport(cfg, id.Machine)
+	doc, err := statusDocument(context.Background(), cfg, id, now)
 	if err != nil {
 		return err
 	}
+	return encodeStatus(w, doc)
+}
+
+func statusDocument(ctx context.Context, cfg *config.Config, id httpstate.Daemon, now time.Time) (httpstate.SnapshotResponse, error) {
+	rep, err := readReport(ctx, cfg, id.Machine)
+	if err != nil {
+		return httpstate.SnapshotResponse{}, err
+	}
 	if rep.AttemptsUnreadable {
-		return errors.New("read attempts: tracker attempt records unreadable, so attempt numbers would be wrong")
+		return httpstate.SnapshotResponse{}, errors.New("read attempts: tracker attempt records unreadable, so attempt numbers would be wrong")
 	}
 	stall := config.DefaultStallAfter
 	if cfg.Supervisor.StallAfter > 0 {
 		stall = cfg.Supervisor.StallAfter
 	}
-	return RenderStatusJSON(w, rep, id, stall, now)
+	return statusResponse(rep, id, stall, now), nil
 }
 
 // RenderStatusJSON writes rep as a GET /api/v1/state document, built with
@@ -436,6 +420,10 @@ func StatusJSON(w io.Writer, cfg *config.Config, id httpstate.Daemon, now time.T
 // empty with no gate_rejections_as_of, tick_at is absent, and the daemon
 // block carries no pid or identity: this process is not the daemon.
 func RenderStatusJSON(w io.Writer, rep Report, id httpstate.Daemon, stallAfter time.Duration, now time.Time) error {
+	return encodeStatus(w, statusResponse(rep, id, stallAfter, now))
+}
+
+func statusResponse(rep Report, id httpstate.Daemon, stallAfter time.Duration, now time.Time) httpstate.SnapshotResponse {
 	reports := &ReportCache{}
 	reports.Store(rep)
 	src := NewStateSource(NewRunRegistry(nil, nil), reports, nil)
@@ -450,9 +438,18 @@ func RenderStatusJSON(w io.Writer, rep Report, id httpstate.Daemon, stallAfter t
 			State: stateName(mcp.StateRunning), Actor: a.Assignee,
 		})
 	}
+	return httpstate.NewSnapshotResponse(snap, id, now)
+}
+
+// statusDoc is a document `lambe status -json` prints.
+type statusDoc interface {
+	httpstate.SnapshotResponse | StoresSnapshot
+}
+
+func encodeStatus[D statusDoc](w io.Writer, doc D) error {
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
-	return enc.Encode(httpstate.NewSnapshotResponse(snap, id, now))
+	return enc.Encode(doc)
 }
 
 // queueLanes resolves a configuration's readiness lanes: the configured
