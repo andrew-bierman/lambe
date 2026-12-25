@@ -265,14 +265,17 @@ func (r *RunRegistry) AppendTail(handle string, text string) {
 // shutdown path behind ControlAdapter.CancelRun.
 func (r *RunRegistry) TerminateGroup(handle string, grace time.Duration) error {
 	r.mu.RLock()
-	run, ok := r.runs[handle]
+	pgid := 0
+	if run, ok := r.runs[handle]; ok && runLive(run.State) {
+		pgid = run.PGID
+	}
 	r.mu.RUnlock()
-	if !ok || run.PGID <= 0 || !runLive(run.State) {
+	if pgid <= 0 {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), grace)
 	defer cancel()
-	return proc.TerminateGroup(ctx, run.PGID, grace)
+	return proc.TerminateGroup(ctx, pgid, grace)
 }
 
 // emit feeds one state transition to the Rex surface.

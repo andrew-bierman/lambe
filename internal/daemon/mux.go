@@ -88,6 +88,7 @@ type muxStore struct {
 	err      error  // why the store is down or its last scan failed
 	scanning bool
 	forced   bool // someone asked for a scan
+	granted  bool // a worker slot was offered during the running scan
 	due      time.Time
 	backoff  time.Duration
 	stamped  time.Time // last heartbeat written to the store's own snapshot
@@ -132,9 +133,13 @@ func NewMux(opts MuxOptions) (*Mux, error) {
 func (m *Mux) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
-	defer signal.Stop(sig)
+	// Reloads have their own channel: one queued behind another must not
+	// displace a terminating signal.
+	stop, hup := make(chan os.Signal, 1), make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
+	defer signal.Stop(stop)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
 
 	cfg := m.cfg.Load()
 	lock, err := AcquireStateLock(filepath.Join(m.opts.StateDir, InstanceLockName(cfg)))
@@ -205,11 +210,10 @@ func (m *Mux) Run(ctx context.Context) error {
 			if failures = append(failures, err); len(failures) == len(m.stores) {
 				return fmt.Errorf("no task store could be opened: %w", errors.Join(failures...))
 			}
-		case s := <-sig:
-			if s != syscall.SIGHUP {
-				m.log.Info("shutting down", "signal", s.String())
-				return nil
-			}
+		case s := <-stop:
+			m.log.Info("shutting down", "signal", s.String())
+			return nil
+		case <-hup:
 			m.reload()
 		}
 	}
@@ -380,6 +384,7 @@ func (s *muxStore) open(ctx context.Context, report func()) error {
 // closes once ctx has ended and no scan is running.
 func (s *muxStore) serveTicks(ctx context.Context, d *Daemon) <-chan struct{} {
 	s.mu.Lock()
+	d.cfg.Store(s.cfg) // a reload during startup changed only s.cfg
 	s.daemon, s.live, s.err = d, d.live, nil
 	s.due, s.backoff, s.hasSeen = time.Now(), 0, false
 	opened := s.opened
@@ -423,7 +428,7 @@ func (s *muxStore) wake() bool {
 // reschedule makes the store due now, because a worker slot is free for it.
 func (s *muxStore) reschedule() {
 	s.mu.Lock()
-	s.due = time.Now()
+	s.due, s.granted = time.Now(), s.scanning
 	s.mu.Unlock()
 	s.mux.wakeScheduler()
 }
@@ -486,7 +491,7 @@ func (s *muxStore) consider(ctx context.Context, now time.Time, boundary bool) t
 		}
 		immediate = true
 	}
-	s.scanning, s.forced = true, false
+	s.scanning, s.forced, s.granted = true, false, false
 	d := s.daemon
 	s.mux.scans.Go(func() { s.scan(ctx, d, immediate) })
 	return time.Time{}
@@ -546,6 +551,11 @@ func (s *muxStore) scan(ctx context.Context, d *Daemon, immediate bool) {
 	loop, _ := d.loop.(*symphony.Loop)
 	polled := !signaled || (loop != nil && len(loop.Formulas) > 0)
 	s.due, s.backoff = nextScan(now, *outcome, polled, s.backoff, s.mux.tickInterval(), s.mux.cfg.Load().Multiplex.IdlePoll)
+	if s.granted {
+		// The offer may have come after this scan had already found no slot,
+		// and the budget does not repeat it.
+		s.due = now
+	}
 	s.mu.Unlock()
 	s.mux.view.changed(s)
 	s.mux.wakeScheduler()
