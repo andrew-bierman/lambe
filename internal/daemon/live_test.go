@@ -252,3 +252,24 @@ func TestLiveViewRemovesTemporariesOfAKilledDaemon(t *testing.T) {
 		t.Fatalf("files beside the snapshot = %v, want %v", got, want)
 	}
 }
+
+// Run history that cannot be read is replaced, but not silently.
+func TestLiveViewReportsUnreadableHistory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "live.json")
+	var reported []error
+	report := func(err error) { reported = append(reported, err) }
+	newLiveView(path, report)
+	if len(reported) != 0 {
+		t.Fatalf("a first start reported %v", reported)
+	}
+	if err := os.WriteFile(path, []byte(`{"PID":1,"Runs":[{"Iss`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	newLiveView(path, report)
+	if len(reported) != 1 {
+		t.Fatalf("reported %v, want the lost history", reported)
+	}
+	if _, alive, err := ReadLive(path); err != nil || !alive {
+		t.Fatalf("snapshot not replaced: alive=%t, err=%v", alive, err)
+	}
+}

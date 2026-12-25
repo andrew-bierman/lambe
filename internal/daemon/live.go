@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -213,6 +214,9 @@ func newLiveView(path string, report func(error)) *liveView {
 	v := &liveView{stop: make(chan struct{}), done: make(chan struct{}), dirty: make(chan struct{}, 1), path: path, snapshot: LiveSnapshot{PID: os.Getpid(), Identity: identity, UpdatedAt: time.Now()}, logError: report}
 	removeTemporaries(path)
 	previous, _, err := ReadLive(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) && report != nil {
+		report(fmt.Errorf("previous run history is unreadable and starts over: %w", err))
+	}
 	if err == nil {
 		v.snapshot.History = previous.History
 		for _, run := range previous.Runs {
