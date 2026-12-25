@@ -51,7 +51,7 @@ func TestHostsValidation(t *testing.T) {
 	for _, tc := range []struct{ name, config, want string }{
 		{"not a list", `hosts: mini`, "YAML list"},
 		{"missing name", `hosts: [{transport: ssh}]`, ".name"},
-		{"unknown key", `hosts: [{name: a, transport: ssh, capabilites: [x]}]`, "did you mean"},
+		{"unknown key", `hosts: [{name: a, transport: ssh, capabilites: [x]}]`, "did you mean"}, //nolint:misspell // the typo is the test
 		{"duplicate", `hosts: [{name: a, transport: ssh}, {name: a, transport: ssh}]`, "duplicate host"},
 		{"self", "machine: a\nhosts: [{name: a, transport: ssh}]", "is this machine"},
 		{"transport", `hosts: [{name: a, transport: telnet}]`, "ssh or rex"},
