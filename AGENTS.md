@@ -51,6 +51,10 @@ gitmoji + conventional commits: `✨ feat: ...`, `🐛 fix: ...`, `📝 docs: ..
 - `internal/symphony` — Symphony spec conformance; owns WORKFLOW.md semantics
 - `internal/harness` — agent harness drivers (Pi first, ACP next)
 - `internal/gate` — verified-completion gates (shell, gh:run, gh:pr)
+- `internal/remote` — SSH and Rex transports to other machines
+- `internal/hostqueue` — other hosts' queues for `lambe global`
+- `internal/placement` — chooses the machine for each run
+- `internal/worker` — workspaces, agents, and gates on SSH worker hosts
 - `internal/daemon` — the run loop, single-instance lock, status snapshots
 - `internal/mcp` — MCP server surface exposing supervised runs as tool calls
 - `internal/httpstate` — read-only HTTP state API (Symphony §13.7)

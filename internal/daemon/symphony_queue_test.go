@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/andrew-bierman/lambe/internal/config"
+	"github.com/andrew-bierman/lambe/internal/placement"
 	"github.com/andrew-bierman/lambe/internal/symphony"
 	"github.com/andrew-bierman/lambe/internal/tracker"
 )
@@ -33,6 +35,7 @@ func TestSymphonyQueueUsesDispatchLabelsAndProviderEligibility(t *testing.T) {
 				{ID: "blocked", State: "Todo", Dispatchable: false, Labels: []string{"assigned"}},
 				{ID: "unlabeled", State: "Todo", Dispatchable: true},
 				{ID: "other-host", State: "Todo", Dispatchable: true, Labels: []string{"assigned", "lambe/machine:other"}},
+				{ID: "needs-gpu", State: "Todo", Dispatchable: true, Labels: []string{"assigned", "lambe/requires:gpu"}},
 				claimed,
 			}, nil
 		},
@@ -44,7 +47,8 @@ func TestSymphonyQueueUsesDispatchLabelsAndProviderEligibility(t *testing.T) {
 	if _, err := primary.Claim(t.Context(), claimed.ID); err != nil {
 		t.Fatal(err)
 	}
-	d := &Daemon{opts: Options{Machine: "test"}, workflow: loader, primary: primary, asm: Assembly{Reports: &ReportCache{}}}
+	pool := placement.NewPool(placement.Options{Machine: "test", Worker: config.Worker{Local: true}})
+	d := &Daemon{opts: Options{Machine: "test"}, eligible: pool.Eligible, workflow: loader, primary: primary, asm: Assembly{Reports: &ReportCache{}}}
 	d.refreshSymphonyQueue(t.Context())
 	report, _ := d.asm.Reports.Load()
 	if rows := report.Queue; len(rows) != 2 || rows[0].ID != "ready" || rows[0].Blocked ||

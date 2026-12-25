@@ -1,8 +1,13 @@
 # Multi-machine operation
 
 How to run Lambe on more than one host against one Beads tracker, what is
-guaranteed, and how to reproduce the proof. Everything here was proven against
-an isolated throwaway Dolt server, never a production tracker.
+guaranteed, and how to reproduce the proof. The shared-tracker results were
+proven against an isolated throwaway Dolt server, never a production tracker.
+
+- [Design](#design): one daemon per machine, one shared tracker.
+- [Worker hosts](#worker-hosts): one daemon running agents on other machines.
+- To list queues across machines, see `lambe global --all-hosts` in
+  [OPERATIONS.md](OPERATIONS.md).
 
 ## Design
 
@@ -52,6 +57,96 @@ unscoped: it reclaims any stale lease on the server, not only Lambe's. With 5m
 TTL the default 10m grace means a dead host's work moves after about 15m. Never
 set the grace below the TTL plus your worst pause (sleep, GC, partition); a
 live-but-paused owner is protected only by fences 2-4, which stop it on wake.
+
+## Worker hosts
+
+The design above runs one daemon per machine. One daemon can also run agents on
+other machines over SSH. The two combine: every daemon may have worker hosts.
+
+```yaml
+machine: desk
+capabilities: [linux]
+hosts:
+  - name: mini
+    transport: ssh
+    target: me@mini.local      # an ssh destination; defaults to the name
+    worker: true
+    capabilities: [macos, xcode]
+    workspace_root: ~/lambe-ws # default ~/.local/state/lambe/worker-workspaces
+    max_concurrent: 2          # default 1
+    max_load: 1.5              # load per CPU above which it takes no new work
+    env: ["PATH=/opt/homebrew/bin:/usr/bin:/bin"]
+worker:
+  local: true                  # false runs agents only on worker hosts
+  local_max_concurrent: 0      # no extra cap on this machine
+  offline_grace: 10m
+  probe_interval: 30s
+  probe_timeout: 10s
+```
+
+The daemon keeps the claim, checkpoints, retries, and tracker writes. On the
+worker host it creates the workspace, runs hooks, starts the agent, and runs
+`shell` gates. `gh:run` and `gh:pr` gates query GitHub from the daemon's machine.
+Changing these keys needs a daemon restart. `agent.max_concurrent_agents` still
+caps the total. `lambe run --symphony` does not use worker hosts.
+
+### Requirements on a worker host
+
+- `ssh -o BatchMode=yes TARGET true` works: a key or agent, a known host key,
+  and no prompt.
+- `sh`, `awk`, `sleep`, and a `ps` that accepts `-A -o -p`. BusyBox `ps` and
+  images without `ps` do not work.
+- The agent is installed and logged in. Commands run under `sh -lc`, which reads
+  `~/.profile` but not `.zprofile` or `.bashrc`, so set `PATH` in `env` if needed.
+- `workspace_root` is private to one daemon. Two daemons sharing one would stop
+  each other's agents.
+
+`lambe doctor` contacts each worker host and looks for the agent there.
+`env` values and harness profile `env` are sent over the connection's standard
+input, not on a command line. The daemon's own environment is not sent, though
+`SendEnv` in your ssh configuration still applies.
+
+### Choosing a host
+
+| Label | Meaning |
+|---|---|
+| `lambe/machine:<name>` | Run only on that machine: a daemon's own or a worker host |
+| `lambe/requires:<capability>` | Run only where every required capability is listed |
+| `lambe/prefers:<capability or host>` | Prefer a match, but run elsewhere if none is free |
+
+Among eligible hosts that are online, below their concurrency limit, and below
+`max_load`, the most preferences wins, then the fewest active runs, then this
+machine, then configuration order. An issue no configured machine could run is
+left for another daemon. An issue that could run, but not now, stays unclaimed.
+Later turns and retries stay on the same host, where the workspace is.
+
+### Failover
+
+A host is offline when a health check or an operation cannot reach it. Overload
+stops only new work.
+
+- **Agent not yet prompted:** the run moves at once, without using an attempt.
+- **Agent prompted:** the run waits for its host. After `offline_grace` it
+  starts again on another eligible host as a new attempt, from the full prompt
+  in a new workspace. Uncommitted work on the lost host is not carried over.
+- **During a gate:** the gate is held, and does not count toward escalation.
+- **Pinned with `lambe/machine:`, or no other eligible host:** the run waits.
+
+The old agent may still be running on a host that is cut off but alive. It cannot
+close the issue, because only the daemon runs gates and writes to the tracker, but
+it can still push commits or call other services. Choose `offline_grace` with that
+in mind. When the host returns, its leftover agent and workspace are not cleaned
+up automatically; the log names them ("left behind").
+
+The offline clock restarts with the daemon. Work placed on the daemon's own
+machine never moves.
+
+### Why not Rex
+
+`transport: rex` works for `lambe global`, but not with `worker: true`. Rex runs
+programs in terminals and has no way to carry an agent's standard input and output
+as a clean protocol stream. Use SSH for workers, including to machines you also
+reach through Rex.
 
 ## Reproduce
 

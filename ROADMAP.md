@@ -21,6 +21,9 @@ live in [docs/SYMPHONY.md](docs/SYMPHONY.md).
   and named harness profiles with Git identity overrides.
 - **Verified-completion gates**: `shell`, `gh:run`, and `gh:pr` formula gates
   with rejection persistence and escalation to needs-human.
+- **Multiple machines** (unreleased, [docs/MULTI-MACHINE.md](docs/MULTI-MACHINE.md)):
+  SSH worker hosts with capability labels, load limits, and failover, and
+  `lambe global --all-hosts` over SSH or Rex.
 - **Operator surfaces**: interactive terminal dashboard (`lambe tui` and
   read-only `lambe tui --snapshot`), `lambe status`, `lambe global`,
   `lambe logs`, `lambe doctor`, `lambe enqueue`, `lambe config`,
@@ -37,9 +40,10 @@ live in [docs/SYMPHONY.md](docs/SYMPHONY.md).
 - **Symphony conformance completion** ([docs/SYMPHONY.md](docs/SYMPHONY.md)):
   item-by-item §17 acceptance matrix evidence, §17.2 workspace-key alignment,
   §13.7 HTTP extension audit, and pinned live Codex app-server verification.
-- **Multi-machine & shared-store scale**: multi-machine affinity and failover
-  ([docs/MULTI-MACHINE.md](docs/MULTI-MACHINE.md)), shared Dolt-server mode
-  hardening ([docs/solutions/dolt-server-mode.md](docs/solutions/dolt-server-mode.md)),
+- **Multi-machine & shared-store scale**: cleanup of agents and workspaces left
+  on a worker host that returns after failover, worker hosts in `lambe status`
+  and the dashboard, worker hosts for `lambe run --symphony`, shared Dolt-server
+  mode hardening ([docs/solutions/dolt-server-mode.md](docs/solutions/dolt-server-mode.md)),
   and multi-store multiplexing for deployments with many independent repo-local
   stores.
 - **Harnesses & provider limits**: additional first-class harness drivers and
@@ -56,7 +60,6 @@ live in [docs/SYMPHONY.md](docs/SYMPHONY.md).
   read-only for external clients.
 - **Rex mutating palette actions** ([docs/solutions/rex-mutations.md](docs/solutions/rex-mutations.md)):
   decide whether to expose queue mutations directly from Rex.
-- **Cross-host queue aggregation**: extending `lambe global` across hosts beyond
-  local state directories.
-- **Ecosystem interop**: optional Symphony worker transports (SSH workers),
-  Gas-City interop, and `ghx` caching proxy at multi-agent scale.
+- **Cross-host state API**: `lambe global` reads other hosts, but `/api/v1/` stays
+  a single-daemon loopback contract. Decide whether a client needs more.
+- **Ecosystem interop**: Gas-City interop, and `ghx` caching proxy at multi-agent scale.

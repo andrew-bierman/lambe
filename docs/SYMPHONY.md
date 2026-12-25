@@ -98,8 +98,10 @@ item-by-item test evidence.
   Lambe's config. Keep an existing key as an alias when introducing its
   upstream equivalent, read the upstream name first, and document the
   precedence. Example configurations should omit features they do not use.
-- **Optional spec features.** Track SSH workers and provider-native agent
-  tools separately. A shipped extension gets its own §17 coverage. Run §17.8
+- **Optional spec features.** Lambe's own profile runs agents on
+  [SSH worker hosts](MULTI-MACHINE.md#worker-hosts); the Symphony profile
+  runs everything locally and does not claim that extension. Track
+  provider-native agent tools separately. A shipped extension gets its own §17 coverage. Run §17.8
   integration tests with disposable trackers and workspaces before a
   production compatibility claim.
 
