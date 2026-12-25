@@ -1,7 +1,10 @@
 package main
 
 import (
+	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -52,6 +55,47 @@ func TestCLIServiceUnitKeepsConfigHome(t *testing.T) {
 		t.Setenv("XDG_CONFIG_HOME", usual)
 		if unit := render(); strings.Contains(unit, "XDG_CONFIG_HOME") {
 			t.Errorf("XDG_CONFIG_HOME=%q needs no entry:\n%s", usual, unit)
+		}
+	}
+}
+
+// The script is run by bash itself, as pressing Tab would.
+func TestCLIBashCompletionCompletes(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash is not installed")
+	}
+	_, script, _ := cliExecute("completion", "bash")
+	dir := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(dir, "my config.yaml"), nil, 0o600))
+	// `lambe help` lists the commands for the script.
+	script = "lambe() { printf 'commands:\\n  service x\\n  setup x\\n\\n'; }\n" + script + `
+COMP_WORDS=("$@"); COMP_CWORD=$(($# - 1)); _lambe
+for word in "${COMPREPLY[@]}"; do printf '%s\n' "$word"; done
+`
+	for _, tc := range []struct {
+		words []string
+		want  string
+	}{
+		{[]string{"service", ""}, "install status uninstall"},
+		{[]string{"service", "in"}, "install"},
+		{[]string{"config", "pa"}, "path"},
+		{[]string{"service", "install", "--dr"}, "--dry-run"},
+		{[]string{"claims", "release", "x-1", "--fo"}, "--force"},
+		{[]string{"run", "WORKFLOW.md", "--symp"}, "--symphony"},
+		{[]string{"help", "serv"}, "service"},
+		{[]string{"run", "--config", "my"}, "my config.yaml"},
+	} {
+		cmd := exec.CommandContext(t.Context(), bash, append([]string{"--norc", "-c", script, "bash", "lambe"}, tc.words...)...) // #nosec G204 -- the generated script under test
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		got := strings.Split(strings.TrimSpace(string(out)), "\n")
+		want := strings.Fields(tc.want)
+		if slices.Contains(tc.words, "--config") {
+			want = []string{tc.want} // one word with a space
+		}
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("lambe %q completes to %q (%v), want %q", tc.words, got, err, want)
 		}
 	}
 }
