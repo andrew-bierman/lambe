@@ -95,7 +95,8 @@ func resolveConfigPath(explicit string) (path, source string, err error) {
 	}
 	path = config.DefaultPath()
 	if _, err := os.Stat(path); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		// A link whose target is gone is a broken configuration, not a missing one.
+		if _, linkErr := os.Lstat(path); errors.Is(linkErr, os.ErrNotExist) {
 			return "", configFromNone, nil
 		}
 		return "", "", fmt.Errorf("read default configuration %s: %w", path, err)
@@ -479,6 +480,9 @@ func runInit(args []string, in io.Reader, out io.Writer) error {
 	case *toProject:
 		var cwd string
 		if cwd, err = os.Getwd(); err == nil {
+			if home, homeErr := os.UserHomeDir(); homeErr == nil && sameDir(cwd, home) {
+				return usageError{errors.New("a project config in your home directory is never read; use --global, or run lambe init --project in a project folder")}
+			}
 			configPath = filepath.Join(cwd, config.ProjectConfigRel)
 		}
 	case *toUser:
