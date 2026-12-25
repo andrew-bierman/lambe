@@ -27,6 +27,8 @@ type Run struct {
 	// IssueID is the tracker issue the run works on; it doubles as the
 	// run's handle on the wire surface.
 	IssueID string
+	// Identifier is the tracker's display identifier when it differs from IssueID.
+	Identifier string
 	// Session is the harness session identifier once one exists.
 	Session string
 	// Agent names the supervised agent for surfaces, e.g. "issues".
@@ -71,6 +73,8 @@ type RunRegistry struct {
 	// drain goroutine runs while the queue is not empty.
 	effects  []func()
 	draining bool
+	// usage aggregates what every run's agent reports.
+	usage usageTotals
 }
 
 // maxEffects bounds the queued Rex effects.
@@ -129,6 +133,23 @@ func (r *RunRegistry) Lookup(handle string) (Run, bool) {
 		return Run{}, false
 	}
 	return *run, true
+}
+
+// find returns the run named by its id, else by its display identifier. Two
+// issues can share an identifier: a live run wins, then the latest one.
+func (r *RunRegistry) find(name string) (Run, bool) {
+	if run, ok := r.Lookup(name); ok {
+		return run, true
+	}
+	var found Run
+	ok := false
+	for _, run := range r.List() {
+		if name == "" || run.Identifier != name || (ok && runLive(found.State) && !runLive(run.State)) {
+			continue
+		}
+		found, ok = run, true
+	}
+	return found, ok
 }
 
 // List returns every run in registration order.

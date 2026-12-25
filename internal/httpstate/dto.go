@@ -68,12 +68,58 @@ type SnapshotResponse struct {
 	// StallAfterSeconds is the single stall threshold (supervisor.stall_after)
 	// behind every run's stalled flag; omitted when unknown (additive).
 	StallAfterSeconds int `json:"stall_after_seconds,omitempty"`
+	// CodexTotals is the aggregate usage since the daemon started, under its
+	// Symphony §13.7 name; absent when the source does not track it
+	// (additive).
+	CodexTotals *UsageTotalsDTO `json:"codex_totals,omitempty"`
+	// RateLimits is the latest rate-limit telemetry any agent reported;
+	// absent until one does (additive).
+	RateLimits *RateLimitsDTO `json:"rate_limits,omitempty"`
+}
+
+// UsageTotalsDTO is the token usage and agent runtime of one daemon life.
+type UsageTotalsDTO struct {
+	// InputTokens is the sum of input tokens over every conversation.
+	InputTokens int64 `json:"input_tokens"`
+	// OutputTokens is the sum of output tokens over every conversation.
+	OutputTokens int64 `json:"output_tokens"`
+	// TotalTokens is the sum of the agents' own totals.
+	TotalTokens int64 `json:"total_tokens"`
+	// SecondsRunning is the time agents spent on turns, open turns included.
+	SecondsRunning float64 `json:"seconds_running"`
+}
+
+// RateLimitsDTO is one provider bucket's rate-limit telemetry.
+type RateLimitsDTO struct {
+	// ID identifies the bucket.
+	ID string `json:"id,omitempty"`
+	// Name is the provider's display name for the bucket.
+	Name string `json:"name,omitempty"`
+	// ReachedType is the provider's reason that a limit was reached.
+	ReachedType string `json:"reached_type,omitempty"`
+	// Primary is the bucket's first window.
+	Primary *RateLimitWindowDTO `json:"primary,omitempty"`
+	// Secondary is the bucket's second window.
+	Secondary *RateLimitWindowDTO `json:"secondary,omitempty"`
+}
+
+// RateLimitWindowDTO is one provider usage window.
+type RateLimitWindowDTO struct {
+	// UsedPercent is the share of the window already consumed.
+	UsedPercent int `json:"used_percent"`
+	// WindowSeconds is the window length.
+	WindowSeconds int64 `json:"window_seconds,omitempty"`
+	// ResetsAt is when the window resets, RFC 3339.
+	ResetsAt string `json:"resets_at,omitempty"`
 }
 
 // RunDTO describes one supervised run in the snapshot.
 type RunDTO struct {
 	// Issue is the issue identifier the run is working on.
 	Issue string `json:"issue"`
+	// Identifier is the tracker's display identifier; absent when it is the
+	// same as Issue (additive).
+	Identifier string `json:"identifier,omitempty"`
 	// Session identifies the harness session, if any.
 	Session string `json:"session,omitempty"`
 	// Attempt is the attempt number for this issue, starting at 1.
@@ -143,8 +189,12 @@ type IssueResponse struct {
 	SchemaVersion int `json:"schema_version"`
 	// Daemon identifies the serving daemon.
 	Daemon DaemonDTO `json:"daemon"`
-	// Issue is the issue identifier requested.
+	// Issue is the issue the response describes; it differs from the
+	// requested segment when that was a display identifier.
 	Issue string `json:"issue"`
+	// Identifier is the tracker's display identifier; absent when it is the
+	// same as Issue (additive).
+	Identifier string `json:"identifier,omitempty"`
 	// State is the issue's current state name.
 	State string `json:"state"`
 	// Attempt is the current attempt number for the issue.
