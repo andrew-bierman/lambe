@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -256,11 +257,24 @@ func (r *supervisionRig) write(path, body string) {
 // addIssue creates one ready issue and returns its id.
 func (r *supervisionRig) addIssue(key, title string) string {
 	r.t.Helper()
-	issue, err := r.local.EnsureIssue(r.t.Context(), key, tracker.IssueSpec{Title: title, Priority: 2})
-	if err != nil {
-		r.t.Fatal(err)
+	return r.ensureIssue(key, tracker.IssueSpec{Title: title, Priority: 2})
+}
+
+// ensureIssue creates an issue and returns its id. A running daemon polls the
+// same embedded store, so on a busy machine bd can time out waiting for its
+// turn. The key makes the create idempotent, so only a timeout is retried.
+func (r *supervisionRig) ensureIssue(key string, spec tracker.IssueSpec) string {
+	r.t.Helper()
+	for attempt := 1; ; attempt++ {
+		issue, err := r.local.EnsureIssue(r.t.Context(), key, spec)
+		if err == nil {
+			return issue.ID
+		}
+		if attempt == 3 || !errors.Is(err, context.DeadlineExceeded) {
+			r.t.Fatal(err)
+		}
+		r.t.Logf("attempt %d timed out: %v", attempt, err)
 	}
-	return issue.ID
 }
 
 // start launches one daemon life with extra flags and returns its command.
