@@ -28,3 +28,30 @@ func TestCLISetupRexWritesLuaStrings(t *testing.T) {
 		}
 	}
 }
+
+// overrides.yaml is found through XDG_CONFIG_HOME, which a systemd user manager
+// does not inherit from a shell profile.
+func TestCLIServiceUnitKeepsConfigHome(t *testing.T) {
+	sys := (&fakeSys{}).env("linux", t.TempDir())
+	cfg := writeConfig(t)
+	render := func(args ...string) string {
+		t.Helper()
+		var out strings.Builder
+		must(t, runService(append([]string{"install", "--dry-run", "--config", cfg}, args...), sys, &out))
+		return out.String()
+	}
+	custom := filepath.Join(t.TempDir(), "my config")
+	t.Setenv("XDG_CONFIG_HOME", custom)
+	if unit := render(); !strings.Contains(unit, `Environment="XDG_CONFIG_HOME=`+custom+`"`) {
+		t.Errorf("unit lacks XDG_CONFIG_HOME:\n%s", unit)
+	}
+	if unit := render("--manager", "launchd"); strings.Contains(unit, "XDG_CONFIG_HOME") {
+		t.Errorf("macOS ignores XDG_CONFIG_HOME, but the plist sets it:\n%s", unit)
+	}
+	for _, usual := range []string{"", filepath.Join(sys.Home, ".config")} {
+		t.Setenv("XDG_CONFIG_HOME", usual)
+		if unit := render(); strings.Contains(unit, "XDG_CONFIG_HOME") {
+			t.Errorf("XDG_CONFIG_HOME=%q needs no entry:\n%s", usual, unit)
+		}
+	}
+}

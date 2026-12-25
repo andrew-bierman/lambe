@@ -119,6 +119,16 @@ func (e sysEnv) unitPath(manager, root string) string {
 	return filepath.Join(root, ".config", "systemd", "user", e.unitName(manager))
 }
 
+// configHome is XDG_CONFIG_HOME when it moves the user config directory away
+// from its default, else "".
+func (e sysEnv) configHome() string {
+	dir := os.Getenv("XDG_CONFIG_HOME")
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) == filepath.Join(e.Home, ".config") {
+		return ""
+	}
+	return dir
+}
+
 func (e sysEnv) logPath() string {
 	name := "daemon"
 	if e.Label != "" {
@@ -133,6 +143,9 @@ type unitParams struct {
 	// StateDir, when set, is baked in as LAMBE_STATE_DIR so the service uses
 	// the same state directory as the shell that installed it.
 	StateDir string
+	// ConfigHome, when set, is baked in as XDG_CONFIG_HOME so the service finds
+	// the same overrides.yaml. The service manager need not inherit it.
+	ConfigHome string
 }
 
 var plistTemplate = template.Must(template.New("plist").Funcs(template.FuncMap{"xml": xmlEscape}).Parse(`<?xml version="1.0" encoding="UTF-8"?>
@@ -192,6 +205,9 @@ Environment={{.Path}}
 {{- if .StateDir}}
 Environment={{.StateDir}}
 {{- end}}
+{{- if .ConfigHome}}
+Environment={{.ConfigHome}}
+{{- end}}
 Restart=on-failure
 RestartSec=5
 # Room for the daemon's SIGTERM -> grace -> SIGKILL ladder.
@@ -244,6 +260,11 @@ func renderUnit(manager string, p unitParams) (string, error) {
 	}
 	if p.StateDir != "" {
 		if q.StateDir, err = systemdQuote("LAMBE_STATE_DIR=" + p.StateDir); err != nil {
+			return "", err
+		}
+	}
+	if p.ConfigHome != "" {
+		if q.ConfigHome, err = systemdQuote("XDG_CONFIG_HOME=" + p.ConfigHome); err != nil {
 			return "", err
 		}
 	}
@@ -385,7 +406,7 @@ func serviceInstall(ctx context.Context, e sysEnv, out io.Writer, mgr, root, con
 			return fmt.Errorf("resolve LAMBE_STATE_DIR: %w", err)
 		}
 	}
-	unit, err := renderUnit(mgr, unitParams{Binary: bin, Config: cfgPath, Path: servicePATH(e.Home, cfg, extraPath), Log: e.logPath(), Label: e.unitName("launchd"), StateDir: stateDir})
+	unit, err := renderUnit(mgr, unitParams{Binary: bin, Config: cfgPath, Path: servicePATH(e.Home, cfg, extraPath), Log: e.logPath(), Label: e.unitName("launchd"), StateDir: stateDir, ConfigHome: e.configHome()})
 	if err != nil {
 		return err
 	}
