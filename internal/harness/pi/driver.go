@@ -418,8 +418,12 @@ func (d *Driver) Run(ctx context.Context, promptText string) (harness.Outcome, e
 			return out, out.RunError()
 		default:
 		}
-		out := harness.Outcome{Kind: harness.OutcomeFailed, Err: err}
-		return out, err
+		// A cancelled run or a dead agent is handled below, as it is once the
+		// prompt has been accepted.
+		if ctx.Err() == nil && !client.ended() {
+			out := harness.Outcome{Kind: harness.OutcomeFailed, Err: err}
+			return out, err
+		}
 	}
 	var ack PromptAck
 	if len(ackRec.Data) > 0 {
