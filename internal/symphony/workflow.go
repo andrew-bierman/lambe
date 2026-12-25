@@ -7,6 +7,7 @@
 package symphony
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -27,6 +29,19 @@ import (
 	"github.com/andrew-bierman/lambe/internal/tracker"
 	"github.com/fsnotify/fsnotify"
 	"github.com/knadh/koanf/parsers/yaml"
+	yamlnode "go.yaml.in/yaml/v3"
+)
+
+// The workflow file error classes of Symphony §5.5. Loader and ParseWorkflow
+// errors match them with errors.Is. An invalid value in a file that does parse
+// is a plain error.
+var (
+	// ErrMissingWorkflowFile reports a WORKFLOW.md that cannot be read.
+	ErrMissingWorkflowFile = errors.New("missing_workflow_file")
+	// ErrWorkflowParse reports front matter that is not valid YAML.
+	ErrWorkflowParse = errors.New("workflow_parse_error")
+	// ErrFrontMatterNotMap reports front matter that is YAML but not a map.
+	ErrFrontMatterNotMap = errors.New("workflow_front_matter_not_a_map")
 )
 
 // HookName names one of the four workspace lifecycle hooks.
@@ -143,10 +158,16 @@ func ParseWorkflow(content []byte, env EnvLookup) (*Workflow, error) {
 	if len(front) > 0 {
 		parsed, err := yaml.Parser().Unmarshal(front)
 		if err != nil {
-			return nil, fmt.Errorf("parse WORKFLOW.md front matter: %w", err)
+			class := ErrWorkflowParse
+			var doc yamlnode.Node
+			if yamlnode.Unmarshal(front, &doc) == nil && len(doc.Content) > 0 && doc.Content[0].Kind != yamlnode.MappingNode {
+				class = ErrFrontMatterNotMap
+			}
+			return nil, fmt.Errorf("%w: parse WORKFLOW.md front matter: %w", class, err)
 		}
 		raw = parsed
 	}
+	dropNullSettings(raw)
 	trackerSecrets, err := trackerSecretNames(raw)
 	if err != nil {
 		return nil, err
@@ -155,8 +176,22 @@ func ParseWorkflow(content []byte, env EnvLookup) (*Workflow, error) {
 	// runs, so they are kept as written.
 	gates, hasGates := raw["gates"]
 	delete(raw, "gates")
+	// The shell that launches codex.command expands it. Here it is only checked
+	// for tracker credentials, which that shell does not have.
+	codex, _ := raw["codex"].(map[string]any)
+	codexCommand, hasCodexCommand := codex["command"].(string)
+	if hasCodexCommand {
+		found := func(string) (string, bool) { return "", true }
+		if _, err := expandEnv(codexCommand, found, trackerSecrets); err != nil {
+			return nil, err
+		}
+		delete(codex, "command")
+	}
 	if err := substituteEnv(raw, env, trackerSecrets); err != nil {
 		return nil, err
+	}
+	if hasCodexCommand {
+		codex["command"] = codexCommand
 	}
 	if hasGates {
 		raw["gates"] = gates
@@ -178,7 +213,7 @@ func ParseWorkflow(content []byte, env EnvLookup) (*Workflow, error) {
 	}
 	if validHooks {
 		for key, val := range hooksRaw {
-			if key == "timeout_ms" || val == nil && hookNames[HookName(key)] {
+			if key == "timeout_ms" {
 				continue
 			}
 			name := HookName(key)
@@ -220,7 +255,15 @@ func ParseWorkflow(content []byte, env EnvLookup) (*Workflow, error) {
 				return nil, err
 			}
 		}
-		if overrides, ok := agent["max_concurrent_agents_by_state"].(map[string]any); ok {
+		overrides, ok := agent["max_concurrent_agents_by_state"].(map[string]any)
+		if mixed, isMixed := agent["max_concurrent_agents_by_state"].(map[any]any); isMixed {
+			// YAML decodes a map with a bare numeric state name to this type.
+			overrides, ok = make(map[string]any, len(mixed)), true
+			for state, value := range mixed {
+				overrides[fmt.Sprint(state)] = value
+			}
+		}
+		if ok {
 			wf.MaxConcurrentAgentsByState = map[string]int{}
 			for state, value := range overrides {
 				key := normalizeState(state)
@@ -288,6 +331,19 @@ func ParseWorkflow(content []byte, env EnvLookup) (*Workflow, error) {
 	return wf, nil
 }
 
+// dropNullSettings removes null Symphony settings, so that a key whose value is
+// left empty or commented out gets its default. Extension keys and the
+// adapter-owned contents of tracker.provider are left alone.
+func dropNullSettings(raw map[string]any) {
+	for _, key := range []string{"tracker", "polling", "workspace", "hooks", "agent", "codex", "max_turns", "hook_timeout_ms"} {
+		if fields, ok := raw[key].(map[string]any); ok {
+			maps.DeleteFunc(fields, func(_ string, value any) bool { return value == nil })
+		} else if raw[key] == nil {
+			delete(raw, key)
+		}
+	}
+}
+
 func positiveMilliseconds(key string, value any) (time.Duration, error) {
 	n, err := asInt(value)
 	if err != nil || n < 1 {
@@ -305,21 +361,24 @@ func normalizeState(state string) string {
 
 // splitFrontMatter separates the optional leading YAML front matter from
 // the body. Front matter is the block between an opening line of --- and a
-// closing line of --- or ...
+// closing line of --- or .... A UTF-8 byte order mark and trailing blanks on
+// a delimiter are ignored: reading either as "no front matter" would send the
+// configuration to the agent as its prompt.
 func splitFrontMatter(content []byte) (front, body []byte, err error) {
+	content = bytes.TrimPrefix(content, []byte("\ufeff"))
 	text := strings.ReplaceAll(string(content), "\r\n", "\n")
 	lines := strings.Split(text, "\n")
-	if lines[0] != "---" {
+	if strings.TrimRight(lines[0], " \t") != "---" {
 		return nil, content, nil
 	}
 	for i := 1; i < len(lines); i++ {
-		if lines[i] == "---" || lines[i] == "..." {
+		if line := strings.TrimRight(lines[i], " \t"); line == "---" || line == "..." {
 			front = []byte(strings.Join(lines[1:i], "\n"))
 			body = []byte(strings.Join(lines[i+1:], "\n"))
 			return front, body, nil
 		}
 	}
-	return nil, nil, fmt.Errorf("WORKFLOW.md: unterminated front matter")
+	return nil, nil, fmt.Errorf("%w: WORKFLOW.md: unterminated front matter", ErrWorkflowParse)
 }
 
 // asInt coerces a YAML scalar to an int.
@@ -609,7 +668,7 @@ func NewLoader(path string, env EnvLookup, log *slog.Logger) (*Loader, error) {
 	}
 	content, err := os.ReadFile(path) // #nosec G304 -- path is operator configuration
 	if err != nil {
-		return nil, fmt.Errorf("read workflow: %w", err)
+		return nil, fmt.Errorf("%w: read workflow: %w", ErrMissingWorkflowFile, err)
 	}
 	wf, err := ParseWorkflow(content, env)
 	if err != nil {
@@ -648,6 +707,7 @@ func (l *Loader) Reload() error {
 	defer l.reloadMu.Unlock()
 	content, err := os.ReadFile(l.path) // #nosec G304 -- path is operator configuration
 	if err != nil {
+		err = fmt.Errorf("%w: read workflow: %w", ErrMissingWorkflowFile, err)
 		l.log.Error("workflow reload failed, keeping last-good", "error", err)
 		return err
 	}
