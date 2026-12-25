@@ -248,7 +248,7 @@ func (l *Loop) discoverLegacy(ctx context.Context) error {
 		l.recoveryScan = false
 		return nil
 	}
-	issues, err := l.Tracker.Dispatchable(ctx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusInProgress}})
+	issues, err := l.Tracker.Dispatchable(ctx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusInProgress}, Unlimited: true})
 	if err != nil {
 		return err
 	}
