@@ -303,11 +303,16 @@ func TestSymphonyE2EFixtureChild(t *testing.T) {
 	if root == "" {
 		t.Skip("subprocess fixture")
 	}
-	mode := map[string]func(string) error{"tracker": serveBoard, "agent": serveBoardAgent}[os.Args[len(os.Args)-1]]
-	if mode == nil {
-		t.Fatalf("unknown fixture mode in %q", os.Args)
+	var err error
+	switch mode := os.Args[len(os.Args)-1]; mode {
+	case "tracker":
+		err = serveBoard(root)
+	case "agent":
+		err = serveBoardAgent(root)
+	default:
+		err = fmt.Errorf("unknown fixture mode %q", mode)
 	}
-	if err := mode(root); err != nil {
+	if err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
