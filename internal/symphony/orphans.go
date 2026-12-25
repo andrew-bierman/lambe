@@ -145,7 +145,7 @@ func ScanOrphanClaims(dir string) ([]OrphanClaim, error) {
 			continue
 		}
 		var saved checkpoint
-		err = json.NewDecoder(io.LimitReader(f, 8<<20)).Decode(&saved)
+		err = json.NewDecoder(io.LimitReader(f, maxCheckpointBytes)).Decode(&saved)
 		_ = f.Close()
 		if err != nil || saved.Phase != checkpointLegacy || saved.Issue.ID == "" {
 			continue

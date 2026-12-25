@@ -123,9 +123,13 @@ func ValidateTarget(target string) error {
 	return nil
 }
 
-// Quote returns s as one POSIX shell word.
+// quoted escapes what cannot stand inside single quotes. POSIX shells take a
+// backslash there literally, but fish does not, so it goes outside as well.
+var quoted = strings.NewReplacer(`'`, `'\''`, `\`, `'\\'`)
+
+// Quote returns s as one POSIX shell word, which fish reads the same way.
 func Quote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	return "'" + quoted.Replace(s) + "'"
 }
 
 // shellLine renders cmd as a command line for the host's login shell.
@@ -181,6 +185,9 @@ func osExec(ctx context.Context, stdin []byte, argv ...string) (Result, error) {
 	if errors.As(err, &exit) && exit.ExitCode() >= 0 {
 		res.ExitCode = exit.ExitCode()
 		return res, nil
+	}
+	if exit != nil { // a signal ended the client, so the command's fate is unknown
+		return res, fmt.Errorf("%w: client ended: %w", ErrUnreachable, err)
 	}
 	if errors.Is(err, exec.ErrWaitDelay) {
 		return res, nil

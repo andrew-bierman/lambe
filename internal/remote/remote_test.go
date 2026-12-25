@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -75,6 +76,30 @@ func TestTransportsRunCommands(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestArgumentsSurviveAFishLoginShell uses the real fish, which unlike POSIX
+// shells treats a backslash inside single quotes as an escape.
+func TestArgumentsSurviveAFishLoginShell(t *testing.T) {
+	fish, err := exec.LookPath("fish")
+	if err != nil || exec.Command(fish, "-c", "true").Run() != nil { //nolint:gosec // G204: a shell from PATH
+		t.Skip("no fish")
+	}
+	installClient(t, "ssh", `for last; do :; done
+HOME=$FAKE_REMOTE_HOME exec "$FAKE_LOGIN_SHELL" -c "$last"`)
+	t.Setenv("FAKE_LOGIN_SHELL", fish)
+	tr, _ := New(Options{Kind: KindSSH, Target: "box"})
+	args := []string{`sed 's/\\/x/'`, `C:\\dir\`, `\'`, "", "a\nb"}
+	got, err := tr.Run(t.Context(), Command{Script: `printf '<%s>' "$@"`, Args: args})
+	if want := "<" + strings.Join(args, "><") + ">"; err != nil || string(got.Stdout) != want {
+		t.Fatalf("got %q, %v; want %q (stderr %q)", got.Stdout, err, want, got.Stderr)
+	}
+}
+
+func TestQuoteKeepsBackslashesOutOfSingleQuotes(t *testing.T) {
+	if got, want := Quote(`a\b'c`), `'a'\\'b'\''c'`; got != want {
+		t.Fatalf("Quote = %s, want %s", got, want)
 	}
 }
 

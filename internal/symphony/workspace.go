@@ -115,13 +115,48 @@ func (m *WorkspaceManager) dirFor(key string) (string, error) {
 	return dir, nil
 }
 
+// incompletePath returns the marker file that exists while the workspace of a
+// sanitized key is only partly created or removed. No sanitized key contains
+// a plus sign, and the hash keeps the name within the file system's limit.
+func (m *WorkspaceManager) incompletePath(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return filepath.Join(m.Root, ".incomplete+"+hex.EncodeToString(sum[:16]))
+}
+
+func (m *WorkspaceManager) markIncomplete(key string) error {
+	return os.WriteFile(m.incompletePath(key), []byte(key+"\n"), 0o600)
+}
+
+// discard deletes a workspace and then its incomplete marker, which stays
+// behind when the deletion fails.
+func (m *WorkspaceManager) discard(key, dir string) error {
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	if err := os.Remove(m.incompletePath(key)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// isIncomplete reports whether an earlier creation or removal did not finish.
+func (m *WorkspaceManager) isIncomplete(key string) (bool, error) {
+	_, err := os.Lstat(m.incompletePath(key))
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // Ensure returns the workspace for key, creating it when absent. On a new
 // directory the after_create hook runs with the workspace as cwd; its
 // failure is fatal to creation: the directory is removed and the error
 // returned, so creation can be retried on a later tick. Existing
-// directories are reused across runs and never re-run after_create.
+// directories are reused across runs and never re-run after_create, except
+// that one whose creation or removal was interrupted is created again.
 func (m *WorkspaceManager) Ensure(ctx context.Context, key string, hooks map[HookName]string) (*Workspace, error) {
-	dir, err := m.dirFor(SanitizeKey(key))
+	key = SanitizeKey(key)
+	dir, err := m.dirFor(key)
 	if err != nil {
 		return nil, err
 	}
@@ -133,34 +168,59 @@ func (m *WorkspaceManager) Ensure(ctx context.Context, key string, hooks map[Hoo
 	if statErr != nil && !os.IsNotExist(statErr) {
 		return nil, fmt.Errorf("stat workspace: %w", statErr)
 	}
+	incomplete, err := m.isIncomplete(key)
+	if err != nil {
+		return nil, fmt.Errorf("stat workspace marker: %w", err)
+	}
+	if incomplete {
+		m.Log.Warn("replacing incomplete workspace", "dir", dir)
+		if err := m.discard(key, dir); err != nil {
+			return nil, fmt.Errorf("remove incomplete workspace: %w", err)
+		}
+		existed = false
+	}
+	cmd := hooks[HookAfterCreate]
+	if !existed && cmd != "" {
+		if err := os.MkdirAll(m.Root, 0o750); err != nil {
+			return nil, fmt.Errorf("create workspace root: %w", err)
+		}
+		if err := m.markIncomplete(key); err != nil {
+			return nil, fmt.Errorf("mark workspace incomplete: %w", err)
+		}
+	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, fmt.Errorf("create workspace: %w", err)
 	}
 	if existed {
-		return &Workspace{Key: SanitizeKey(key), Dir: dir, IsNew: false}, nil
+		return &Workspace{Key: key, Dir: dir, IsNew: false}, nil
 	}
-	if cmd := hooks[HookAfterCreate]; cmd != "" {
+	if cmd != "" {
 		if hookErr := m.RunHook(ctx, HookAfterCreate, dir, cmd, m.hookTimeout()); hookErr != nil {
 			m.Log.Error("after_create hook failed, removing workspace", "dir", dir, "error", hookErr)
-			if rmErr := os.RemoveAll(dir); rmErr != nil {
+			if rmErr := m.discard(key, dir); rmErr != nil {
 				m.Log.Error("remove failed workspace", "dir", dir, "error", rmErr)
 			}
 			return nil, fmt.Errorf("after_create hook: %w", hookErr)
 		}
+		if err := os.Remove(m.incompletePath(key)); err != nil {
+			return nil, fmt.Errorf("mark workspace complete: %w", err)
+		}
 	}
-	return &Workspace{Key: SanitizeKey(key), Dir: dir, IsNew: true}, nil
+	return &Workspace{Key: key, Dir: dir, IsNew: true}, nil
 }
 
 // Remove runs before_remove (failures logged and ignored — cleanup
-// proceeds) and then deletes the workspace directory.
+// proceeds) and then deletes the workspace directory. An incomplete workspace
+// is deleted without the hook.
 func (m *WorkspaceManager) Remove(ctx context.Context, key string, hooks map[HookName]string) error {
-	dir, err := m.dirFor(SanitizeKey(key))
+	key = SanitizeKey(key)
+	dir, err := m.dirFor(key)
 	if err != nil {
 		return err
 	}
 	info, err := os.Lstat(dir)
 	if os.IsNotExist(err) {
-		return nil
+		return m.discard(key, dir) // an interrupted removal may have left its marker
 	}
 	if err != nil {
 		return fmt.Errorf("stat workspace: %w", err)
@@ -168,12 +228,20 @@ func (m *WorkspaceManager) Remove(ctx context.Context, key string, hooks map[Hoo
 	if !info.IsDir() {
 		return fmt.Errorf("workspace %s is not a directory", dir)
 	}
-	if cmd := hooks[HookBeforeRemove]; cmd != "" {
+	incomplete, err := m.isIncomplete(key)
+	if err != nil {
+		return fmt.Errorf("stat workspace marker: %w", err)
+	}
+	if cmd := hooks[HookBeforeRemove]; cmd != "" && !incomplete {
 		if hookErr := m.RunHook(ctx, HookBeforeRemove, dir, cmd, m.hookTimeout()); hookErr != nil {
 			m.Log.Warn("before_remove hook failed, removing anyway", "dir", dir, "error", hookErr)
 		}
 	}
-	if err := os.RemoveAll(dir); err != nil {
+	if err := m.markIncomplete(key); err != nil {
+		// Deleting still helps, not least when the disk is full.
+		m.Log.Warn("cannot mark workspace incomplete, removing anyway", "dir", dir, "error", err)
+	}
+	if err := m.discard(key, dir); err != nil {
 		return fmt.Errorf("remove workspace: %w", err)
 	}
 	return nil
