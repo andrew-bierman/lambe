@@ -213,7 +213,7 @@ func LoadFormulas(dir string) ([]Formula, error) {
 // trigger: they return an error so the caller logs the trigger
 // unavailable instead of materializing work on every tick.
 func TriggerFired(ctx context.Context, f Formula) (bool, error) {
-	if _, err := proc.RunCommand(ctx, filepath.Dir(f.Path), "sh", "-lc", f.Command); err != nil {
+	if err := proc.WaitCommand(ctx, filepath.Dir(f.Path), "sh", "-lc", f.Command); err != nil {
 		if ctx.Err() != nil {
 			return false, fmt.Errorf("trigger %s unavailable: %w", f.Name, ctx.Err())
 		}
