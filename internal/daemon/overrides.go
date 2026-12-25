@@ -276,7 +276,11 @@ func (b *loopBuilder) wireOverrides(routes []config.NamedWorkflow) error {
 	}
 	// Routes can share one workflow file, and an edit must suit all of them.
 	shared := map[*symphony.Loader][]config.NamedWorkflow{}
-	for _, r := range byLabel {
+	// Check routes in a fixed order, so that an edit several of them refuse
+	// gives the same error on every retry and is reported once.
+	labels := slices.Sorted(maps.Keys(byLabel))
+	for _, label := range labels {
+		r := byLabel[label]
 		shared[r.loader] = append(shared[r.loader], r.NamedWorkflow)
 	}
 	for loader, named := range shared {
@@ -295,7 +299,8 @@ func (b *loopBuilder) wireOverrides(routes []config.NamedWorkflow) error {
 		}
 	}
 	err := set.SetValidator(func(layers overrides.Layers) error {
-		for _, r := range byLabel {
+		for _, label := range labels {
+			r := byLabel[label]
 			plan, err := planRun(cfg, layers, r.NamedWorkflow, r.loader.Current())
 			if errors.Is(err, errGates) && plan.Settings.GateDir == nil {
 				continue // the configured gates, not the edit, are at fault

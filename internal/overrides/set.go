@@ -60,13 +60,23 @@ type source[T any] struct {
 	check func(path string) error
 	parse func([]byte, string, symphony.EnvLookup) (*T, error)
 	env   symphony.EnvLookup
-	// seen is the last content considered, good or bad, so one edit is
-	// parsed and reported once.
-	seen    []byte
-	seenErr string
+	// seen is the last state considered, good or bad, so one edit is parsed
+	// and reported once.
+	seen snapshot
 	// rejected is why the validator refused seen. Another source or the
 	// workflow can change and make it valid, so it is tried again.
 	rejected string
+}
+
+// snapshot is one read of a file: its content, nil when there is no file, or
+// the error that kept it from being read.
+type snapshot struct {
+	content []byte
+	err     error
+}
+
+func (a snapshot) equal(b snapshot) bool {
+	return errText(a.err) == errText(b.err) && (a.content == nil) == (b.content == nil) && bytes.Equal(a.content, b.content)
 }
 
 // Load reads every source. An invalid file is an error here: there is no
@@ -93,10 +103,10 @@ func Load(opts Options) (*Set, error) {
 	if opts.RepoDir != "" {
 		s.repo.path = filepath.Join(opts.RepoDir, LocalFileName)
 	}
-	if s.layers.User, err = s.user.load(); err != nil {
+	if s.layers.User, err = s.user.decode(s.user.read()); err != nil {
 		return nil, err
 	}
-	if s.layers.Local, err = s.repo.load(); err != nil {
+	if s.layers.Local, err = s.repo.decode(s.repo.read()); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -150,13 +160,17 @@ func (s *Set) Refresh() {
 }
 
 func refresh[T any](s *Set, src *source[T], assign func(*Layers, *T)) {
-	changed := src.changed()
+	now, ok := src.settled()
+	if !ok {
+		return // still being written; the next Refresh looks again
+	}
+	changed := !now.equal(src.seen)
 	if !changed && src.rejected == "" {
 		return
 	}
 	previous := src.rejected
 	src.rejected = ""
-	value, err := src.load()
+	value, err := src.decode(now)
 	next := s.Layers()
 	assign(&next, value)
 	if err == nil && s.validate != nil {
@@ -178,10 +192,10 @@ func refresh[T any](s *Set, src *source[T], assign func(*Layers, *T)) {
 	s.log.Info("overrides reloaded", "path", src.path, "present", value != nil)
 }
 
-// read returns the file content, or nil when there is no file.
-func (s *source[T]) read() ([]byte, error) {
+// read takes a snapshot of the file.
+func (s *source[T]) read() snapshot {
 	if s.path == "" {
-		return nil, nil
+		return snapshot{}
 	}
 	// Check first: opening something like a named pipe could block.
 	var err error
@@ -193,39 +207,37 @@ func (s *source[T]) read() ([]byte, error) {
 		content, err = os.ReadFile(s.path) // #nosec G304 -- operator configuration
 	}
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return snapshot{}
 	}
 	if err == nil && content == nil {
 		content = []byte{}
 	}
-	return content, err
+	return snapshot{content, err}
 }
 
-// changed reports a new, settled state of the file.
-func (s *source[T]) changed() bool {
-	content, err := s.read()
-	if s.same(content, err) {
-		return false
+// settled returns the file's state, and false while an edit is in progress. A
+// state other than the last one seen must hold for settleDelay. The caller
+// uses the returned snapshot: another read could catch the next save halfway.
+func (s *source[T]) settled() (snapshot, bool) {
+	first := s.read()
+	if first.equal(s.seen) {
+		return first, true
 	}
 	time.Sleep(settleDelay)
-	again, againErr := s.read()
-	return errText(err) == errText(againErr) && (content == nil) == (again == nil) && bytes.Equal(content, again)
+	again := s.read()
+	return again, again.equal(first)
 }
 
-func (s *source[T]) same(content []byte, err error) bool {
-	return errText(err) == s.seenErr && (content == nil) == (s.seen == nil) && bytes.Equal(content, s.seen)
-}
-
-func (s *source[T]) load() (*T, error) {
-	content, err := s.read()
-	s.seen, s.seenErr = content, errText(err)
-	if err != nil {
-		return nil, fmt.Errorf("read overrides: %w", err)
+// decode records a snapshot as seen and parses it; nil means no file.
+func (s *source[T]) decode(now snapshot) (*T, error) {
+	s.seen = now
+	if now.err != nil {
+		return nil, fmt.Errorf("read overrides: %w", now.err)
 	}
-	if content == nil {
+	if now.content == nil {
 		return nil, nil
 	}
-	value, err := s.parse(content, filepath.Dir(s.path), s.env)
+	value, err := s.parse(now.content, filepath.Dir(s.path), s.env)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", s.path, err)
 	}

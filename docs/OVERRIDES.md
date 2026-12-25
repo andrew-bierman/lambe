@@ -105,11 +105,11 @@ Add `.lambe.local.yaml` to the repository's `.gitignore`.
 | `supervisor.silence_timeout`, `turn_timeout`, `probe_window` | Durations such as `30m` |
 | `supervisor.attempt_cap` | Attempts before needs-human, 1 to 100 |
 
-Unknown keys and invalid values are errors. `turn_timeout` must exceed
-`silence_timeout` after merging. Only `env` values expand `$VAR`, `${VAR}` and
-`${VAR:-default}` in the override files; an unset variable without a default is
-an error. A relative `gates.dir` resolves from the file that sets it, or from
-the working directory for a flag.
+Unknown keys, invalid values and a second YAML document in one file are errors.
+`turn_timeout` must exceed `silence_timeout` after merging. Only `env` values
+expand `$VAR`, `${VAR}` and `${VAR:-default}` in the override files; an unset
+variable without a default is an error. A relative `gates.dir` resolves from
+the file that sets it, or from the working directory for a flag.
 
 `WORKFLOW.md` accepts the same keys at the top level. Its `agent`, `hooks` and
 `max_turns` keep their [existing rules](REFERENCE.md#configuration).
