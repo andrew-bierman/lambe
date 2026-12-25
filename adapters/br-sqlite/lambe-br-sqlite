@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """Lambe JSON-RPC v1 command task-store adapter backed by beads_rust (br) SQLite."""
 
+from __future__ import annotations
+
 import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 import sys
+import time
 import uuid
 
 
@@ -130,7 +134,22 @@ CREATE TABLE IF NOT EXISTS lambe_ensure_keys (
 );
 """
 
-BLOCKING_DEP_TYPES = ("blocks", "parent-child", "conditional-blocks", "waits-for")
+# Dependencies that block the issue carrying them. A parent-child edge is not
+# one of them: see issue_blockers.
+BLOCKING_DEP_TYPES = ("blocks", "conditional-blocks", "waits-for")
+
+# Statuses Lambe understands. br also has draft, pinned and custom statuses.
+CANONICAL_STATUSES = {"open", "in_progress", "blocked", "deferred", "closed", "needs-human"}
+
+# Metadata marker for a completed issue whose run was cleaned up. br's own
+# "tombstone" status means deleted, so it cannot carry this.
+TOMBSTONE_KEY = "lambe_gate_tombstone"
+
+# A call opens the store, takes the write lock, then exports. These bounds keep
+# all three waits together within Lambe's 60 second call limit, so a stuck
+# export cannot turn a committed write into a failed call.
+BUSY_TIMEOUT_SECONDS = 15.0
+SYNC_TIMEOUT_SECONDS = 25.0
 
 
 class AdapterErr(Exception):
@@ -140,45 +159,62 @@ class AdapterErr(Exception):
         self.message = message
 
 
+def format_utc(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).isoformat(timespec="microseconds")
+
+
 def now_rfc3339() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # Sub-second precision matters: br rejects a JSONL record whose closed_at
+    # is before its created_at, and br writes created_at in nanoseconds.
+    return format_utc(datetime.now(timezone.utc))
+
+
+def parse_timestamp(ts: str) -> datetime:
+    """Parse an RFC 3339 or SQLite timestamp; raises ValueError when malformed."""
+    s = ts.strip()
+    if s.endswith(("Z", "z")):
+        s = s[:-1] + "+00:00"
+    # Go and br write up to nine fractional digits; Python before 3.11 accepts
+    # exactly three or six.
+    s = re.sub(r"\.(\d+)", lambda m: "." + m.group(1)[:6].ljust(6, "0"), s, count=1)
+    dt = datetime.fromisoformat(s)
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
 def parse_rfc3339(ts: str) -> datetime:
-    if not ts:
-        return datetime.fromtimestamp(0, tz=timezone.utc)
-    s = ts.strip()
-    if s.endswith("Z"):
-        s = s[:-1] + "+00:00"
     try:
-        dt = datetime.fromisoformat(s)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt
+        return parse_timestamp(ts)
     except ValueError:
         return datetime.fromtimestamp(0, tz=timezone.utc)
 
 
 def to_rfc3339(val) -> str:
-    if not val:
-        return "1970-01-01T00:00:00Z"
-    s = str(val).strip()
-    if "T" in s and (s.endswith("Z") or "+" in s[10:]):
-        return s
-    return parse_rfc3339(s.replace(" ", "T")).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return format_utc(parse_rfc3339(str(val or "")))
 
 
 def connect_db(db_path: Path) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_path), timeout=10.0, isolation_level=None)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA synchronous=NORMAL")
-    conn.execute("PRAGMA busy_timeout=5000")
-    conn.execute("PRAGMA foreign_keys=ON")
-    conn.executescript(BASE_SCHEMA)
-    conn.executescript(SIDECAR_SCHEMA)
-    return conn
+    # Switching a new database to WAL fails at once when another process holds
+    # it, without waiting for the busy timeout, so retry the whole setup.
+    deadline = time.monotonic() + BUSY_TIMEOUT_SECONDS
+    while True:
+        conn = sqlite3.connect(str(db_path), timeout=BUSY_TIMEOUT_SECONDS, isolation_level=None)
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.executescript(BASE_SCHEMA)
+            conn.executescript(SIDECAR_SCHEMA)
+            return conn
+        except sqlite3.OperationalError as exc:
+            conn.close()
+            if "locked" not in str(exc) or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+        except Exception:
+            conn.close()
+            raise
 
 
 def table_exists(conn: sqlite3.Connection, name: str) -> bool:
@@ -193,6 +229,15 @@ def mark_dirty(conn: sqlite3.Connection, issue_id: str) -> None:
         conn.execute(
             "INSERT OR IGNORE INTO dirty_issues(issue_id) VALUES (?)", (issue_id,)
         )
+
+
+def invalidate_blocked_cache(conn: sqlite3.Connection) -> None:
+    """Make br recompute which issues are blocked; br ready trusts its cache."""
+    if not table_exists(conn, "metadata"):
+        return
+    cur = conn.execute("UPDATE metadata SET value='stale' WHERE key='blocked_cache_state'")
+    if cur.rowcount == 0:
+        conn.execute("INSERT INTO metadata(key, value) VALUES ('blocked_cache_state', 'stale')")
 
 
 def record_event(conn: sqlite3.Connection, op: str, issue_id: str, actor: str) -> None:
@@ -221,11 +266,11 @@ def issue_metadata(conn: sqlite3.Connection, issue_id: str) -> dict[str, str]:
     return {str(r["key"]): str(r["value"]) for r in rows}
 
 
-def issue_blockers(conn: sqlite3.Connection, issue_id: str) -> list[dict[str, str]]:
+def direct_blockers(conn: sqlite3.Connection, issue_id: str) -> list[sqlite3.Row]:
     placeholders = ",".join("?" for _ in BLOCKING_DEP_TYPES)
-    rows = conn.execute(
+    return conn.execute(
         f"""
-        SELECT d.depends_on_id AS id, COALESCE(i.title, '') AS title, COALESCE(i.status, 'open') AS status
+        SELECT DISTINCT d.depends_on_id AS id, COALESCE(i.title, '') AS title, COALESCE(i.status, 'open') AS status
         FROM dependencies d
         LEFT JOIN issues i ON i.id = d.depends_on_id
         WHERE d.issue_id = ? AND d.type IN ({placeholders})
@@ -234,14 +279,57 @@ def issue_blockers(conn: sqlite3.Connection, issue_id: str) -> list[dict[str, st
         """,
         (issue_id, *BLOCKING_DEP_TYPES),
     ).fetchall()
-    return [
-        {
-            "ID": str(r["id"]),
-            "Identifier": str(r["id"]),
-            "State": str(r["status"]),
-        }
-        for r in rows
-    ]
+
+
+def issue_blockers(conn: sqlite3.Connection, row: sqlite3.Row) -> list[sqlite3.Row]:
+    """Return what keeps an issue off the ready front, following `br ready`.
+
+    A child is workable while its parent is open, but not while an ancestor is
+    itself blocked. An epic waits for its open children.
+    """
+    issue_id = str(row["id"])
+    blockers = direct_blockers(conn, issue_id)
+    if row["issue_type"] == "epic":
+        blockers += conn.execute(
+            """
+            SELECT i.id, i.title, i.status FROM dependencies d JOIN issues i ON i.id = d.issue_id
+            WHERE d.depends_on_id = ? AND d.type = 'parent-child' AND i.status NOT IN ('closed', 'tombstone')
+            ORDER BY i.id
+            """,
+            (issue_id,),
+        ).fetchall()
+    seen = {issue_id}
+    pending = [issue_id]
+    while pending:
+        parents = conn.execute(
+            """
+            SELECT i.id, i.title, i.status FROM dependencies d JOIN issues i ON i.id = d.depends_on_id
+            WHERE d.issue_id = ? AND d.type = 'parent-child' AND i.status NOT IN ('closed', 'tombstone')
+            ORDER BY i.id
+            """,
+            (pending.pop(),),
+        ).fetchall()
+        for parent in parents:
+            if parent["id"] in seen:
+                continue
+            seen.add(parent["id"])
+            pending.append(parent["id"])
+            if direct_blockers(conn, parent["id"]):
+                blockers.append(parent)
+    unique = {str(b["id"]): b for b in blockers}
+    return list(unique.values())
+
+
+def is_work(row: sqlite3.Row) -> bool:
+    """Report whether br would ever offer the issue as ready work now."""
+    if row["ephemeral"] or row["pinned"] or row["is_template"]:
+        return False
+    return not row["defer_until"] or parse_rfc3339(str(row["defer_until"])) <= datetime.now(timezone.utc)
+
+
+def canonical_status(native: str) -> str:
+    """Map a br status to one Lambe knows. An unfamiliar one is parked work."""
+    return native if native in CANONICAL_STATUSES else "blocked"
 
 
 def row_to_issue(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
@@ -249,16 +337,19 @@ def row_to_issue(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
     status = str(row["status"])
     labels = issue_labels(conn, iid)
     meta = issue_metadata(conn, iid)
-    blockers = issue_blockers(conn, iid)
+    blockers = [
+        {"ID": str(b["id"]), "Identifier": str(b["id"]), "State": str(b["status"])}
+        for b in issue_blockers(conn, row)
+    ]
     rev_raw = f"{iid}|{status}|{row['assignee'] or ''}|{row['updated_at']}|{row['title']}"
     revision = hashlib.sha256(rev_raw.encode("utf-8")).hexdigest()[:16]
-    dispatchable = status == "open" and len(blockers) == 0 and not bool(row["ephemeral"])
+    dispatchable = status == "open" and len(blockers) == 0 and is_work(row)
     return {
         "ID": iid,
         "Identifier": iid,
         "Title": str(row["title"]),
         "Description": str(row["description"] or ""),
-        "Status": status,
+        "Status": canonical_status(status),
         "State": status,
         "Assignee": str(row["assignee"] or ""),
         "Revision": revision,
@@ -289,18 +380,21 @@ def wake_deferred_issues(conn: sqlite3.Connection) -> None:
     rows = conn.execute(
         "SELECT id, defer_until FROM issues WHERE status='deferred' AND defer_until IS NOT NULL AND defer_until != ''"
     ).fetchall()
-    due = [str(r["id"]) for r in rows if parse_rfc3339(str(r["defer_until"])).timestamp() <= now_ts]
+    due = [(str(r["id"]), r["defer_until"]) for r in rows if parse_rfc3339(str(r["defer_until"])).timestamp() <= now_ts]
     if not due:
         return
     now = now_rfc3339()
     conn.execute("BEGIN IMMEDIATE")
     try:
-        for iid in due:
-            conn.execute(
-                "UPDATE issues SET status='open', defer_until=NULL, updated_at=?, closed_at=NULL WHERE id=? AND status='deferred'",
-                (now, iid),
+        for iid, seen_until in due:
+            # Another process may have deferred the issue again since the read.
+            cur = conn.execute(
+                "UPDATE issues SET status='open', defer_until=NULL, updated_at=?, closed_at=NULL"
+                " WHERE id=? AND status='deferred' AND defer_until=?",
+                (now, iid, seen_until),
             )
-            mark_dirty(conn, iid)
+            if cur.rowcount:
+                mark_dirty(conn, iid)
         conn.execute("COMMIT")
     except Exception:
         if conn.in_transaction:
@@ -335,8 +429,10 @@ def handle_dispatchable(conn: sqlite3.Connection, params: dict) -> list[dict]:
         placeholders = ",".join("?" for _ in ids)
         sql += f" AND id IN ({placeholders})"
         args.extend(ids)
+        # br keeps deleted issues as tombstones; they are never visible here.
+        sql += " AND status != 'tombstone'"
         if not include_closed:
-            sql += " AND status NOT IN ('closed', 'tombstone')"
+            sql += " AND status != 'closed'"
     else:
         placeholders = ",".join("?" for _ in sql_statuses)
         sql += f" AND status IN ({placeholders})"
@@ -452,6 +548,8 @@ def handle_release(conn: sqlite3.Connection, actor: str, params: dict) -> dict:
 
 
 def handle_reclaim(conn: sqlite3.Connection, actor: str, params: dict) -> dict:
+    # Only a lease can expire. Work someone took with br itself has none, and
+    # a lease left from an earlier Lambe claim says nothing about its new owner.
     older_ms = int(params.get("older_than_ms") or 0)
     ids = params.get("ids") or []
     cutoff = datetime.now(timezone.utc).timestamp() - (older_ms / 1000.0)
@@ -460,9 +558,9 @@ def handle_reclaim(conn: sqlite3.Connection, actor: str, params: dict) -> dict:
     try:
         rows = conn.execute(
             """
-            SELECT i.id, COALESCE(l.heartbeat_at, i.updated_at) AS hb
+            SELECT i.id, l.heartbeat_at AS hb
             FROM issues i
-            LEFT JOIN lambe_leases l ON l.issue_id = i.id
+            JOIN lambe_leases l ON l.issue_id = i.id AND l.actor = i.assignee
             WHERE i.status = 'in_progress'
             """
         ).fetchall()
@@ -488,17 +586,23 @@ def handle_reclaim(conn: sqlite3.Connection, actor: str, params: dict) -> dict:
 
 def handle_defer(conn: sqlite3.Connection, actor: str, params: dict) -> dict:
     iid = params["id"]
-    until = str(params.get("until") or "")
+    try:
+        until = format_utc(parse_timestamp(str(params.get("until") or "")))
+    except ValueError as exc:
+        raise AdapterErr("invalid_params", f"defer {iid}: invalid until: {exc}") from exc
     reason = str(params.get("reason") or "")
     now = now_rfc3339()
     conn.execute("BEGIN IMMEDIATE")
     try:
-        cur = conn.execute(
-            "UPDATE issues SET status='deferred', assignee='', defer_until=?, updated_at=?, closed_at=NULL WHERE id=?",
+        row = conn.execute("SELECT status, assignee FROM issues WHERE id=?", (iid,)).fetchone()
+        if row is None:
+            raise AdapterErr("not_found", f"issue {iid} not found")
+        if row["status"] in ("closed", "tombstone") or (row["assignee"] or "") not in ("", actor):
+            raise AdapterErr("not_owner", f"issue {iid} is {row['status']}, held by {row['assignee'] or 'nobody'}")
+        conn.execute(
+            "UPDATE issues SET status='deferred', assignee='', defer_until=?, updated_at=? WHERE id=?",
             (until, now, iid),
         )
-        if cur.rowcount == 0:
-            raise AdapterErr("not_found", f"issue {iid} not found")
         conn.execute("DELETE FROM lambe_leases WHERE issue_id=?", (iid,))
         if reason:
             conn.execute(
@@ -545,7 +649,7 @@ def handle_ensure_issue(conn: sqlite3.Connection, actor: str, params: dict) -> d
             ).fetchone()
             if mapped is not None:
                 row = conn.execute("SELECT * FROM issues WHERE id=?", (mapped["issue_id"],)).fetchone()
-                if row is not None:
+                if row is not None and row["status"] != "tombstone":
                     conn.execute("COMMIT")
                     return row_to_issue(conn, row)
         iid = gen_issue_id(conn)
@@ -735,6 +839,7 @@ def handle_delete_task(conn: sqlite3.Connection, actor: str, params: dict) -> di
     iid = params["id"]
     if_status = str(params.get("if_status") or "")
     if_assignee = params.get("if_assignee")
+    now = now_rfc3339()
     conn.execute("BEGIN IMMEDIATE")
     try:
         row = conn.execute("SELECT status, assignee FROM issues WHERE id=?", (iid,)).fetchone()
@@ -747,16 +852,19 @@ def handle_delete_task(conn: sqlite3.Connection, actor: str, params: dict) -> di
         dep = conn.execute("SELECT 1 FROM dependencies WHERE depends_on_id=? LIMIT 1", (iid,)).fetchone()
         if dep is not None:
             raise AdapterErr("lost_race", f"issue {iid} has dependents")
-        conn.execute("DELETE FROM labels WHERE issue_id=?", (iid,))
-        conn.execute("DELETE FROM comments WHERE issue_id=?", (iid,))
+        # Delete the way `br delete` does. Removing the row instead leaves the
+        # issue in issues.jsonl, and br then refuses every later export.
         conn.execute("DELETE FROM dependencies WHERE issue_id=?", (iid,))
-        if table_exists(conn, "dirty_issues"):
-            conn.execute("DELETE FROM dirty_issues WHERE issue_id=?", (iid,))
+        conn.execute(
+            "UPDATE issues SET status='tombstone', deleted_at=?, deleted_by=?, original_type=issue_type, updated_at=? WHERE id=?",
+            (now, actor or "lambe", now, iid),
+        )
+        mark_dirty(conn, iid)
+        invalidate_blocked_cache(conn)
         conn.execute("DELETE FROM lambe_leases WHERE issue_id=?", (iid,))
         conn.execute("DELETE FROM lambe_metadata WHERE issue_id=?", (iid,))
         conn.execute("DELETE FROM lambe_enqueue_receipts WHERE issue_id=?", (iid,))
         conn.execute("DELETE FROM lambe_ensure_keys WHERE issue_id=?", (iid,))
-        conn.execute("DELETE FROM issues WHERE id=?", (iid,))
         record_event(conn, "delete", iid, actor)
         conn.execute("COMMIT")
         return {}
@@ -813,25 +921,15 @@ def handle_readiness(conn: sqlite3.Connection, params: dict) -> list[dict]:
     ).fetchall()
     out = []
     for r in rows:
+        if not is_work(r):
+            continue
         iid = str(r["id"])
         lbls = issue_labels(conn, iid)
         if req_labels and not all(l in lbls for l in req_labels):
             continue
         if any_labels and not any(l in lbls for l in any_labels):
             continue
-        placeholders = ",".join("?" for _ in BLOCKING_DEP_TYPES)
-        brows = conn.execute(
-            f"""
-            SELECT d.depends_on_id AS id, COALESCE(i.title, '') AS title
-            FROM dependencies d
-            LEFT JOIN issues i ON i.id = d.depends_on_id
-            WHERE d.issue_id=? AND d.type IN ({placeholders})
-              AND COALESCE(i.status, 'open') NOT IN ('closed', 'tombstone')
-            ORDER BY d.depends_on_id
-            """,
-            (iid, *BLOCKING_DEP_TYPES),
-        ).fetchall()
-        blocked_by = [{"ID": str(b["id"]), "Title": str(b["title"])} for b in brows]
+        blocked_by = [{"ID": str(b["id"]), "Title": str(b["title"])} for b in issue_blockers(conn, r)]
         blocked = r["status"] == "blocked" or len(blocked_by) > 0
         out.append({
             "ID": iid,
@@ -872,7 +970,7 @@ def handle_close(conn: sqlite3.Connection, actor: str, params: dict) -> dict:
     conn.execute("BEGIN IMMEDIATE")
     try:
         row = conn.execute("SELECT status, assignee FROM issues WHERE id=?", (iid,)).fetchone()
-        if row is None:
+        if row is None or row["status"] == "tombstone":
             raise AdapterErr("lost_race", f"issue {iid} not found")
         if if_assignee and (row["assignee"] or "") != if_assignee:
             raise AdapterErr("lost_race", f"assignee mismatch on {iid}")
@@ -882,6 +980,7 @@ def handle_close(conn: sqlite3.Connection, actor: str, params: dict) -> dict:
         )
         conn.execute("DELETE FROM lambe_leases WHERE issue_id=?", (iid,))
         mark_dirty(conn, iid)
+        invalidate_blocked_cache(conn)
         record_event(conn, "close", iid, actor)
         conn.execute("COMMIT")
         return {}
@@ -925,16 +1024,16 @@ def handle_needs_human(conn: sqlite3.Connection, actor: str, params: dict) -> di
 
 def handle_tombstone(conn: sqlite3.Connection, actor: str, params: dict) -> dict:
     iid = params["id"]
-    now = now_rfc3339()
     conn.execute("BEGIN IMMEDIATE")
     try:
+        if conn.execute("SELECT 1 FROM issues WHERE id=?", (iid,)).fetchone() is None:
+            raise AdapterErr("not_found", f"issue {iid} not found")
         conn.execute(
-            "UPDATE issues SET status='tombstone', deleted_at=?, deleted_by=?, updated_at=? WHERE id=?",
-            (now, actor or "lambe", now, iid),
+            "INSERT OR REPLACE INTO lambe_metadata(issue_id, key, value) VALUES (?, ?, '1')",
+            (iid, TOMBSTONE_KEY),
         )
         conn.execute("DELETE FROM lambe_leases WHERE issue_id=?", (iid,))
-        mark_dirty(conn, iid)
-        record_event(conn, "delete", iid, actor)
+        record_event(conn, "update", iid, actor)
         conn.execute("COMMIT")
         return {}
     except Exception:
@@ -944,15 +1043,18 @@ def handle_tombstone(conn: sqlite3.Connection, actor: str, params: dict) -> dict
 
 
 def handle_is_tombstoned(conn: sqlite3.Connection, params: dict) -> bool:
+    if handle_get_metadata(conn, {"id": params["id"], "key": TOMBSTONE_KEY}) == "1":
+        return True
+    # Earlier adapter versions recorded the marker as br's deleted status.
     row = conn.execute("SELECT status FROM issues WHERE id=?", (params["id"],)).fetchone()
     return row is not None and row["status"] == "tombstone"
 
 
 def handle_issue_status(conn: sqlite3.Connection, params: dict) -> str:
     row = conn.execute("SELECT status FROM issues WHERE id=?", (params["id"],)).fetchone()
-    if row is None:
+    if row is None or row["status"] == "tombstone":
         return ""
-    return str(row["status"])
+    return canonical_status(str(row["status"]))
 
 
 def handle_get_metadata(conn: sqlite3.Connection, params: dict) -> str:
@@ -984,7 +1086,15 @@ def maybe_sync_jsonl(repo_dir: Path, br_bin: str | None) -> None:
         return
     if not (repo_dir / ".beads").is_dir():
         return
-    subprocess.run([br_bin, "sync", "--flush-only"], cwd=repo_dir, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # The write is already committed. A failed export must not report it as
+    # failed: the issue stays marked dirty, so the next export carries it.
+    try:
+        subprocess.run(
+            [br_bin, "sync", "--flush-only"], cwd=repo_dir, check=True, timeout=SYNC_TIMEOUT_SECONDS,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"lambe-br-sqlite: export issues.jsonl: {exc}", file=sys.stderr)
 
 
 def dispatch(conn: sqlite3.Connection, method: str, actor: str, params: dict):
@@ -1083,8 +1193,9 @@ def main(argv=None) -> int:
 
     db_path = args.db or (Path.cwd() / ".beads" / "beads.db")
 
-    conn = connect_db(db_path)
+    conn = None
     try:
+        conn = connect_db(db_path)
         result = dispatch(conn, method, actor, params)
         if args.sync_jsonl and method in WRITE_METHODS:
             maybe_sync_jsonl(Path.cwd(), args.br_bin)
@@ -1094,7 +1205,8 @@ def main(argv=None) -> int:
     except Exception as exc:
         json.dump({"version": PROTOCOL_VERSION, "error": {"code": "internal", "message": str(exc)}}, sys.stdout)
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
     return 0
 
 

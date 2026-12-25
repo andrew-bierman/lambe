@@ -7,6 +7,22 @@ import (
 	"testing"
 )
 
+// TestBrSQLiteAdapterSuite runs the adapter's own tests, which cover the
+// store semantics below the Go client. The parts that need br skip without it.
+func TestBrSQLiteAdapterSuite(t *testing.T) {
+	t.Parallel()
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	suite := filepath.Join("..", "..", "adapters", "br-sqlite", "test_adapter_e2e.py")
+	cmd := exec.CommandContext(t.Context(), python, "-B", suite) // #nosec G204 -- fixed test script
+	cmd.Env = append(cmd.Environ(), "TMPDIR="+t.TempDir())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("adapter tests: %v\n%s", err, out)
+	}
+}
+
 func TestCommandBrSQLiteEndToEnd(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not installed")

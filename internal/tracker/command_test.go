@@ -165,3 +165,17 @@ func TestCommandAttemptsRejectsOtherSessions(t *testing.T) {
 		t.Fatalf("foreign session attempts = %+v, %v, want a tracker_response rejection", got, err)
 	}
 }
+
+// TestCommandAdapterOversizedResponseNamesTheLimit pins the diagnosis: the
+// adapter dies of a broken pipe once Lambe stops reading, and that exit
+// status alone tells the operator nothing about the size limit.
+func TestCommandAdapterOversizedResponseNamesTheLimit(t *testing.T) {
+	t.Parallel()
+	c := commandAdapter(t, `
+*'"method":"list_attempts"'*) printf '{"version":1,"result":["'; head -c 17000000 /dev/zero ;;`)
+	got, err := c.ListAttempts(t.Context())
+	var adapterErr *tracker.AdapterError
+	if got != nil || !errors.As(err, &adapterErr) || !strings.Contains(err.Error(), "exceeds 16 MiB") {
+		t.Fatalf("oversized response = %+v, %v, want an error naming the 16 MiB limit", got, err)
+	}
+}
