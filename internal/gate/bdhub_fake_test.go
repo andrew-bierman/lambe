@@ -210,11 +210,11 @@ func TestBdHubPutAndTombstoneWriteMetadata(t *testing.T) {
 }
 
 func TestBdHubEnsureNeedsHumanStatus(t *testing.T) {
-	hub, calls := newFakeBdHub(t, `echo ok`)
+	hub, calls := newFakeBdHub(t, `echo 'status.custom (not set)'`)
 	if err := hub.EnsureNeedsHumanStatus(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if got := calls(); len(got) != 1 || got[0] != "config set status.custom needs-human" {
+	if got := calls(); len(got) != 2 || got[1] != "config set status.custom needs-human" {
 		t.Fatalf("bd calls = %q", got)
 	}
 	failing, _ := newFakeBdHub(t, `exit 1`)

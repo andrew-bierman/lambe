@@ -28,6 +28,9 @@
 //	late-tool-update completes a tool call, sends one more update for it that
 //	                carries no status, then goes silent forever
 //	quiet-tool-no-status like quiet-tool, but omits the initial status
+//	chatty          streams message chunks for 3s, then ends the turn
+//	crash           exits with status 3 instead of answering the prompt
+//	close-stdout    closes stdout instead of answering and keeps running
 package main
 
 import (
@@ -199,6 +202,25 @@ func (a *fakeAgent) Prompt(ctx context.Context, p acpsdk.PromptRequest) (acpsdk.
 		return a.turnQuietTool(ctx, p)
 	case "e2e":
 		return a.turnE2E(ctx, p)
+	case "chatty":
+		for start := time.Now(); time.Since(start) < 3*time.Second; {
+			if err := sendUpdate(ctx, currentConn, p.SessionId, acpsdk.SessionUpdate{AgentMessageChunk: &acpsdk.SessionUpdateAgentMessageChunk{
+				SessionUpdate: "agent_message_chunk", Content: acpsdk.TextBlock("."),
+			}}); err != nil {
+				return acpsdk.PromptResponse{}, err
+			}
+			if err := sleepOrCancel(ctx, chunkDelay); err != nil {
+				return cancelled(), nil
+			}
+		}
+		return acpsdk.PromptResponse{StopReason: acpsdk.StopReasonEndTurn}, nil
+	case "crash":
+		os.Exit(3)
+		return acpsdk.PromptResponse{}, nil
+	case "close-stdout":
+		_ = os.Stdout.Close()
+		time.Sleep(time.Minute)
+		return acpsdk.PromptResponse{}, nil
 	case "silent":
 		<-make(chan struct{}) // never answer; only the watchdog ends this
 		return acpsdk.PromptResponse{}, nil

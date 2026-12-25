@@ -38,6 +38,15 @@ counts as public API are in [RELEASING.md](RELEASING.md).
   or read as 0. Run `lambe doctor` or `lambe status` after upgrading; the error
   names the file, the key, and a "did you mean" suggestion. The full list of
   valid keys is the [configuration reference](reference/config.md).
+- **Misread config values are load errors.** A duration needs a unit:
+  `silence_timeout: 30` used to mean 30 nanoseconds and must be `30s`. Dotted
+  keys (`supervisor.tick_seconds: 5` on one line), `trackers` entries that are
+  not mappings, and a list where text is expected are rejected as well, and so
+  is a project `.lambe` that cannot be read, where the user config was silently
+  used instead.
+- **`br-sqlite` stores: tasks completed under the old adapter stay deleted.** It
+  stored completed work as `br` tombstones. New completions are closed
+  normally, but existing tombstones are not converted.
 - **`lambe init` no longer adopts a tracker above the current directory.** It
   uses a `.beads` in the directory you ran it from, and needs `--tracker PATH`
   (or an interactive confirmation that names the path) to use an ancestor's. It

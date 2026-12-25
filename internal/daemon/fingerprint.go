@@ -40,18 +40,29 @@ func storeFingerprint(t config.Tracker) (sum [sha256.Size]byte, ok bool) {
 	if _, err := os.Lstat(filepath.Join(beads, "redirect")); err == nil {
 		return sum, false
 	}
-	manifests, err := filepath.Glob(filepath.Join(beads, "embeddeddolt", "*", ".dolt", "noms", "manifest"))
-	if err != nil || len(manifests) == 0 {
+	// List the directory instead of globbing: the store's path may itself
+	// contain glob metacharacters.
+	databases, err := os.ReadDir(filepath.Join(beads, "embeddeddolt"))
+	if err != nil {
 		return sum, false
 	}
 	h := sha256.New()
-	for _, path := range manifests { // Glob sorts its results
+	found := false
+	for _, db := range databases { // ReadDir sorts its results
+		path := filepath.Join(beads, "embeddeddolt", db.Name(), ".dolt", "noms", "manifest")
+		if _, err := os.Lstat(path); err != nil {
+			continue // not a database
+		}
 		data, err := readBounded(path)
 		if err != nil {
 			return sum, false
 		}
+		found = true
 		_, _ = h.Write([]byte(path + "\x00"))
 		_, _ = h.Write(data)
+	}
+	if !found {
+		return sum, false
 	}
 	return [sha256.Size]byte(h.Sum(nil)), true
 }

@@ -154,6 +154,11 @@ func (s *Server) spawn(ctx context.Context, _ *mcp.CallToolRequest, args spawnAr
 	if args.IssueID == "" {
 		return nil, spawnResult{}, fmt.Errorf("issue_id is required")
 	}
+	// The issue id becomes the run's handle; refuse one the other tools
+	// would not accept before it creates an issue.
+	if _, err := ParseRunHandle(args.IssueID); err != nil {
+		return nil, spawnResult{}, fmt.Errorf("issue_id %q must not contain spaces or control characters", args.IssueID)
+	}
 	runDepth, err := s.guard.check(s.depth)
 	if err != nil {
 		return nil, spawnResult{}, err

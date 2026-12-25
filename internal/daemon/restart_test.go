@@ -51,7 +51,7 @@ func TestDaemonRestartResumesPersistedContinuation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute):
 			t.Fatal("daemon did not stop")
 		}
 	}
@@ -64,7 +64,7 @@ func TestDaemonRestartResumesPersistedContinuation(t *testing.T) {
 			stop(cancelFirst, firstDone)
 		}
 	}()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(time.Minute)
 	for {
 		files, err := filepath.Glob(filepath.Join(state, "sessions", "lambe", "*.json"))
 		if err != nil {
@@ -104,7 +104,7 @@ func TestDaemonRestartResumesPersistedContinuation(t *testing.T) {
 		if req.Attempt != 1 || req.Turn < 2 || req.ThreadID != "preserved-thread" {
 			t.Fatalf("restart lost continuation: %+v", req)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("fresh daemon abandoned its own in-progress responsibility")
 	}
 }

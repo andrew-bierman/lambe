@@ -1,12 +1,14 @@
 package pi
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -31,6 +33,9 @@ const (
 	DefaultLimitHorizon = 15 * time.Minute
 	// DefaultStatsTimeout bounds the per-turn stats fetch.
 	DefaultStatsTimeout = 5 * time.Second
+	// exitDrain bounds the wait for records read before the stream ended to
+	// be applied. They normally are at once; a slow event consumer delays it.
+	exitDrain = 30 * time.Second
 )
 
 // Options configures one Pi driver.
@@ -105,6 +110,7 @@ type Driver struct {
 	turn      *turn               // the active Run; nil between runs
 	tools     map[string]struct{} // tool executions in flight in client
 	swarmSeen time.Time           // last live swarm status; zero when no swarm is live
+	failure   string              // why the latest model request failed; empty once one succeeded
 
 	swarmGrace time.Duration
 	swarmStale time.Duration
@@ -179,7 +185,9 @@ func (d *Driver) Capabilities() harness.Capabilities {
 // Start spawns Pi in RPC mode in the target directory: the session id is
 // persisted through the proc seam before spawn returns, the event loop is
 // attached before any prompt can be sent, and the streaming state is
-// synced from get_state so prompt-vs-steer never races a resumed run.
+// synced from get_state so prompt-vs-steer never races a resumed run. It is a
+// no-op while the agent runs; an agent that ended since the last turn is
+// replaced on the same session.
 func (d *Driver) Start(ctx context.Context) error {
 	d.lifeMu.Lock()
 	defer d.lifeMu.Unlock()
@@ -194,10 +202,21 @@ func (d *Driver) start(ctx context.Context) error {
 	default:
 	}
 	d.mu.Lock()
-	started := d.client != nil
+	client, busy := d.client, d.turn != nil
 	d.mu.Unlock()
-	if started {
-		return nil
+	if client != nil {
+		// An active Run still has to report how its process ended.
+		if busy || (!client.ended() && !client.killed.Load()) {
+			return nil
+		}
+		if err := d.shutdown(context.WithoutCancel(ctx)); err != nil {
+			return err
+		}
+		d.mu.Lock()
+		if d.opts.SessionID == "" {
+			d.opts.SessionID = d.sessionID
+		}
+		d.mu.Unlock()
 	}
 
 	path := d.opts.Path
@@ -237,6 +256,7 @@ func (d *Driver) start(ctx context.Context) error {
 	loopDone := make(chan struct{})
 	d.loopDone = loopDone
 	d.streaming = false
+	d.failure = ""
 	d.tools = map[string]struct{}{}
 	d.swarmSeen = time.Time{}
 	d.mu.Unlock()
@@ -276,7 +296,7 @@ func (d *Driver) Events() <-chan harness.Event { return d.events }
 // Prompt submits a prompt, steering instead when the agent is mid-run so
 // prompting never races a streaming agent.
 func (d *Driver) Prompt(ctx context.Context, text string) error {
-	client, err := d.ensureStarted(ctx)
+	client, err := d.ensureRunning(ctx)
 	if err != nil {
 		return err
 	}
@@ -372,15 +392,20 @@ func (d *Driver) SessionStats(ctx context.Context) (harness.SessionStats, error)
 // Completion is reported only on agent_settled, never on agent_end. While a
 // pi-swarm swarm started by the agent is still going, a settle is held back
 // until the swarm is over and the session idle, unless Abort was called during
-// this run. Every other way for a run to end applies to a held run too.
+// this run. Every other way for a run to end applies to a held run too. A
+// session that settles on a failed model request did not finish its work: the
+// run is then limit-suspected or failed.
 func (d *Driver) Run(ctx context.Context, promptText string) (harness.Outcome, error) {
 	d.runMu.Lock()
 	defer d.runMu.Unlock()
 
-	client, err := d.ensureStarted(ctx)
+	client, err := d.ensureRunning(ctx)
 	if err != nil {
 		return harness.Outcome{Kind: harness.OutcomeFailed, Err: err}, err
 	}
+	d.mu.Lock()
+	loopDone := d.loopDone
+	d.mu.Unlock()
 
 	d.classifier.Reset()
 	t := d.beginTurn()
@@ -414,7 +439,7 @@ func (d *Driver) Run(ctx context.Context, promptText string) (harness.Outcome, e
 	case <-ctx.Done():
 		return d.cancelled(ctx, client, t)
 	case <-client.Done():
-		if out, found := takeResult(t, 250*time.Millisecond); found {
+		if out, found := takeResult(ctx, t, loopDone); found {
 			return out, out.RunError()
 		}
 		// The stream can end while the process lives on: it closed stdout,
@@ -485,7 +510,17 @@ func (d *Driver) cancelled(ctx context.Context, client *Client, t *turn) (harnes
 	}, ctx.Err()
 }
 
-// ensureStarted returns the live client, starting the process if needed.
+// ensureRunning is ensureStarted for work that may replace an agent that has
+// ended since the last turn.
+func (d *Driver) ensureRunning(ctx context.Context) (*Client, error) {
+	if err := d.Start(ctx); err != nil {
+		return nil, err
+	}
+	return d.ensureStarted(ctx)
+}
+
+// ensureStarted returns the current client, starting the process if there is
+// none.
 func (d *Driver) ensureStarted(ctx context.Context) (*Client, error) {
 	d.mu.Lock()
 	client := d.client
@@ -612,6 +647,7 @@ func (d *Driver) handleRecord(l *eventLoop, rec Record) {
 		l.stopGrace()
 		d.mu.Lock()
 		d.streaming = true
+		d.failure = ""
 		if d.turn != nil {
 			d.turn.held = false
 		}
@@ -636,6 +672,17 @@ func (d *Driver) handleRecord(l *eventLoop, rec Record) {
 			Role:       rec.Message.Role,
 			Text:       rec.Message.Text(),
 			StopReason: rec.Message.StopReason,
+		}
+		if ev.StopReason == "error" && rec.Message.ErrorMessage != "" {
+			ev.Text = strings.TrimSpace(ev.Text + "\n" + rec.Message.ErrorMessage)
+		}
+		if ev.Role == "assistant" {
+			d.mu.Lock()
+			d.failure = ""
+			if ev.StopReason == "error" {
+				d.failure = cmp.Or(ev.Text, "no reason given")
+			}
+			d.mu.Unlock()
 		}
 		d.emit(ev)
 		if ev.StopReason == "error" {
@@ -788,16 +835,23 @@ func (d *Driver) emit(ev harness.Event) {
 }
 
 // settle completes a run: fetch per-turn stats, record them, deliver the
-// settled outcome to t (nil when no Run is active). The fetch runs off the
+// outcome to t (nil when no Run is active). The outcome is settled unless the
+// last model request failed. The fetch runs off the
 // loop: a burst of events ahead of the stats response would otherwise fill the
 // event buffer and keep the response from ever being read.
 func (d *Driver) settle(l *eventLoop, t *turn, aborted bool) {
+	out := harness.Outcome{
+		Kind:            harness.OutcomeSettled,
+		Aborted:         aborted,
+		AttemptConsumed: true,
+	}
+	d.mu.Lock()
+	failure := d.failure
+	d.mu.Unlock()
+	if failure != "" && !aborted {
+		out = d.failedTurn(failure)
+	}
 	l.settles.Go(func() {
-		out := harness.Outcome{
-			Kind:            harness.OutcomeSettled,
-			Aborted:         aborted,
-			AttemptConsumed: true,
-		}
 		cctx, cancel := context.WithTimeout(context.Background(), DefaultStatsTimeout)
 		defer cancel()
 		if rec, err := l.client.Call(cctx, Command{Type: CmdGetSessionStat}); err == nil {
@@ -814,6 +868,20 @@ func (d *Driver) settle(l *eventLoop, t *turn, aborted bool) {
 		}
 		deliver(t, out)
 	})
+}
+
+// failedTurn is the outcome of a run Pi gave up on after a failed model
+// request.
+func (d *Driver) failedTurn(reason string) harness.Outcome {
+	out := harness.Outcome{
+		Kind: harness.OutcomeFailed, Retryable: true, AttemptConsumed: true,
+		Err: fmt.Errorf("pi turn failed: %s", reason), //nolint:err113 // the typed outcome carries it; error text is diagnostic only.
+	}
+	if confidence := d.classifier.Classify(reason); confidence > 0 {
+		out.Kind, out.AttemptConsumed = harness.OutcomeLimitSuspected, false
+		out.Confidence, out.WakeAt = confidence, time.Now().Add(d.classifier.WakeHorizon())
+	}
+	return out
 }
 
 // decodeStats decodes a get_session_stats response into the harness type.
@@ -879,15 +947,23 @@ func (d *Driver) observeError(client *Client, text string) {
 	go d.kill(client, t, "limit suspected")
 }
 
-// takeResult waits up to window for the turn's outcome and reports whether one
-// arrived.
-func takeResult(t *turn, window time.Duration) (harness.Outcome, bool) {
-	timer := time.NewTimer(window)
+// takeResult returns the outcome of a turn whose stream has ended, once the
+// event loop has applied every record read before that, and reports whether
+// there is one.
+func takeResult(ctx context.Context, t *turn, loopDone <-chan struct{}) (harness.Outcome, bool) {
+	timer := time.NewTimer(exitDrain)
 	defer timer.Stop()
 	select {
 	case out := <-t.result:
 		return out, true
+	case <-loopDone:
+	case <-ctx.Done():
 	case <-timer.C:
+	}
+	select {
+	case out := <-t.result:
+		return out, true
+	default:
 		return harness.Outcome{}, false
 	}
 }

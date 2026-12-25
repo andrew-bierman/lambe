@@ -533,6 +533,20 @@ func TestSSHProbe(t *testing.T) {
 	}
 }
 
+// TestSSHProbeRejectsAnAccountThatCannotRunCommands covers a host that accepts
+// the login but whose shell refuses to run anything, like nologin.
+func TestSSHProbeRejectsAnAccountThatCannotRunCommands(t *testing.T) {
+	t.Parallel()
+	probe := placement.SSHProbe(func(config.Host) (remote.Transport, error) {
+		return fakeTransport{res: remote.Result{
+			Stdout: []byte("This account is currently not available.\n"), ExitCode: 1,
+		}}, nil
+	})
+	if health, err := probe(t.Context(), config.Host{Name: "h"}); err == nil || !strings.Contains(err.Error(), "not available") {
+		t.Fatalf("probe = %+v, %v; want an error with the shell's message", health, err)
+	}
+}
+
 // TestSSHProbeScriptRuns runs the real script on this machine.
 func TestSSHProbeScriptRuns(t *testing.T) {
 	t.Parallel()

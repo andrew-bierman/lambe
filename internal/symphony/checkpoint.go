@@ -21,6 +21,11 @@ import (
 // ErrWorkspaceRootChanged prevents restarting saved work under a different root.
 var ErrWorkspaceRootChanged = errors.New("workspace root differs from saved checkpoint")
 
+// maxCheckpointBytes bounds a checkpoint read from disk. It only guards
+// against a runaway file: a checkpoint holds unbounded gate and agent output,
+// and one that was written must be readable again.
+const maxCheckpointBytes = 1 << 30
+
 type checkpointPhase string
 
 const (
@@ -126,7 +131,7 @@ func (l *Loop) readCheckpoint(path string) (checkpoint, error) {
 	}
 	defer func() { _ = file.Close() }()
 	var saved checkpoint
-	if err := json.NewDecoder(io.LimitReader(file, 8<<20)).Decode(&saved); err != nil {
+	if err := json.NewDecoder(io.LimitReader(file, maxCheckpointBytes)).Decode(&saved); err != nil {
 		return saved, err
 	}
 	validKey := saved.Key != "" && saved.Key == l.workspaceKey(saved.Issue)

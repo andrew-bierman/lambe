@@ -258,14 +258,31 @@ func Load(opts Options) (*Config, error) {
 		if info.Size() > MaxConfigBytes {
 			return nil, fmt.Errorf("config file %s is larger than %d bytes", opts.File, MaxConfigBytes)
 		}
+		// Read the file once: a second read of a pipe (--config <(...)) or
+		// /dev/stdin is empty.
+		data, err := file.Provider(opts.File).ReadBytes()
+		if err != nil {
+			return nil, fmt.Errorf("config file: %w", err)
+		}
+		if len(data) > MaxConfigBytes {
+			return nil, fmt.Errorf("config file %s is larger than %d bytes", opts.File, MaxConfigBytes)
+		}
+		values, err := yaml.Parser().Unmarshal(data)
+		if err != nil {
+			return nil, fmt.Errorf("config file: %w", err)
+		}
+		if errs := checkDottedKeys(opts.File, values); len(errs) > 0 {
+			return nil, &errorCollection{errs: errs}
+		}
+		dropUnset(values)
 		fileOnly := koanf.New(".")
-		if err := fileOnly.Load(file.Provider(opts.File), yaml.Parser()); err != nil {
+		if err := fileOnly.Load(confmap.Provider(values, ""), nil); err != nil {
 			return nil, fmt.Errorf("config file: %w", err)
 		}
 		if errs := checkFileKeys(opts.File, fileOnly); len(errs) > 0 {
 			return nil, &errorCollection{errs: errs}
 		}
-		if err := k.Load(file.Provider(opts.File), yaml.Parser()); err != nil {
+		if err := k.Load(confmap.Provider(values, ""), nil); err != nil {
 			return nil, fmt.Errorf("config file: %w", err)
 		}
 	}
@@ -371,7 +388,14 @@ func Load(opts Options) (*Config, error) {
 		return nil, err
 	}
 
-	for i, raw := range k.Slices("trackers") {
+	trackers := k.Slices("trackers")
+	if raw := k.Get("trackers"); raw != nil {
+		// Slices skips anything that is not a mapping.
+		if items, ok := raw.([]any); !ok || len(items) != len(trackers) {
+			return nil, fmt.Errorf("trackers must be a YAML list of tracker mappings")
+		}
+	}
+	for i, raw := range trackers {
 		var command []string
 		if raw.Exists("command") {
 			items, ok := raw.Get("command").([]any)
@@ -549,12 +573,16 @@ func envProvider(vars []string) koanf.Provider {
 			continue
 		}
 		confKey := envKeyToConfigKey(key)
-		if confKey == "" {
+		// LAMBE_MULTIPLEX names a section, not a key: loading it would
+		// replace every setting under multiplex.
+		if confKey == "" || sections[confKey] {
 			continue
 		}
 		m[confKey] = value
 	}
-	return confmap.Provider(dotify(m), ".")
+	values := dotify(m)
+	dropUnset(values)
+	return confmap.Provider(values, ".")
 }
 
 // envKeyToConfigKey implements the documented flattening rule: drop the

@@ -525,6 +525,59 @@ func TestUnreachableHost(t *testing.T) {
 	}
 }
 
+// TestKilledClientIsALostConnection covers an ssh client ended from outside,
+// for example by the kernel's out-of-memory killer.
+func TestKilledClientIsALostConnection(t *testing.T) {
+	srv := sshtest.Install(t, "")
+	h := testHost(t, nil)
+	ws := ensure(t, h, "k", "")
+	result := make(chan error, 1)
+	go func() {
+		_, err := h.Run(context.Background(), Command{Dir: ws.Dir, Script: "echo $$ >self; sleep 60", Timeout: time.Minute})
+		result <- err
+	}()
+	command := pidFrom(t, ws.Dir+"/self")
+	clients := srv.Clients(t)
+	if err := syscall.Kill(clients[len(clients)-1].PID, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; !errors.Is(err, remote.ErrUnreachable) {
+		t.Fatalf("error = %v", err)
+	}
+	if _, err := h.Run(t.Context(), Command{Dir: ws.Dir, Script: "true", Timeout: time.Minute}); err != nil {
+		t.Fatalf("next operation: %v", err)
+	}
+	if alive(command) {
+		t.Fatal("next operation left the abandoned command running")
+	}
+}
+
+// TestTruncatedRecordDoesNotBlockTheWorkspace simulates a worker host that
+// lost power: the record's rename survived but its contents did not.
+func TestTruncatedRecordDoesNotBlockTheWorkspace(t *testing.T) {
+	eachShell(t, func(t *testing.T, _ *sshtest.Server) {
+		t.Helper()
+		h := testHost(t, nil)
+		ws := ensure(t, h, "k", "")
+		for _, content := range []string{"", "123"} {
+			for _, slot := range []string{"op", "agent"} {
+				dir := filepath.Join(filepath.Dir(ws.Dir), ".lambe+control", slot, "k")
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				write(t, filepath.Join(dir, "OLDNONCE"), content)
+			}
+			if _, err := h.Run(t.Context(), Command{Dir: ws.Dir, Script: "true", Timeout: time.Minute}); err != nil {
+				t.Fatalf("record %q: run: %v", content, err)
+			}
+			agent, _, pid := startAgent(t, h, ws, "")
+			if state, err := agent.Stop(t.Context()); err != nil || state != AgentStopped || alive(pid) {
+				t.Fatalf("record %q: stop = %v, %v", content, state, err)
+			}
+		}
+	})
+}
+
 func TestLargeOutputKeepsTheVerdict(t *testing.T) {
 	sshtest.Install(t, "")
 	h := testHost(t, nil)

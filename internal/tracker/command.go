@@ -108,11 +108,17 @@ func (e *adapterError) err() error {
 	}
 }
 
-type adapterOutput struct{ buffer bytes.Buffer }
+var errAdapterResponseTooLarge = errors.New("response exceeds 16 MiB")
+
+type adapterOutput struct {
+	buffer   bytes.Buffer
+	overflow bool
+}
 
 func (b *adapterOutput) Write(p []byte) (int, error) {
 	if len(p) > maxAdapterResponse-b.buffer.Len() {
-		return 0, errors.New("task adapter response exceeds 16 MiB")
+		b.overflow = true
+		return 0, errAdapterResponseTooLarge
 	}
 	return b.buffer.Write(p)
 }
@@ -151,6 +157,10 @@ func adapterCall[R, P any](ctx context.Context, c *Command, method string, param
 	}
 	if ctx.Err() != nil {
 		err = ctx.Err()
+	} else if stdout.overflow {
+		// The adapter usually dies of the broken pipe this causes, and its
+		// exit status would hide the reason.
+		err = errAdapterResponseTooLarge
 	}
 	if err != nil {
 		return result, &AdapterError{Category: "tracker_request", Cause: fmt.Errorf("task adapter %s: %w", method, err)}

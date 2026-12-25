@@ -362,6 +362,11 @@ func TestBuildReportListsEscalationsAgainstBdTracker(t *testing.T) {
 
 	fallback := park("status-fallback", "supervised", tracker.StatusBlocked)
 	assertParked(fallback)
+	// bd warns about a group-readable .beads on stderr before its error.
+	if err := os.Chmod(filepath.Join(dir, ".beads"), 0o755); err != nil { // #nosec G302 -- the mode under test
+		t.Fatal(err)
+	}
+	assertParked(fallback)
 	if err := hub.EnsureNeedsHumanStatus(ctx); err != nil {
 		t.Fatal(err)
 	}

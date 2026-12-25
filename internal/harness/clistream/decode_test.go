@@ -230,7 +230,12 @@ func TestResetFromText(t *testing.T) {
 		"resets 2026-01-02T04:04:05Z":      time.Hour,
 		"resets 2020-01-02T04:04:05Z":      0, // already past
 		"retry after 99999999999999999999": 0,
-		"resets at 3am":                    0, // no zone: not trusted
+		"resets at 3am":                    0,         // no zone: not trusted
+		"Retry after 2026-01-02T04:04:05Z": time.Hour, // a date, not 2026 seconds
+		"quota resets in 2:30:00":          0,         // nor 2 seconds
+		"Weekly limit: resets in 2 weeks":  14 * 24 * time.Hour,
+		"spend limit resets in 1 month":    30 * 24 * time.Hour,
+		"retry in 1500 milliseconds":       1500 * time.Millisecond,
 		"":                                 0,
 	} {
 		got := resetFromText(text, testNow)

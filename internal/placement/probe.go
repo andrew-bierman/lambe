@@ -2,6 +2,7 @@ package placement
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -44,6 +45,12 @@ func SSHProbe(transport func(host config.Host) (remote.Transport, error)) Probe 
 		res, err := tr.Run(ctx, remote.Command{Script: probeScript})
 		if err != nil {
 			return Health{}, err
+		}
+		if res.ExitCode != 0 {
+			// The script itself always succeeds, so the account's shell did
+			// not run it and would not run an agent either.
+			message := strings.Join(strings.Fields(string(res.Stdout)+" "+string(res.Stderr)), " ")
+			return Health{}, fmt.Errorf("host cannot run commands: exit status %d: %.200q", res.ExitCode, message)
 		}
 		return parseHealth(string(res.Stdout)), nil
 	}

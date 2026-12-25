@@ -148,6 +148,21 @@ func (c *client) read(incoming func(*client, frame) error, activity func(*client
 	c.readErr = scanner.Err()
 }
 
+// awaitExit gives a server whose stdout just closed a moment to be reaped, so
+// that disconnected can say how it exited. A broken stream explains itself.
+func (c *client) awaitExit(ctx context.Context) {
+	if c.readErr != nil {
+		return
+	}
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+	select {
+	case <-c.waitEnd:
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+}
+
 func (c *client) disconnected() error {
 	if c.readErr != nil {
 		return errors.Join(errDisconnected, c.readErr)

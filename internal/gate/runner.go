@@ -9,13 +9,11 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
 
-	"github.com/andrew-bierman/lambe/internal/proc"
 	"github.com/andrew-bierman/lambe/internal/remote"
 	"github.com/andrew-bierman/lambe/internal/symphony"
 	"github.com/andrew-bierman/lambe/internal/tracker"
@@ -45,19 +43,6 @@ type ExecFunc func(ctx context.Context, dir string, argv ...string) (string, err
 // *ExitFailure. Any other error means the command did not finish; it must
 // wrap remote.ErrUnreachable when the host could not be contacted.
 type RemoteExecFunc func(ctx context.Context, dir, command string, env []string, timeout time.Duration) (string, error)
-
-// OsExec is the process-level ExecFunc.
-func OsExec(ctx context.Context, dir string, argv ...string) (string, error) {
-	out, err := proc.RunCommand(ctx, dir, argv...)
-	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			return out, &ExitFailure{Code: exitErr.ExitCode(), Output: out}
-		}
-		return out, fmt.Errorf("run %s: %w", argv[0], err)
-	}
-	return out, nil
-}
 
 // GHResult is the GitHub-side condition of a gh gate.
 type GHResult int
@@ -97,7 +82,7 @@ type GhCLI struct {
 	// Dir is where gh runs; gh resolves the repository from it. Empty means
 	// the current directory.
 	Dir string
-	// Exec is the execution seam; nil uses OsExec.
+	// Exec is the execution seam; it returns gh's stdout. Nil runs gh.
 	Exec ExecFunc
 }
 
@@ -120,7 +105,7 @@ type ghPrHeadJSON struct {
 func (g *GhCLI) exec(ctx context.Context, argv ...string) (string, error) {
 	fn := g.Exec
 	if fn == nil {
-		fn = OsExec
+		fn = ghExec
 	}
 	return fn(ctx, g.Dir, argv...)
 }
@@ -437,7 +422,7 @@ func (r *Runner) evaluateSpec(ctx context.Context, cfg Config, req symphony.Gate
 		}
 		var exit *ExitFailure
 		if errors.As(err, &exit) {
-			return symphony.GateRed, trimSpace(exit.Output), false, nil
+			return symphony.GateRed, boundOutput(trimSpace(exit.Output)), false, nil
 		}
 		return symphony.GateErr, err.Error(), true, err
 	}

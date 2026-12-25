@@ -27,9 +27,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `codex.command` in `WORKFLOW.md` reaches the shell as written. Lambe used to expand `$VAR` itself while loading, which broke commands that use shell variables. Tracker credentials in it are still rejected.
 - A tracker path outside any git repository now uses only its own `.beads`. `bd` searches parent directories, so a path without a database silently read and wrote a parent's tracker, such as `~/.beads`. Point the config at the parent, or export `BEADS_DIR`, to share one on purpose. Git repositories, linked worktrees, and `.beads/redirect` work as before.
 - `lambe status` no longer reads queue readiness, which it never printed, so it makes fewer tracker calls.
+- Config values that used to be accepted and misread are load errors: durations without a unit (`silence_timeout: 30` meant 30 nanoseconds), dotted keys, malformed `trackers` entries, and a project `.lambe` that cannot be read. See [Upgrading](docs/UPGRADING.md#unreleased-next-release).
+- A Pi turn that ends on a provider error is no longer treated as finished work. An exhausted quota defers the run without using an attempt, and any other error fails the turn with the provider's message.
+- Shell gate output is cut to its last 32 KiB in retry prompts and checkpoints too, and a runaway gate no longer fills the daemon's memory.
 
 ### Fixed
 
+- A workspace whose creation or removal was cut short, by a daemon crash or a file that cannot be deleted, is created again with `after_create` instead of being reused half-finished.
+- A run whose gate printed several megabytes of output is restored after a restart. Its checkpoint used to be written but was too large to read back.
+- Worker hosts: arguments containing backslashes arrive intact with a fish login shell, an `ssh` client killed on the daemon's machine counts as a lost connection, a process record truncated by a host crash no longer blocks its workspace, and a host whose account cannot run commands is offline.
+- The Pi driver replaces an agent that exited between turns, no longer counts non-protocol output as a sign of life, and no longer loses a finished turn when Pi exits right after it.
+- ACP agents are no longer cut off after ten times the silence timeout when no turn timeout is set. A turn whose agent disconnects reports the exit status, and an agent that closed its output but kept running is stopped.
+- Claude and agy limits that give a reset date, or a delay in weeks, months or milliseconds, wait the right time. A clean exit is no longer a failure when a background process keeps stderr open. A Codex app-server that exits during a turn reports its exit status.
+- `lambe run` exits 3 when another daemon with the same state directory already serves the store through a symlinked path or beside other trackers.
+- A multiplexed daemon no longer ignores `SIGTERM` or `SIGINT` while reloads are pending, uses a freed worker slot at once while a store finishes a scan, and reloads stores that are still opening.
+- A `SIGHUP` reload applies `labels` to new claims (without named workflows) and `tick_seconds` to a single-store daemon.
+- Stores whose path contains `[`, `*` or `?` are noticed when written instead of being polled.
+- `lambe status` works when `.beads` is group-readable and the `needs-human` status is not configured. Gate output summaries no longer contain terminal codes or broken characters.
+- Config: piped files (`--config <(...)`) work, and blank or padded values and section-named environment variables such as `LAMBE_MULTIPLEX` no longer reset settings.
+- `lambe doctor` no longer hangs when a `rex` or `bd` wrapper does. `lambe service install` writes correct systemd units for paths with `$` and resolves a relative `LAMBE_STATE_DIR`, and `lambe service --manager` with an unknown name exits 2. `lambe setup rex` keeps a symlinked `init.lua` and accepts a relative `--dir`. The dashboard strips 8-bit control characters from errors, and `install.sh` refuses to install over a directory named `lambe`.
+- `br-sqlite` adapter: the ready list matches `br ready`, completed tasks stay closed, and unknown statuses no longer fail the refresh. Deleting a task no longer blocks later exports, a failed export no longer reports a committed write as failed, and stale supervisors cannot defer another's claim or reopen closed work. Simultaneous first calls no longer fail with "database is locked", and Python 3.9 and 3.10 work.
+- A task adapter response over 16 MiB is reported as such.
+- Starting the daemon no longer replaces a Beads project's own custom statuses (`status.custom`); `needs-human` is added to them.
+- `gh:run` and `gh:pr` gates read only `gh`'s standard output, so a warning on stderr no longer turns every check into a gate error.
+- A shell gate whose command is blank is a configuration error; it used to pass every task.
+- `lambe mcp` answers a malformed, unsupported or oversized message with a JSON-RPC error instead of exiting, and `lambe_spawn` refuses an `issue_id` containing spaces or control characters.
+- The state API answers paths such as `/api/v1//state` with the JSON 404 instead of a redirect, and a wrong method on an issue id containing an escaped slash with 405.
 - `lambe run` no longer dies when whatever reads its log output goes away.
 - `WORKFLOW.md`: a byte order mark or trailing blanks on `---` no longer turn the settings into prompt text, empty settings get their defaults, and one numeric or null state name no longer drops every per-state limit. A missing file, invalid YAML and front matter that is not a map are now distinct errors.
 - Override files: a half-written save is never applied, a second YAML document is an error instead of being ignored, a project name matches a store configured through a symlink, an invalid `max_turns` is always reported, and one bad edit is logged once even when it breaks several roles.

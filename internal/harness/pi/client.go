@@ -45,12 +45,13 @@ type ClientOptions struct {
 // command responses by id, and exposes session events as a stream. Command
 // handling inside Pi is asynchronous; responses may arrive in any order.
 type Client struct {
-	proc    *agentProc
-	log     *slog.Logger
-	events  chan Record
-	pending sync.Map // id -> chan Record
-	nextID  atomic.Int64
-	done    chan struct{}
+	proc     *agentProc
+	log      *slog.Logger
+	onRecord func()
+	events   chan Record
+	pending  sync.Map // id -> chan Record
+	nextID   atomic.Int64
+	done     chan struct{}
 
 	// Commands are written by one goroutine so that no caller, least of all
 	// the event loop or the kill ladder, can block on a child that has
@@ -83,7 +84,6 @@ func StartClient(opts ClientOptions) (*Client, error) {
 		Session:   opts.Session,
 		Persist:   opts.Persist,
 		WaitDelay: opts.WaitDelay,
-		OnLine:    opts.OnRecord,
 	})
 	if err != nil {
 		return nil, err
@@ -93,10 +93,11 @@ func StartClient(opts ClientOptions) (*Client, error) {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	c := &Client{
-		proc:   p,
-		log:    logger,
-		events: make(chan Record, 256),
-		done:   make(chan struct{}),
+		proc:     p,
+		log:      logger,
+		onRecord: opts.OnRecord,
+		events:   make(chan Record, 256),
+		done:     make(chan struct{}),
 
 		outbox:      make(chan []byte, outboxSize),
 		writeFailed: make(chan struct{}),
@@ -271,7 +272,13 @@ func (c *Client) readLoop() {
 	defer close(c.events)
 	for line := range c.proc.Lines() {
 		var rec Record
-		if err := json.Unmarshal(line, &rec); err != nil {
+		err := json.Unmarshal(line, &rec)
+		// JSON in an unexpected shape is still the agent talking. Anything else
+		// is some other program's output and proves nothing.
+		if c.onRecord != nil && (err == nil || json.Valid(line)) {
+			c.onRecord()
+		}
+		if err != nil {
 			c.log.Warn("unparseable record", "err", err, "line", string(line))
 			continue
 		}

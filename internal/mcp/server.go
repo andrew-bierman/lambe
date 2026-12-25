@@ -259,13 +259,13 @@ func (s *Server) ServeStdio(ctx context.Context, in io.Reader, out io.Writer) er
 	// for them when its own context ends. Present cancellation as a
 	// disconnect so a slow tracker call cannot hold up process exit.
 	reader, writer := io.Pipe()
+	replies := &lockedWriter{w: out}
 	go func() {
-		_, err := io.Copy(writer, in)
-		_ = writer.CloseWithError(err)
+		_ = writer.CloseWithError(relayMessages(writer, in, replies))
 	}()
 	defer context.AfterFunc(ctx, func() { _ = writer.Close() })()
 	defer func() { _ = reader.Close() }()
-	t := &mcp.IOTransport{Reader: reader, Writer: nopWriteCloser{w: out}}
+	t := &mcp.IOTransport{Reader: reader, Writer: nopWriteCloser{w: replies}}
 	err := s.sdk.Run(context.WithoutCancel(ctx), t)
 	if ctx.Err() != nil {
 		return ctx.Err()

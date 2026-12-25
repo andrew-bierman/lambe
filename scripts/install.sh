@@ -68,6 +68,12 @@ case "$(uname -m)" in
     ;;
 esac
 
+if [ -d "$install_dir/lambe" ]; then
+  # mv would put the binary inside the directory instead of replacing it.
+  printf 'install.sh: %s is a directory; set LAMBE_INSTALL_DIR to another directory\n' "$install_dir/lambe" >&2
+  exit 1
+fi
+
 archive="lambe_${version}_${os}_${arch}.tar.gz"
 base="$releases_url/download/v$version"
 

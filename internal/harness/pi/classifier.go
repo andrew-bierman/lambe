@@ -69,19 +69,26 @@ func (c *LimitClassifier) Progress() {
 	c.evidence = nil
 }
 
+// Classify returns the table's confidence that text by itself describes a
+// provider limit, or zero. Use it for an error the agent gave up on: there will
+// be no second observation to wait for.
+func (c *LimitClassifier) Classify(text string) float64 {
+	best := 0.0
+	for _, p := range c.patterns {
+		if p.weight > best && p.re.MatchString(text) {
+			best = p.weight
+		}
+	}
+	return best
+}
+
 // ObserveError feeds one error observation and reports whether a limit is
 // suspected now.
 func (c *LimitClassifier) ObserveError(text string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.consecutive++
-	for _, p := range c.patterns {
-		if p.re.MatchString(text) {
-			if p.weight > c.bestWeight {
-				c.bestWeight = p.weight
-			}
-		}
-	}
+	c.bestWeight = max(c.bestWeight, c.Classify(text))
 	if len(c.evidence) < 8 {
 		c.evidence = append(c.evidence, text)
 	}

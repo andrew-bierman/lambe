@@ -5,7 +5,6 @@
 #
 # POSIX sh plus sleep, awk, and a ps with -A, -o, and -p. Results are stdout
 # lines starting with "@lambe "; hook output and diagnostics go to stderr.
-# Avoid backslash escapes other than \n: a fish login shell would alter them.
 #
 # Everything lambe records lives in a control directory whose name no
 # sanitized key can produce:
@@ -43,7 +42,9 @@ ident() {
 	fi
 }
 
-# load SLOT reads the slot's record into rgen, rpg, and rid.
+# load SLOT reads the slot's record into rgen, rpg, and rid. Records are moved
+# into place complete, so a truncated one was cut short when the host itself
+# went down, and its processes with it.
 load() {
 	for f in "$1"/*; do
 		[ -f "$f" ] || continue
@@ -51,7 +52,10 @@ load() {
 		{
 			read -r rpg
 			read -r rid
-		} <"$f" || return 1
+		} <"$f" || {
+			[ ! -f "$f" ] || rm -f -- "$f" || fail "cannot remove truncated record $f"
+			continue
+		}
 		case $rpg in '' | *[!0-9]* | 0 | 1) fail "corrupt process record $f" ;; esac
 		return 0
 	done

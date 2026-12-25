@@ -10,6 +10,7 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode/utf8"
 
 	"github.com/andrew-bierman/lambe/internal/config"
 	"github.com/andrew-bierman/lambe/internal/gate"
@@ -158,8 +159,9 @@ func buildReport(ctx context.Context, tr tracker.Tracker, labels []string) (Repo
 	query := tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusBlocked, gate.StatusNeedsHuman}, Labels: labels, Unlimited: true}
 	parked, err := tr.Dispatchable(ctx, query)
 	var exitErr *tracker.ExitError
-	if errors.As(err, &exitErr) && strings.HasPrefix(exitErr.Stderr, `Error: invalid status "`+gate.StatusNeedsHuman.String()+`" `) {
+	if errors.As(err, &exitErr) && strings.Contains(exitErr.Stderr, `Error: invalid status "`+gate.StatusNeedsHuman.String()+`" `) {
 		// Beads rejects the entire filter when the custom status is unconfigured.
+		// Warnings, such as one about directory permissions, may come first.
 		query.Statuses = query.Statuses[:1]
 		parked, err = tr.Dispatchable(ctx, query)
 	}
@@ -227,12 +229,18 @@ func readAttempts(ctx context.Context, tr tracker.Tracker) (map[string][]tracker
 	}
 }
 
-// summarizeGateOutput reduces a gate output blob to its first line, capped.
+// summarizeGateOutput reduces a gate output blob to its first line, capped on a
+// rune boundary and without terminal control sequences.
 func summarizeGateOutput(out string) string {
 	line, _, _ := strings.Cut(out, "\n")
+	line = SanitizeGateOutput(line)
 	const capLen = 72
 	if len(line) > capLen {
-		return line[:capLen] + "…"
+		end := capLen
+		for !utf8.RuneStart(line[end]) {
+			end--
+		}
+		return line[:end] + "…"
 	}
 	return line
 }

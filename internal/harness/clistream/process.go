@@ -96,6 +96,9 @@ func spawn(opts Options, argv []string, sessionID string, d dialect, onLine func
 	}
 	go func() {
 		p.waitErr = cmd.Wait()
+		if errors.Is(p.waitErr, exec.ErrWaitDelay) {
+			p.waitErr = nil // a clean exit; only a descendant kept stderr open
+		}
 		close(p.waitEnd)
 		// A descendant can hold stdout open after the agent is gone.
 		select {
@@ -137,7 +140,7 @@ func (p *process) ended() bool {
 func (p *process) exitError() error {
 	select {
 	case <-p.waitEnd:
-	case <-time.After(proc.DefaultWaitDelay):
+	case <-time.After(proc.DefaultWaitDelay + exitGrace): // reaping itself can take the wait delay
 	}
 	parts := []error{fmt.Errorf("%s: %w", p.name, errDisconnected)}
 	if p.readErr != nil {

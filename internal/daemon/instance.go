@@ -41,6 +41,25 @@ func InstanceLockName(cfg *config.Config) string {
 	return fmt.Sprintf("lambe-%s.lock", hex.EncodeToString(sum[:6]))
 }
 
+// storeLockName names the lock of the one store cfg's daemon supervises, its
+// first tracker, by resolved path. InstanceLockName hashes every tracker path
+// as written, so configurations that reach one store through a symlink, or
+// list it beside other trackers, get different instance locks; they agree on
+// this one. For a single tracker with a plain path the two names are equal.
+func storeLockName(cfg *config.Config) string {
+	one := *cfg
+	one.Trackers = slices.Clone(cfg.Trackers[:min(1, len(cfg.Trackers))])
+	for i := range one.Trackers {
+		if abs, err := filepath.Abs(one.Trackers[i].Path); err == nil {
+			one.Trackers[i].Path = abs
+		}
+		if resolved, err := filepath.EvalSymlinks(one.Trackers[i].Path); err == nil {
+			one.Trackers[i].Path = resolved
+		}
+	}
+	return InstanceLockName(&one)
+}
+
 func sameTrackerConfig(a, b []config.Tracker) bool {
 	return slices.EqualFunc(a, b, func(a, b config.Tracker) bool {
 		return a.Name == b.Name && a.Type == b.Type && a.Path == b.Path &&

@@ -55,8 +55,11 @@ func classifyText(text string, now time.Time) *limit {
 var (
 	resetStamp = regexp.MustCompile(`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)`)
 	resetUnix  = regexp.MustCompile(`(?i)limit reached\|(\d{10})\b`)
-	resetDelay = regexp.MustCompile(`(?i)(?:retry(?:ing)?[ _-]?(?:after|in|delay)|try again in|resets? (?:in|after)|refresh(?:es)? in)["':= ]*((?:\d+(?:\.\d+)?\s*(?:days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|ms|[dhms])?[\s,]*(?:and )?)+)`)
-	delayPart  = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*(days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|ms|[dhms])?`)
+	resetDelay = regexp.MustCompile(`(?i)(?:retry(?:ing)?[ _-]?(?:after|in|delay)|try again in|resets? (?:in|after)|refresh(?:es)? in)["':= ]*((?:\d+(?:\.\d+)?\s*(?:months?|weeks?|days?|hours?|hrs?|milliseconds?|minutes?|mins?|seconds?|secs?|ms|[wdhms])?[\s,]*(?:and )?)+)`)
+	// delayIsClock matches what follows the first number of a date or a clock
+	// time, which resetDelay would otherwise read as a count of seconds.
+	delayIsClock = regexp.MustCompile(`^[-:]\d`)
+	delayPart    = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*(months?|weeks?|days?|hours?|hrs?|milliseconds?|minutes?|mins?|seconds?|secs?|ms|[wdhms])?`)
 )
 
 // resetFromText extracts an absolute or relative reset time, or zero.
@@ -66,9 +69,9 @@ func resetFromText(text string, now time.Time) time.Time {
 			return futureReset(time.Unix(sec, 0), now)
 		}
 	}
-	if m := resetDelay.FindStringSubmatch(text); m != nil {
+	if m := resetDelay.FindStringSubmatchIndex(text); m != nil && !delayIsClock.MatchString(text[m[1]:]) {
 		var total time.Duration
-		for _, part := range delayPart.FindAllStringSubmatch(m[1], -1) {
+		for _, part := range delayPart.FindAllStringSubmatch(text[m[2]:m[3]], -1) {
 			n, err := strconv.ParseFloat(part[1], 64)
 			if err != nil || n > maxWake.Seconds() {
 				return time.Time{}
@@ -87,8 +90,12 @@ func resetFromText(text string, now time.Time) time.Time {
 
 func delayUnit(unit string) time.Duration {
 	switch unit = strings.ToLower(unit); {
-	case unit == "ms":
+	case unit == "ms" || strings.HasPrefix(unit, "milli"):
 		return time.Millisecond
+	case strings.HasPrefix(unit, "month"):
+		return 30 * 24 * time.Hour
+	case strings.HasPrefix(unit, "w"):
+		return 7 * 24 * time.Hour
 	case strings.HasPrefix(unit, "d"):
 		return 24 * time.Hour
 	case strings.HasPrefix(unit, "h"):

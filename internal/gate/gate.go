@@ -83,7 +83,7 @@ type Config struct {
 func (c Config) Validate() error {
 	switch c.Kind {
 	case KindShell:
-		if c.Command == "" {
+		if strings.TrimSpace(c.Command) == "" {
 			return fmt.Errorf("gate type shell: command is required")
 		}
 	case KindGhRun:

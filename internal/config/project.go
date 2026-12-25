@@ -1,10 +1,12 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // ProjectConfigRel is the project-level config file, relative to the project
@@ -37,6 +39,8 @@ func FindProject(start, home string) (string, error) {
 				return "", fmt.Errorf("%w, or pass --config to choose another file", err)
 			}
 			return p, nil
+		} else if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			return "", fmt.Errorf("check project config: %w; fix its permissions or pass --config", err)
 		}
 		if !under || filepath.Dir(dir) == dir {
 			return "", nil

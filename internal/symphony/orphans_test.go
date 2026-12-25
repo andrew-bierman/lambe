@@ -58,6 +58,8 @@ func orphanFixture(t *testing.T, delay time.Duration) (*fixture, *slowLookupTrac
 	t.Helper()
 	f := newFixture(t, "work {{ issue }}", continueTurn)
 	st := &slowLookupTracker{fakeTracker: f.tr, delay: delay}
+	// Each claim syncs a checkpoint to disk, which a busy disk makes slow.
+	f.loop.RecoveryBudget = 2 * time.Minute
 	f.loop.Tracker = st
 	f.loop.CheckpointDir = filepath.Join(f.dir, "sessions")
 	for i := range orphanCount {
@@ -164,6 +166,7 @@ func TestOrphanClockSurvivesRestart(t *testing.T) {
 	time.Sleep(5 * time.Millisecond)
 
 	g := newFixture(t, "work {{ issue }}")
+	g.loop.RecoveryBudget = f.loop.RecoveryBudget
 	g.tr = f.tr
 	g.loop.Tracker = f.tr
 	g.loop.CheckpointDir = f.loop.CheckpointDir

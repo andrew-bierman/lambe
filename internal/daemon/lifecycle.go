@@ -156,6 +156,9 @@ type Daemon struct {
 	// tickCount counts completed non-immediate cycles and drives the
 	// report-cache refresh cadence.
 	tickCount atomic.Int64
+	// unpushed records that the last hub push failed, so the next cycle
+	// pushes again even if it writes nothing. cycleMu guards it.
+	unpushed bool
 	// stateapi is the bound HTTP state surface for this daemon life; nil
 	// when the surface is disabled or failed to start.
 	stateapi *stateAPISurface
@@ -364,6 +367,13 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.lock = lock
 	defer func() { _ = lock.Release() }()
 	d.log.Info("state lock acquired", "path", lock.path, "pid_hint", lock.PidHint())
+	if store := storeLockName(d.opts.Config); lockName == InstanceLockName(d.opts.Config) && store != lockName {
+		storeLock, err := AcquireStateLock(filepath.Join(d.opts.StateDir, store))
+		if err != nil {
+			return err
+		}
+		defer func() { _ = storeLock.Release() }()
+	}
 
 	trackers, err := d.trackers(runCtx)
 	if err != nil {
@@ -520,7 +530,9 @@ func (d *Daemon) startTicks(runCtx context.Context) <-chan struct{} {
 				return d.workflow.Current().PollInterval
 			}, retries, d.tickCycle)
 		} else {
-			RunTicks(runCtx, time.Duration(cfg.Supervisor.TickSeconds)*time.Second, d.tickCycle)
+			runTicks(runCtx, func() time.Duration {
+				return time.Duration(d.config().Supervisor.TickSeconds) * time.Second
+			}, d.tickCycle)
 		}
 		wake.Wait()
 	}()
@@ -828,6 +840,7 @@ func (d *Daemon) cycle(ctx context.Context, prefix string, immediate bool) {
 	}
 	cancel()
 	if d.loop != nil {
+		d.applyLabels()
 		d.opts.Overrides.Refresh()
 		err := d.loop.Tick(ctx)
 		if err != nil {
@@ -853,8 +866,10 @@ func (d *Daemon) cycle(ctx context.Context, prefix string, immediate bool) {
 				"category", ErrorCategory(err), "error", err)
 		}
 	}
-	if hasWrites {
-		if err := PushAfterWrites(ctx, d.asm.Sync); err != nil {
+	if hasWrites || d.unpushed {
+		err := PushAfterWrites(ctx, d.asm.Sync)
+		d.unpushed = err != nil
+		if err != nil {
 			d.log.Warn(prefix+": hub push failed, local writes stay ahead",
 				"category", ErrorCategory(err), "error", err)
 		}
@@ -864,6 +879,18 @@ func (d *Daemon) cycle(ctx context.Context, prefix string, immediate bool) {
 	}
 	if immediate || d.tickCount.Add(1)%reportRefreshTicks == 1 {
 		d.refreshReport(ctx)
+	}
+}
+
+// applyLabels gives the loop the work lane of the running configuration, which
+// a reload may have changed; the caller holds the cycle mutex. Named workflows
+// are wired at startup and replace the lane, so a reload to or from them keeps
+// the current one: dropping it would open the whole tracker for claims.
+func (d *Daemon) applyLabels() {
+	cfg := d.config()
+	loop, ok := d.loop.(*symphony.Loop)
+	if ok && cfg != nil && len(cfg.Workflows) == 0 && len(loop.WorkflowRoutes) == 0 {
+		loop.DispatchLabels = cfg.Labels
 	}
 }
 

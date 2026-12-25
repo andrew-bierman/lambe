@@ -188,6 +188,9 @@ type WireMessage struct {
 	Role       string          `json:"role"`
 	Content    json.RawMessage `json:"content"`
 	StopReason string          `json:"stopReason"`
+	// ErrorMessage is why the model request failed when StopReason is
+	// "error"; Content is usually empty then.
+	ErrorMessage string `json:"errorMessage"`
 }
 
 // UnmarshalJSON decodes a message object. Extension UI requests (confirm,

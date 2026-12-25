@@ -194,10 +194,17 @@ type WriteCounter interface {
 // never stops the daemon — degradation keeps agents running on last-known
 // state.
 func RunTicks(ctx context.Context, interval time.Duration, cycle func(context.Context)) {
+	runTicks(ctx, func() time.Duration { return interval }, cycle)
+}
+
+// runTicks is RunTicks with the interval re-read after each tick, so a config
+// reload applies live.
+func runTicks(ctx context.Context, interval func() time.Duration, cycle func(context.Context)) {
 	if cycle == nil {
 		cycle = func(context.Context) {}
 	}
-	ticker := time.NewTicker(interval)
+	tick := interval()
+	ticker := time.NewTicker(tick)
 	defer ticker.Stop()
 	for {
 		select {
@@ -205,6 +212,10 @@ func RunTicks(ctx context.Context, interval time.Duration, cycle func(context.Co
 			return
 		case <-ticker.C:
 			cycle(ctx)
+			if next := interval(); next != tick {
+				tick = next
+				ticker.Reset(tick)
+			}
 		}
 	}
 }

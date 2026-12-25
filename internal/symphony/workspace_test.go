@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -204,5 +207,98 @@ func TestWorkspaceSweep(t *testing.T) {
 	}
 	if _, err := os.Stat(live); err != nil {
 		t.Error("live workspace was swept")
+	}
+}
+
+// TestInterruptedCreationStartsOver kills the process that is creating a
+// workspace, as a crash or power loss does to a daemon: nothing cleans up.
+func TestInterruptedCreationStartsOver(t *testing.T) {
+	const childEnv, hook = "LAMBE_TEST_CREATE_CHILD", "echo $$ >self.tmp && mv self.tmp self; exec sleep 60"
+	if os.Getenv(childEnv) != "" { // the child runs in the workspace root
+		_, err := NewWorkspaceManager(".", nil).Ensure(t.Context(), "k", map[HookName]string{HookAfterCreate: hook})
+		t.Fatalf("creation was not interrupted: %v", err)
+	}
+	root := t.TempDir()
+	child := exec.Command(os.Args[0], "-test.run=^TestInterruptedCreationStartsOver$") //nolint:gosec // G204: this test binary
+	child.Dir = root
+	child.Env = append(os.Environ(), childEnv+"=1")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var data []byte
+	for deadline := time.Now().Add(30 * time.Second); len(data) == 0; time.Sleep(10 * time.Millisecond) {
+		data, _ = os.ReadFile(filepath.Join(root, "k", "self")) //nolint:gosec // G304: test file
+		if time.Now().After(deadline) {
+			_ = child.Process.Kill()
+			t.Fatal("after_create did not start")
+		}
+	}
+	_ = child.Process.Kill()
+	_ = child.Wait()
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 1 {
+		t.Fatalf("hook pid %q: %v", data, err)
+	}
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+
+	m := NewWorkspaceManager(root, nil)
+	hooks := map[HookName]string{HookAfterCreate: "echo ran >>created"}
+	ws, err := m.Ensure(t.Context(), "k", hooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(ws.Dir, "self")); !ws.IsNew || !os.IsNotExist(err) {
+		t.Fatalf("half-created workspace reused: new %v, leftover %v", ws.IsNew, err)
+	}
+	if ws, err = m.Ensure(t.Context(), "k", hooks); err != nil || ws.IsNew {
+		t.Fatalf("finished workspace not reused: %+v, %v", ws, err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(ws.Dir, "created")); string(data) != "ran\n" { //nolint:gosec // G304: test file
+		t.Fatalf("after_create runs = %q", data)
+	}
+}
+
+// TestUndeletableWorkspaceIsNotReused leaves a read-only directory, such as a
+// Go module cache, in a workspace that has to be deleted.
+func TestUndeletableWorkspaceIsNotReused(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can delete anything")
+	}
+	const lock = "mkdir ro && touch ro/file && chmod 555 ro"
+	tests := map[string]func(*WorkspaceManager) error{
+		"failed creation": func(m *WorkspaceManager) error {
+			_, err := m.Ensure(t.Context(), "k", map[HookName]string{HookAfterCreate: lock + "; exit 1"})
+			return err
+		},
+		"removal": func(m *WorkspaceManager) error {
+			if _, err := m.Ensure(t.Context(), "k", map[HookName]string{HookAfterCreate: lock}); err != nil {
+				t.Fatal(err)
+			}
+			return m.Remove(t.Context(), "k", nil)
+		},
+	}
+	for name, leave := range tests {
+		t.Run(name, func(t *testing.T) {
+			m := NewWorkspaceManager(t.TempDir(), nil)
+			ro := filepath.Join(m.Root, "k", "ro")
+			t.Cleanup(func() { _ = os.Chmod(ro, 0o700) }) //nolint:gosec // G302: a directory
+			if err := leave(m); err == nil {
+				t.Fatal("deleting the workspace should have failed")
+			}
+			hooks := map[HookName]string{HookAfterCreate: "touch fresh"}
+			if ws, err := m.Ensure(t.Context(), "k", hooks); err == nil {
+				t.Fatalf("leftover workspace handed out: %+v", ws)
+			}
+			if err := os.Chmod(ro, 0o700); err != nil { //nolint:gosec // G302: a directory
+				t.Fatal(err)
+			}
+			ws, err := m.Ensure(t.Context(), "k", hooks)
+			if err != nil || !ws.IsNew {
+				t.Fatalf("after the obstacle is gone: %+v, %v", ws, err)
+			}
+			if _, err := os.Stat(filepath.Join(ws.Dir, "fresh")); err != nil {
+				t.Fatal("after_create did not run again")
+			}
+		})
 	}
 }

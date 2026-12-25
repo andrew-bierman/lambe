@@ -56,6 +56,11 @@ const (
 	scriptStatsBurst = "stats-burst"
 	// scriptDeaf stops reading stdin after the get_state handshake.
 	scriptDeaf = "deaf"
+	// scriptGarbage prints lines that are not JSON until killed.
+	scriptGarbage = "garbage"
+	// scriptBacklogExit writes more events than the driver's event stream
+	// buffers, settles, and exits at once.
+	scriptBacklogExit = "backlog-exit"
 	// stepsPrefix marks a script given as steps; see runSteps.
 	stepsPrefix = "steps:"
 	// quietToolRuntime is how long the fake tool runs without any output.
@@ -310,6 +315,17 @@ func scriptEvents(script string) {
 		for {
 			event("message_update", nil)
 		}
+	case scriptGarbage:
+		for {
+			fmt.Println("warning: something is wrong")
+			time.Sleep(20 * time.Millisecond)
+		}
+	case scriptBacklogExit:
+		for range 1100 {
+			event("message_update", nil)
+		}
+		event("agent_settled", map[string]any{"aborted": false})
+		os.Exit(0)
 	case scriptSilentAck:
 		// Acked the prompt above, then goes silent forever.
 		blockForever()

@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -25,7 +24,7 @@ type toastExpiredMsg struct{ seq int }
 // showToast replaces the current toast. Pending toasts never expire by
 // themselves; the command that finishes the operation replaces them.
 func (m *Model) showToast(text string, isErr, pending bool) tea.Cmd {
-	text = strings.Join(strings.Fields(ansi.Strip(text)), " ")
+	text = oneLine(text)
 	m.toastSeq++
 	t := toast{text: text, err: isErr, seq: m.toastSeq}
 	if pending {
