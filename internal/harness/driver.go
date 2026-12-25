@@ -11,6 +11,9 @@ package harness
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"os/exec"
 	"time"
 )
 
@@ -334,6 +337,17 @@ func (o Outcome) RunError() error {
 		// Supervision outcomes: values, not errors.
 	}
 	return nil
+}
+
+// WithExit adds a failed agent process's exit status to err, so a caller can
+// tell why the process ended. It returns err unchanged when exit carries no
+// status, as for a process killed by a signal, or err already has one.
+func WithExit(err, exit error) error {
+	var status *exec.ExitError
+	if err == nil || errors.As(err, &status) || !errors.As(exit, &status) || status.ExitCode() < 0 {
+		return err
+	}
+	return fmt.Errorf("%w (%w)", err, exit)
 }
 
 // Emit delivers one typed event on the stream unless closed closes first,

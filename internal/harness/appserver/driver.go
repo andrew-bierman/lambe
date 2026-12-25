@@ -33,6 +33,9 @@ type Options struct {
 	Argv []string
 	// Dir is the working directory and the sandbox's workspace.
 	Dir string
+	// CWD is the workspace path reported to the agent when it differs from
+	// Dir, because Argv runs the agent on another host. Empty means Dir.
+	CWD string
 	// Env is the child process environment.
 	Env []string
 	// Stderr receives diagnostics, separate from JSONL protocol stdout.
@@ -104,6 +107,9 @@ func New(opts Options) (*Driver, error) {
 		return nil, err
 	}
 	opts.Dir = dir
+	if opts.CWD == "" {
+		opts.CWD = dir
+	}
 	if len(opts.ApprovalPolicy) == 0 {
 		opts.ApprovalPolicy = json.RawMessage(`"never"`)
 	}
@@ -112,7 +118,7 @@ func New(opts Options) (*Driver, error) {
 	}
 	if len(opts.TurnSandboxPolicy) == 0 && opts.ThreadSandbox == "" {
 		opts.TurnSandboxPolicy, err = json.Marshal(workspaceSandbox{
-			Type: "workspaceWrite", WritableRoots: []string{dir}, ExcludeSlashTmp: true, ExcludeTmpdirEnvVar: true,
+			Type: "workspaceWrite", WritableRoots: []string{opts.CWD}, ExcludeSlashTmp: true, ExcludeTmpdirEnvVar: true,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("encode app-server sandbox: %w", err)
@@ -192,7 +198,14 @@ func (d *Driver) start(ctx context.Context) error {
 	if err != nil {
 		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer cancel()
-		return errors.Join(err, c.close(closeCtx))
+		disconnected := errors.Is(err, errDisconnected) || errors.Is(err, syscall.EPIPE)
+		if cerr := c.close(closeCtx); cerr != nil {
+			return errors.Join(err, cerr)
+		}
+		if disconnected {
+			err = harness.WithExit(err, c.waitErr) // set before close returned
+		}
+		return err
 	}
 	d.mu.Lock()
 	d.client = c
@@ -295,7 +308,7 @@ func (d *Driver) begin(ctx context.Context, text string) (*client, *turn, error)
 	defer cancel()
 	var reply turnResult
 	err := call(ctx, c, "turn/start", startTurnParams{
-		ThreadID: threadID, CWD: d.opts.Dir, Input: userText(text), ApprovalPolicy: d.opts.ApprovalPolicy,
+		ThreadID: threadID, CWD: d.opts.CWD, Input: userText(text), ApprovalPolicy: d.opts.ApprovalPolicy,
 		Sandbox: d.opts.TurnSandboxPolicy,
 	}, &reply)
 
