@@ -377,6 +377,11 @@ func (d *Daemon) Run(ctx context.Context) error {
 
 	trackers, err := d.trackers(runCtx)
 	if err != nil {
+		if runCtx.Err() != nil {
+			// The stop interrupted the open; nothing has been claimed yet.
+			d.log.Info("stopped during startup", "error", err)
+			return nil
+		}
 		return err
 	}
 	primary := trackers[0]

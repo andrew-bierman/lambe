@@ -556,3 +556,37 @@ func TestReloadValidConfigRacesWithBackgroundReaders(t *testing.T) {
 		t.Error("reload did not publish the new config")
 	}
 }
+
+// A stop that arrives while startup is still talking to the tracker is a clean
+// exit: a service manager must not record a failure or restart the daemon.
+func TestRunStoppedDuringStartupExitsCleanly(t *testing.T) {
+	t.Parallel()
+	stateDir, binDir := t.TempDir(), t.TempDir()
+	started := filepath.Join(binDir, "started")
+	bd := filepath.Join(binDir, "bd")
+	script := "#!/bin/sh\n: >\"" + started + "\"\nexec sleep 60\n"
+	if err := os.WriteFile(bd, []byte(script), 0o700); err != nil { // #nosec G306 -- executable test script
+		t.Fatal(err)
+	}
+	cfg := stateAPIConfig(t.TempDir(), true)
+	logs := &syncBuffer{}
+	opts := testDaemonOptions(stateDir, cfg, logs)
+	opts.Wire, opts.BdBin = nil, bd
+	d, err := New(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	runDone := make(chan error, 1)
+	go func() { runDone <- d.Run(ctx) }()
+	eventually(t, 30*time.Second, func() bool { _, err := os.Stat(started); return err == nil })
+	stop()
+	if err := waitRun(t, runDone); err != nil {
+		t.Fatalf("run = %v, want a clean stop", err)
+	}
+	if logIndex(logRecords(logs), "stopped during startup") < 0 {
+		t.Error("the early stop was not logged")
+	}
+	requireLockFree(t, stateDir, cfg)
+}
