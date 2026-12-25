@@ -207,9 +207,9 @@ func (l *Loop) reconcileWorkers(ctx context.Context) {
 			}
 			w.stop = workerClaimLost
 			w.cancel()
-			l.Log.Info("active claim lost; stopping worker", "issue", id)
+			l.issueLog(present[id]).Info("active claim lost; stopping worker")
 		} else if err != nil {
-			l.Log.Warn("active ownership check unavailable; keeping worker", "issue", id, "error", err)
+			l.issueLog(present[id]).Warn("active ownership check unavailable; keeping worker", "error", err)
 		}
 	}
 }

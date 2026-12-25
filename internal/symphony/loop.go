@@ -609,6 +609,16 @@ type Loop struct {
 	wakeups             chan struct{}
 }
 
+// issueLog returns a logger that identifies the issue. The Symphony profile
+// adds the issue_id and issue_identifier fields spec §13.1 requires.
+func (l *Loop) issueLog(issue tracker.Issue) *slog.Logger {
+	log := logging.WithIssue(l.Log, issue.ID)
+	if l.SymphonyProfile {
+		log = log.With("issue_id", issue.ID, "issue_identifier", issue.Identifier)
+	}
+	return log
+}
+
 // NewLoop assembles the loop with spec defaults: dispatch reads the ready
 // front and failure retries cap at five minutes unless configured otherwise.
 func NewLoop(tr tracker.Tracker, loader *Loader, runner AgentRunner, gates GateEvaluator, spaces *WorkspaceManager, log *slog.Logger) *Loop {
@@ -766,7 +776,7 @@ func (l *Loop) serviceRetries(ctx context.Context) error {
 		}
 		present, err := refreshIssueStates(ctx, l.Tracker, []string{r.IssueID})
 		if err != nil {
-			l.Log.Error("retry reconcile failed", "issue", r.IssueID, "error", err)
+			l.issueLog(s.issue).Error("retry reconcile failed", "error", err)
 			l.retries.Add(r)
 			continue
 		}
@@ -803,12 +813,12 @@ func (l *Loop) serviceRetries(ctx context.Context) error {
 		}
 		if err := l.Tracker.Heartbeat(ctx, r.IssueID); err != nil {
 			if errors.Is(err, tracker.ErrNotOwner) {
-				l.Log.Info("retry claim lost, standing down", "issue", r.IssueID)
+				l.issueLog(s.issue).Info("retry claim lost, standing down")
 				l.closeRunnerSession(ctx, r.IssueID)
 				l.progress(s, phaseClaimLost, nil)
 				delete(l.sessions, r.IssueID)
 			} else {
-				l.Log.Error("retry ownership check failed", "issue", r.IssueID, "error", err)
+				l.issueLog(s.issue).Error("retry ownership check failed", "error", err)
 				l.retries.Add(r)
 			}
 			continue
@@ -838,7 +848,7 @@ func (l *Loop) requeueNoSlots(s *session, retry Retry) {
 		retry.At = time.Now().Add(l.ContinuationDelay)
 		retry.Error = "no available orchestrator slots"
 		if err := l.saveCheckpoint(s, checkpointRetry, &retry); err != nil {
-			l.Log.Warn("persist capacity retry", "issue", retry.IssueID, "error", err)
+			l.issueLog(s.issue).Warn("persist capacity retry", "error", err)
 		}
 	}
 	l.retries.Add(retry)
@@ -945,14 +955,14 @@ func (l *Loop) dispatch(ctx context.Context) error {
 		if s.wf == wf && l.PrepareWorkflow != nil {
 			prepared, err := l.PrepareWorkflow(routeLabel, *wf)
 			if err != nil {
-				l.Log.Error("cannot prepare workflow; skipping claim", "issue", issue.ID, "error", err)
+				l.issueLog(issue).Error("cannot prepare workflow; skipping claim", "error", err)
 				continue
 			}
 			s.wf = &prepared
 		}
 		// Not reported as progress: the issue may still go to another supervisor.
 		if err := l.persistCheckpoint(s, checkpointClaiming, &Retry{IssueID: issue.ID, Kind: kind, At: time.Now()}); err != nil {
-			l.Log.Error("cannot persist prospective claim", "issue", issue.ID, "error", err)
+			l.issueLog(issue).Error("cannot persist prospective claim", "error", err)
 			continue
 		}
 		claimed, err := l.Tracker.Claim(ctx, issue.ID)
@@ -963,7 +973,7 @@ func (l *Loop) dispatch(ctx context.Context) error {
 			// One poisoned issue must not starve the rest of the
 			// dispatch front: log it and move on. Only a failure of
 			// the Dispatchable read itself aborts the tick.
-			logging.WithIssue(l.Log, issue.ID).Error("claim failed, continuing with remaining issues", "category", "dispatch", "error", err)
+			l.issueLog(issue).Error("claim failed, continuing with remaining issues", "category", "dispatch", "error", err)
 			if l.CheckpointDir != "" && l.recoveryActor != "" {
 				// The claim may have been recorded before the error (a
 				// timeout, for example), and a claimed issue never returns
@@ -1004,7 +1014,7 @@ func (l *Loop) dispatch(ctx context.Context) error {
 		}
 		l.progress(s, string(checkpointClaiming), nil)
 		l.sessions[claimed.ID] = s
-		l.Log.Info("issue claimed", "issue", claimed.ID, "revision", s.wf.Revision)
+		l.issueLog(claimed).Info("issue claimed", "revision", s.wf.Revision)
 		slot.handOff()
 		l.start(ctx, s, kind)
 	}
@@ -1160,10 +1170,7 @@ func hasLabels(issueLabels []string, required map[string]bool) bool {
 // reconcile-or-gate, continuation guidance on the same thread.
 func (w *worker) runAttempt(ctx, daemonCtx context.Context, s *session, nextAttempt bool) {
 	l := w.loop
-	log := logging.WithIssue(l.Log, s.issue.ID)
-	if l.SymphonyProfile {
-		log = log.With("issue_id", s.issue.ID, "issue_identifier", s.issue.Identifier)
-	}
+	log := l.issueLog(s.issue)
 	if nextAttempt {
 		// Retire the previous process before its binding ceases to be the latest attempt.
 		if s.attempt > 0 {
@@ -1188,7 +1195,7 @@ func (w *worker) runAttempt(ctx, daemonCtx context.Context, s *session, nextAtte
 		// Another harness cannot continue the previous one's conversation.
 		s.turn = 0
 	}
-	spaces := l.workspaceManager(wf)
+	spaces := l.workspaceManager(wf, log)
 	if err := l.saveCheckpoint(s, checkpointPreparing, &Retry{IssueID: s.issue.ID, Kind: RetryContinuation, At: time.Now()}); err != nil {
 		log.Error("cannot persist attempt before hooks", "error", err)
 		w.schedule(s, RetryContinuation, l.ContinuationDelay)
@@ -1259,7 +1266,7 @@ func (w *worker) runAttempt(ctx, daemonCtx context.Context, s *session, nextAtte
 func (w *worker) runTurn(ctx, daemonCtx context.Context, s *session, ws *Workspace, log *slog.Logger) bool {
 	l := w.loop
 	wf := s.wf
-	spaces := l.workspaceManager(wf)
+	spaces := l.workspaceManager(wf, log)
 	prompt, err := l.turnPrompt(s)
 	if err != nil {
 		log.Error("prompt render failed", "error", err)
@@ -1419,10 +1426,10 @@ func (l *Loop) terminal(ctx context.Context, s *session, reason string) {
 
 func (l *Loop) cleanup(ctx context.Context, s *session, reason string) {
 	l.progress(s, "stopped: "+reason, nil)
-	log := logging.WithIssue(l.Log, s.issue.ID)
+	log := l.issueLog(s.issue)
 	log.Info("run terminal", "reason", reason)
 	l.closeRunnerSession(ctx, s.issue.ID)
-	spaces := l.workspaceManager(s.wf)
+	spaces := l.workspaceManager(s.wf, log)
 	if err := spaces.Remove(ctx, s.key, s.wf.Hooks); err != nil {
 		log.Error("terminal workspace cleanup failed", "error", err)
 	}
@@ -1431,8 +1438,11 @@ func (l *Loop) cleanup(ctx context.Context, s *session, reason string) {
 	}
 }
 
-func (l *Loop) workspaceManager(wf *Workflow) WorkspaceManager {
+// workspaceManager applies the workflow's hook timeout and reports hook
+// failures through log, which identifies the issue.
+func (l *Loop) workspaceManager(wf *Workflow, log *slog.Logger) WorkspaceManager {
 	spaces := *l.Spaces
+	spaces.Log = log
 	if wf.HookTimeout > 0 {
 		spaces.HookTimeout = wf.HookTimeout
 	}
@@ -1444,7 +1454,7 @@ func (l *Loop) workspaceManager(wf *Workflow) WorkspaceManager {
 func (l *Loop) releaseSession(ctx context.Context, s *session, reason string) bool {
 	l.closeRunnerSession(ctx, s.issue.ID)
 	if err := l.Tracker.Release(ctx, s.issue.ID); err != nil && !errors.Is(err, tracker.ErrNotOwner) {
-		l.Log.Warn("claim release failed; preserving continuation", "issue", s.issue.ID, "error", err)
+		l.issueLog(s.issue).Warn("claim release failed; preserving continuation", "error", err)
 		return false
 	}
 	l.progress(s, "stopped: "+reason, nil)
@@ -1493,7 +1503,7 @@ func (w *worker) enqueue(s *session, kind RetryKind, delay time.Duration, reason
 		phase = checkpointInterrupted
 	}
 	if err := w.loop.saveCheckpoint(s, phase, w.retry); err != nil {
-		w.loop.Log.Error("persist pending retry", "issue", s.issue.ID, "error", err)
+		w.loop.issueLog(s.issue).Error("persist pending retry", "error", err)
 	}
 }
 
