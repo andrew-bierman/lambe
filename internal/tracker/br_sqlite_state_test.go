@@ -1,6 +1,7 @@
 package tracker_test
 
 import (
+	"errors"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -77,5 +78,40 @@ with sqlite3.connect(sys.argv[1]) as c: c.execute("UPDATE issues SET status='ope
 	}
 	if _, err := c.Claim(t.Context(), issue.ID); err != nil {
 		t.Fatalf("claim: %v", err)
+	}
+}
+
+// TestBrSQLiteNeedsHumanLeavesOthersIssuesAlone covers a gate that finishes
+// after Lambe lost the issue to a peer or to a person closing it.
+func TestBrSQLiteNeedsHumanLeavesOthersIssuesAlone(t *testing.T) {
+	t.Parallel()
+	stale, db := brSQLite(t)
+	script, err := filepath.Abs("../../adapters/br-sqlite/lambe-br-sqlite")
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := tracker.NewCommand([]string{script, "--db", db}, t.TempDir(), "lambe@peer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []tracker.Status{tracker.StatusInProgress, tracker.StatusClosed} {
+		issue, err := peer.CreateTask(t.Context(), "lost", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := peer.Claim(t.Context(), issue.ID); err != nil {
+			t.Fatal(err)
+		}
+		if want == tracker.StatusClosed {
+			if err := peer.Close(t.Context(), issue.ID, "lambe@peer", "done"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := stale.NeedsHuman(t.Context(), issue.ID, "attempt cap", "FAIL"); !errors.Is(err, tracker.ErrNotOwner) {
+			t.Errorf("escalating a peer's %s issue = %v, want ErrNotOwner", want, err)
+		}
+		if got, err := peer.IssueStatus(t.Context(), issue.ID); err != nil || got != want {
+			t.Errorf("status = %s, %v, want %s", got, err, want)
+		}
 	}
 }

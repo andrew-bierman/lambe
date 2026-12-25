@@ -999,14 +999,17 @@ def handle_needs_human(conn: sqlite3.Connection, actor: str, params: dict) -> di
     now = now_rfc3339()
     conn.execute("BEGIN IMMEDIATE")
     try:
-        cur = conn.execute(
+        row = conn.execute("SELECT status, assignee FROM issues WHERE id=?", (iid,)).fetchone()
+        if row is None:
+            raise AdapterErr("not_found", f"issue {iid} not found")
+        if row["status"] in ("closed", "tombstone") or (row["assignee"] or "") not in ("", actor):
+            raise AdapterErr("not_owner", f"issue {iid} is {row['status']}, held by {row['assignee'] or 'nobody'}")
+        conn.execute(
             # Lambe gives up its claim here: an assigned issue is never
             # dispatched, so keeping the owner would strand a reopened one.
             "UPDATE issues SET status='needs-human', assignee='', updated_at=?, closed_at=NULL WHERE id=?",
             (now, iid),
         )
-        if cur.rowcount == 0:
-            raise AdapterErr("not_found", f"issue {iid} not found")
         conn.execute("DELETE FROM lambe_leases WHERE issue_id=?", (iid,))
         conn.execute(
             "INSERT OR REPLACE INTO lambe_metadata(issue_id, key, value) VALUES (?, 'lambe_needs_human_reason', ?)",
