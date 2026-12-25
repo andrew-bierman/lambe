@@ -25,6 +25,9 @@
 // Protocols named in LAMBE_FAKE_LIMITED report an exhausted quota instead, and
 // every message appends "protocol model $LAMBE_FAKE_EXTRA" to runs.log.
 //
+// With LAMBE_FAKE_SAVE=DUR it takes DUR after stdin closes to write "saved" to
+// LAMBE_FAKE_DIR, like a CLI that finishes its transcript before exiting.
+//
 // Conversations are files in LAMBE_FAKE_DIR, so resuming one that was never
 // saved fails the way the real CLIs fail.
 package main
@@ -110,6 +113,12 @@ func main() {
 			next := c.pending[0]
 			c.pending = c.pending[1:]
 			c.turn(next)
+		}
+	}
+	if grace, err := time.ParseDuration(os.Getenv("LAMBE_FAKE_SAVE")); err == nil {
+		time.Sleep(grace)
+		if err := os.WriteFile(filepath.Join(c.dir, "saved"), nil, 0o600); err != nil {
+			fail(err.Error())
 		}
 	}
 	if os.Getenv("LAMBE_FAKE_SURVIVE") == "1" {

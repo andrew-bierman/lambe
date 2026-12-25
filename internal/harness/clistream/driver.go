@@ -600,7 +600,9 @@ func (d *Driver) expire(p *process, t *turn, reason proc.ExpiryReason) {
 	_ = proc.Kill(p.pgid, syscall.SIGTERM)
 }
 
-// stopIfCurrent shuts p down unless it was already replaced.
+// stopIfCurrent shuts p down unless it was already replaced. The agent gets its
+// exit grace even when ctx is done: a cancelled turn must still be able to save
+// its conversation and stop its tools.
 func (d *Driver) stopIfCurrent(ctx context.Context, p *process) {
 	d.lifecycle.Lock()
 	defer d.lifecycle.Unlock()
@@ -608,7 +610,7 @@ func (d *Driver) stopIfCurrent(ctx context.Context, p *process) {
 	current := d.process == p
 	d.mu.Unlock()
 	if current {
-		_ = d.stopProcess(ctx)
+		_ = d.stopProcess(context.WithoutCancel(ctx))
 	}
 }
 
