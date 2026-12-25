@@ -20,6 +20,10 @@ const remoteStopTimeout = 30 * time.Second
 // own overall bound; recovery stops whatever this misses.
 const remoteShutdownStop = 3 * time.Second
 
+// remoteShutdownCleanup is how long removing a finished run's workspace may
+// continue after shutdown begins.
+const remoteShutdownCleanup = 10 * time.Second
+
 // HookTimeoutSetter is the optional Workspaces seam for a workflow's own hook
 // timeout, which otherwise applies only to local workspaces.
 type HookTimeoutSetter interface {
@@ -95,6 +99,24 @@ func boundRemote(ctx context.Context, limit time.Duration) (context.Context, con
 		limit = min(limit, time.Until(deadline)/2)
 	}
 	return context.WithTimeout(ctx, limit)
+}
+
+// outlive returns a context that ends grace after ctx does.
+func outlive(ctx context.Context, grace time.Duration) (context.Context, context.CancelFunc) {
+	longer, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() {
+		timer := time.NewTimer(grace)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			cancel()
+		case <-longer.Done():
+		}
+	})
+	return longer, func() {
+		stop()
+		cancel()
+	}
 }
 
 // stopRemoteAgent ends any agent left on the session's worker host. It is a

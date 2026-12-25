@@ -1523,6 +1523,13 @@ func (l *Loop) terminal(ctx context.Context, s *session, reason string) {
 }
 
 func (l *Loop) cleanup(ctx context.Context, s *session, reason string) {
+	if s.host != LocalHost {
+		// Callers remove the checkpoint next, so nothing would retry an
+		// interrupted cleanup. Local removal does not stop for ctx either.
+		var cancel context.CancelFunc
+		ctx, cancel = outlive(ctx, remoteShutdownCleanup)
+		defer cancel()
+	}
 	l.progress(s, "stopped: "+reason, nil)
 	log := l.issueLog(s.issue)
 	log.Info("run terminal", "reason", reason)
