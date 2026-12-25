@@ -1,6 +1,8 @@
 package acp
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -243,6 +245,77 @@ func (g *gatedReader) Read(p []byte) (int, error) {
 	return g.r.Read(p)
 }
 
+// maxMessageBytes bounds one inbound message, as the SDK does.
+const maxMessageBytes = 10 << 20
+
+// updateReader handles session/update notifications itself and passes every
+// other message on to the SDK. The SDK queues notifications and drops the
+// connection when 1024 are waiting, which a burst of message chunks or a
+// replayed history exceeds. Handling them while reading makes a fast agent
+// wait on its pipe instead, and keeps each update ahead of the response that
+// follows it.
+type updateReader struct {
+	lines *bufio.Scanner
+	sink  inbound
+	log   *slog.Logger
+	rest  []byte // the part of the current message not yet passed on
+}
+
+func newUpdateReader(r io.Reader, sink inbound, log *slog.Logger) *updateReader {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	lines := bufio.NewScanner(r)
+	lines.Buffer(make([]byte, 0, 64<<10), maxMessageBytes)
+	return &updateReader{lines: lines, sink: sink, log: log}
+}
+
+// Read implements io.Reader.
+func (u *updateReader) Read(p []byte) (int, error) {
+	for len(u.rest) == 0 {
+		if !u.lines.Scan() {
+			if err := u.lines.Err(); err != nil {
+				return 0, err
+			}
+			return 0, io.EOF
+		}
+		if line := u.lines.Bytes(); !u.handle(line) {
+			u.rest = append(append(u.rest, line...), '\n')
+		}
+	}
+	n := copy(p, u.rest)
+	if u.rest = u.rest[n:]; len(u.rest) == 0 {
+		u.rest = nil
+	}
+	return n, nil
+}
+
+// handle delivers line to the sink if it is a session/update notification.
+func (u *updateReader) handle(line []byte) bool {
+	if !bytes.Contains(line, []byte(acpsdk.ClientMethodSessionUpdate)) {
+		return false
+	}
+	var msg struct {
+		ID     json.RawMessage `json:"id"`
+		Method string          `json:"method"`
+		Params json.RawMessage `json:"params"`
+	}
+	if json.Unmarshal(line, &msg) != nil || msg.Method != acpsdk.ClientMethodSessionUpdate || len(msg.ID) > 0 {
+		return false
+	}
+	var n acpsdk.SessionNotification
+	err := json.Unmarshal(msg.Params, &n)
+	if err == nil {
+		err = n.Validate()
+	}
+	if err != nil {
+		u.log.Error("ignored invalid session/update", "err", err)
+		return true
+	}
+	u.sink.handleUpdate(n)
+	return true
+}
+
 // clientCallbacks implements the acp-go-sdk Client interface: every request
 // the agent sends to its client lands here.
 //
@@ -359,7 +432,7 @@ func startClient(opts clientOptions, sink inbound) (*client, error) {
 	if opts.OnActivity != nil {
 		out = &activityReader{r: out, onActivity: opts.OnActivity}
 	}
-	conn := acpsdk.NewClientSideConnection(cbs, p.stdin, out)
+	conn := acpsdk.NewClientSideConnection(cbs, p.stdin, newUpdateReader(out, sink, opts.Logger))
 	if opts.Logger != nil {
 		conn.SetLogger(opts.Logger)
 	}

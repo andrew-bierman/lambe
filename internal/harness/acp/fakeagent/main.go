@@ -31,6 +31,8 @@
 //	chatty          streams message chunks for 3s, then ends the turn
 //	crash           exits with status 3 instead of answering the prompt
 //	close-stdout    closes stdout instead of answering and keeps running
+//	burst           writes 20000 message chunks at once, then ends the turn
+//	resume-burst    like work, but session/load replays such a burst first
 package main
 
 import (
@@ -70,6 +72,14 @@ func main() {
 		// orphan reconciliation.
 		time.Sleep(time.Minute)
 	}
+}
+
+// writeBurst writes 20000 one-character message chunks as fast as the pipe
+// takes them, the way agents replay a long history.
+func writeBurst(sessionID acpsdk.SessionId) error {
+	line := fmt.Sprintf(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":%q,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"x"}}}}`+"\n", sessionID)
+	_, err := os.Stdout.WriteString(strings.Repeat(line, 20000))
+	return err
 }
 
 // currentConn is the agent-side connection, set once in main so turn
@@ -221,6 +231,11 @@ func (a *fakeAgent) Prompt(ctx context.Context, p acpsdk.PromptRequest) (acpsdk.
 		_ = os.Stdout.Close()
 		time.Sleep(time.Minute)
 		return acpsdk.PromptResponse{}, nil
+	case "burst":
+		if err := writeBurst(p.SessionId); err != nil {
+			return acpsdk.PromptResponse{}, err
+		}
+		return acpsdk.PromptResponse{StopReason: acpsdk.StopReasonEndTurn}, nil
 	case "silent":
 		<-make(chan struct{}) // never answer; only the watchdog ends this
 		return acpsdk.PromptResponse{}, nil
@@ -450,6 +465,9 @@ func (a *fakeAgent) LoadSession(ctx context.Context, p acpsdk.LoadSessionRequest
 			}
 		}
 		return acpsdk.LoadSessionResponse{}, nil
+	case "resume-burst":
+		a.sessions[string(p.SessionId)] = "work"
+		return acpsdk.LoadSessionResponse{}, writeBurst(p.SessionId)
 	case "resume-stop-die":
 		a.sessions[string(p.SessionId)] = a.behavior
 		return acpsdk.LoadSessionResponse{}, nil
