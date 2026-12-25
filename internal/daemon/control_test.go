@@ -271,6 +271,12 @@ func TestControlAdapterSpawnUsesTheRealIssue(t *testing.T) {
 	if err != nil || len(issues) != 1 || issues[0].ID != "q-sp1" {
 		t.Errorf("open issues = %+v, %v; want only q-sp1", issues, err)
 	}
+	// The first line becomes the title, which bd limits.
+	for id, prompt := range map[string]string{"long": strings.Repeat("a", 501), "wide": strings.Repeat("é", 501)} {
+		if _, err := ctl.SpawnRun(ctx, mcp.RunSpec{IssueID: id, Prompt: prompt}); err != nil {
+			t.Errorf("spawn with a %d-byte first line: %.200v", len(prompt), err)
+		}
+	}
 }
 
 // Nothing here can stop a run that has no process recorded: its issue is open

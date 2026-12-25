@@ -111,7 +111,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `lambe tui` always exits on `SIGTERM` or `SIGINT`; it could hang with the terminal in raw mode. Ctrl-C in an editor or shell opened from it no longer closes the dashboard.
 - Commands no longer query the terminal's colors at startup, which stalled every command for five seconds on terminals that do not answer.
 - `lambe global` reads queues larger than 1 MiB, such as stores with thousands of blocked tasks.
-- `lambe mcp` exits 0 when `SIGTERM` or `SIGINT` stops it. `lambe_spawn` returns the tracker's real issue ID and uses an existing issue instead of creating a duplicate, and `lambe_cancel` fails when it has no process to stop instead of reporting the run as canceled.
+- `lambe mcp` exits 0 when `SIGTERM` or `SIGINT` stops it. `lambe_spawn` returns the tracker's real issue ID and uses an existing issue instead of creating a duplicate, a prompt with a very long first line no longer makes it fail, and `lambe_cancel` fails when it has no process to stop instead of reporting the run as canceled.
 - `lambe enqueue`, the enqueue API and the dashboard's Move use the completion gates that override files set, and `lambe doctor` counts them. `lambe enqueue` shows the harness that will run, and fails when another client gave the task a different workflow at the same time.
 - An `--override` with a mapping no longer discards earlier flags for the same section.
 - Configuration that was silently ignored is now an error: a second YAML document in a config file, a user config that is a dangling symlink, and `lambe init --project` in the home directory. A `supervisor.tick_seconds` too large to represent is rejected instead of crashing the daemon.

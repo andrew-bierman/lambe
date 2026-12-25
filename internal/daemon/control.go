@@ -167,5 +167,11 @@ func (a *ControlAdapter) ListRuns(context.Context) ([]mcp.RunInfo, error) {
 // firstLine reduces a prompt to its first line for an issue title.
 func firstLine(s string) string {
 	line, _, _ := strings.Cut(s, "\n")
-	return line
+	if len(line) <= maxTitleBytes {
+		return line
+	}
+	return strings.ToValidUTF8(line[:maxTitleBytes-len("…")], "") + "…"
 }
+
+// maxTitleBytes is the longest issue title bd accepts.
+const maxTitleBytes = 500
