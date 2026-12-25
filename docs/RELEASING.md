@@ -59,7 +59,14 @@ remove in a later minor release and list it under "Removed".
    new `## [X.Y.Z] - YYYY-MM-DD` section (Added / Changed / Deprecated /
    Removed / Fixed, plain language), leave a fresh `[Unreleased]`, and update
    the compare links at the bottom of `CHANGELOG.md`. Merge once CI is green.
-2. **Validate and tag.** From a clean `master` equal to `origin/master`:
+2. **Tag.** Merging that PR is enough: `.github/workflows/auto-release.yml` sees
+   the new version, waits for `ci` and `E2E` to pass on the merged commit,
+   creates the annotated tag, and starts `release.yml` on it with `publish=true`.
+   If CI fails, fix or rerun it, then rerun the failed `auto-release` job. To
+   release the top `CHANGELOG.md` version by hand when it has no tag, run
+   `gh workflow run auto-release.yml`.
+
+   Tagging by hand still works, from a clean `master` equal to `origin/master`:
    ```sh
    scripts/release.sh X.Y.Z          # dry run: checks tree, branch, changelog, CI
    scripts/release.sh X.Y.Z --tag    # creates the annotated tag locally
@@ -67,7 +74,7 @@ remove in a later minor release and list it under "Removed".
    ```
    `scripts/release.sh` is a convenience; the checks that matter also run in
    CI. A `v*` tag whose CHANGELOG section is missing fails `ci` and `release`.
-3. **CLI release.** Pushing the tag runs `.github/workflows/release.yml`:
+3. **CLI release.** The tag runs `.github/workflows/release.yml`:
    goreleaser builds linux/darwin x amd64/arm64 archives, `.deb`/`.rpm`/`.apk`
    packages (nfpms), an SBOM per archive (syft), `checksums.txt` with a keyless
    cosign bundle per artifact (`<file>.sigstore.json`, including `checksums.txt`), pushes the Homebrew cask
