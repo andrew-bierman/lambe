@@ -67,6 +67,9 @@ func runEnqueue(args []string, out io.Writer) error {
 		if err := local.AddWorkflowLabel(ctx, id, chosen.Label); err != nil {
 			return err
 		}
+		if err := enqueue.Confirm(ctx, cfg, local, plan); err != nil {
+			return err
+		}
 	}
 	if *asJSON {
 		result := enqueueResult{

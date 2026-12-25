@@ -99,3 +99,23 @@ func TestCLIEnqueueFollowsOverrides(t *testing.T) {
 		t.Errorf("an empty override gate directory was accepted: %q", stdout)
 	}
 }
+
+// Two clients can both see an unlabelled task and add their own workflow. The
+// daemon skips a task with two workflow labels, so the loser must not be told
+// that it was queued.
+func TestCLIEnqueueReportsALostRace(t *testing.T) {
+	s := newCLIStore(t)
+	s.writeGate(t)
+	args := []string{"enqueue", "--config", s.config, "--workflow", "A", "--apply", "T-1"}
+	must(t, os.WriteFile(filepath.Join(s.racing, "b"), nil, 0o600))
+	code, stdout, stderr := cliExecute(args...)
+	if code != exitFailure || stdout != "" || !strings.Contains(stderr, `"lambe:b"`) {
+		t.Errorf("code %d, stdout %q, stderr %q; want a failure naming lambe:b", code, stdout, stderr)
+	}
+	must(t, os.Remove(filepath.Join(s.racing, "b")))
+	must(t, os.Remove(filepath.Join(s.labels, "b")))
+	must(t, os.Remove(filepath.Join(s.labels, "a")))
+	if code, stdout, stderr := cliExecute(args...); code != exitOK || !strings.Contains(stdout, "Queued T-1") {
+		t.Errorf("without a race: code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}

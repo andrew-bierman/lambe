@@ -44,6 +44,24 @@ func PrepareMove(ctx context.Context, cfg *config.Config, tr tracker.Tracker, id
 	return prepare(ctx, cfg, tr, id, name, gates, true)
 }
 
+// Confirm checks, after the workflow label was added, that no other client
+// routed the same task elsewhere in the meantime. Trackers cannot guard the
+// write itself, and the daemon skips a task with several workflow labels.
+func Confirm(ctx context.Context, cfg *config.Config, tr tracker.Tracker, plan Plan) error {
+	issues, err := tr.Dispatchable(ctx, tracker.DispatchQuery{IDs: []string{plan.Issue.ID}, Statuses: []tracker.Status{tracker.StatusOpen}})
+	if err != nil {
+		return fmt.Errorf("task %s was labeled %q, but reading it back failed: %w", plan.Issue.ID, plan.Workflow.Label, err)
+	}
+	for _, issue := range issues { // none: the task was already claimed
+		for _, route := range cfg.Workflows {
+			if route.Label != plan.Workflow.Label && slices.Contains(issue.Labels, route.Label) {
+				return fmt.Errorf("task %s was given workflow label %q at the same time as %q; it is skipped until one of them is removed", issue.ID, route.Label, plan.Workflow.Label)
+			}
+		}
+	}
+	return nil
+}
+
 func prepare(ctx context.Context, cfg *config.Config, tr tracker.Tracker, id, name string, gates []gate.Spec, move bool) (Plan, error) {
 	if id == "" || strings.HasPrefix(id, "-") {
 		return Plan{}, fmt.Errorf("%w: invalid task ID %q", ErrInvalid, id)
