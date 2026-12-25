@@ -17,8 +17,13 @@ live in [docs/SYMPHONY.md](docs/SYMPHONY.md).
 - **Task stores**: Beads (`bd` hub, repo, and in-repo layouts; claim fencing,
   leases, orphan-claim TTL, and `lambe claims`), custom command task-store
   adapters, and `wake_command` event-driven kickoff.
-- **Agent harnesses**: Pi RPC, Codex ACP, Codex app-server, generic ACP agents,
-  and named harness profiles with Git identity overrides.
+- **Multi-store multiplexing**: one daemon supervising many independent stores
+  (`multiplex.enable`) with isolated claims, locks, workspaces, and snapshots,
+  one global worker cap, and change detection that leaves quiet embedded Beads
+  stores without polling subprocesses.
+- **Agent harnesses**: Pi RPC, Codex ACP, Codex app-server, Claude Code,
+  Antigravity (`agy`), generic ACP agents, and named harness profiles with Git
+  identity overrides.
 - **Verified-completion gates**: `shell`, `gh:run`, and `gh:pr` formula gates
   with rejection persistence and escalation to needs-human.
 - **Multiple machines** (unreleased, [docs/MULTI-MACHINE.md](docs/MULTI-MACHINE.md)):
@@ -44,10 +49,10 @@ live in [docs/SYMPHONY.md](docs/SYMPHONY.md).
   on a worker host that returns after failover, worker hosts in `lambe status`
   and the dashboard, worker hosts for `lambe run --symphony`, shared Dolt-server
   mode hardening ([docs/solutions/dolt-server-mode.md](docs/solutions/dolt-server-mode.md)),
-  and multi-store multiplexing for deployments with many independent repo-local
-  stores.
+  and a change signal for multiplexed Dolt-server and command stores, which are
+  still polled with backoff.
 - **Harnesses & provider limits**: additional first-class harness drivers and
-  profiles (such as Claude Code and OpenCode) and limit-classifier tuning on
+  profiles (such as OpenCode) and limit-classifier tuning on
   real traffic.
 - **Beads integration**: `bd`-as-library embedding to remove subprocess
   overhead, and guarded Beads hard-delete once an atomic guarded backend

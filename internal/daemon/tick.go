@@ -232,6 +232,9 @@ type HeartbeatConfig struct {
 	// Orphans lists blocked claims: live work is beaten first, orphans
 	// after it, and lapsed orphans not at all.
 	Orphans *symphony.OrphanRegistry
+	// Idle, when set and true, says no claim needs a heartbeat, so the round
+	// skips its tracker read.
+	Idle func() bool
 	// RoundBound overrides the per-round wall-clock bound; zero uses
 	// heartbeatRoundBound.
 	RoundBound time.Duration
@@ -268,6 +271,9 @@ func RunHeartbeats(ctx context.Context, c HeartbeatConfig) {
 			if next != tick {
 				tick = next
 				ticker.Reset(tick)
+			}
+			if c.Idle != nil && c.Idle() {
+				continue
 			}
 			if skip > 0 {
 				skip--

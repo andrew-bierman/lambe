@@ -129,6 +129,8 @@ For a desktop view of Lambe queues, use [Abacus](https://github.com/andrew-bierm
 | [Pi](https://github.com/badlogic/pi-mono/tree/main/packages/coding-agent) | default | Reopens its saved workspace session after a restart |
 | Codex | `lambe init -harness codex` | Through the [Codex ACP adapter](https://github.com/agentclientprotocol/codex-acp) |
 | Codex app-server | `lambe init --harness codex-app-server` | Direct stdio protocol |
+| Claude Code | `lambe init --harness claude` | Direct stream-json protocol; resumes its saved session |
+| Antigravity | `lambe init --harness agy` | Direct stream-json protocol; resumes its saved conversation |
 | Other ACP agents | `harness: acp` | Named agent or explicit argv, for example OpenCode |
 
 Setup details are in [Agent harnesses](docs/REFERENCE.md#agent-harnesses).

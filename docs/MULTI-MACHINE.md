@@ -27,6 +27,11 @@ proven against an isolated throwaway Dolt server, never a production tracker.
   meaningful on that one server. Do not federate leases across independent
   Dolt remotes; use the shared-server shape instead.
 
+- A daemon with [many stores](OPERATIONS.md#many-stores) claims in each as
+  `<actor>/<store>`, so the same rule holds: keep the base actor distinct per
+  host. Server-mode stores have no local change signal and are polled, at most
+  `multiplex.idle_poll` apart when quiet.
+
 Ownership fences in Lambe (all four are covered by tests below):
 
 1. `bd update --claim` is atomic; the loser gets `tracker.ErrLostRace`.
@@ -89,6 +94,10 @@ worker host it creates the workspace, runs hooks, starts the agent, and runs
 `shell` gates. `gh:run` and `gh:pr` gates query GitHub from the daemon's machine.
 Changing these keys needs a daemon restart. `agent.max_concurrent_agents` still
 caps the total. `lambe run --symphony` does not use worker hosts.
+
+With [many stores](OPERATIONS.md#many-stores) in one daemon, all stores share the
+worker hosts: `max_concurrent`, `local_max_concurrent`, and health checks apply
+once, not per store. Each store gets its own directory below `workspace_root`.
 
 ### Requirements on a worker host
 

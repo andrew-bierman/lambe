@@ -21,6 +21,7 @@ import (
 	"github.com/andrew-bierman/lambe/internal/harness"
 	acpdrv "github.com/andrew-bierman/lambe/internal/harness/acp"
 	"github.com/andrew-bierman/lambe/internal/harness/appserver"
+	"github.com/andrew-bierman/lambe/internal/harness/clistream"
 	pidrv "github.com/andrew-bierman/lambe/internal/harness/pi"
 	"github.com/andrew-bierman/lambe/internal/logging"
 	"github.com/andrew-bierman/lambe/internal/mcp"
@@ -284,7 +285,7 @@ func (r *harnessRunner) RunTurn(ctx context.Context, req symphony.TurnRequest) (
 		// Saved conversations live on the host that held them.
 		backend += "@" + req.Host
 	}
-	foreign := origin != backend || (!isPi && req.ThreadID == sessionIDFor(req.SessionID))
+	foreign := origin != backend || (!isPi && req.ThreadID == r.sessionID(req.SessionID))
 	if foreign && req.ThreadID != "" {
 		if req.Turn > 1 {
 			return symphony.TurnResult{Exit: symphony.TurnFailure}, symphony.ErrRestartFromFullPrompt
@@ -292,7 +293,7 @@ func (r *harnessRunner) RunTurn(ctx context.Context, req symphony.TurnRequest) (
 		logging.Default().Warn("harness or host changed; starting from the full task prompt", "issue", req.SessionID)
 		req.ThreadID = ""
 		if isPi {
-			req.ThreadID = sessionIDFor(req.SessionID) + "-" + rand.Text()
+			req.ThreadID = r.sessionID(req.SessionID) + "-" + rand.Text()
 		}
 	}
 	sd, err := r.open(ctx, req)
@@ -313,7 +314,7 @@ func (r *harnessRunner) RunTurn(ctx context.Context, req symphony.TurnRequest) (
 		_, _ = r.retire(req.SessionID, sd)
 		return symphony.TurnResult{Exit: symphony.TurnFailure}, err
 	}
-	thread := sessionIDFor(req.SessionID)
+	thread := r.sessionID(req.SessionID)
 	if isPi {
 		if req.ThreadID != "" {
 			thread = req.ThreadID
@@ -482,7 +483,14 @@ func deadOutcome(kind harness.OutcomeKind) bool {
 func threadUnavailable(err error) bool {
 	return errors.Is(err, acpdrv.ErrSessionNotFound) ||
 		errors.Is(err, acpdrv.ErrResumeNotSupported) ||
-		errors.Is(err, appserver.ErrThreadUnavailable)
+		errors.Is(err, appserver.ErrThreadUnavailable) ||
+		errors.Is(err, clistream.ErrSessionUnavailable)
+}
+
+// streamProtocols maps driver names to the CLIs driven over stream-json.
+var streamProtocols = map[string]clistream.Protocol{
+	"claude": clistream.ProtocolClaude,
+	"agy":    clistream.ProtocolAgy,
 }
 
 // newDriver constructs the configured harness driver bound to one issue's
@@ -491,7 +499,7 @@ func threadUnavailable(err error) bool {
 // remote agent the process is an ssh client: it keeps the daemon's
 // environment, while the agent's overrides were already sent to its host.
 func (r *harnessRunner) newDriver(req symphony.TurnRequest, agent *remoteAgent) (harness.Driver, error) {
-	sess := sessionIDFor(req.SessionID)
+	sess := r.sessionID(req.SessionID)
 	if req.ThreadID != "" {
 		sess = req.ThreadID
 	}
@@ -540,13 +548,20 @@ func (r *harnessRunner) newDriver(req symphony.TurnRequest, agent *remoteAgent) 
 	if agent != nil {
 		// The executable and its runtime are the worker host's.
 		argv, err = HarnessCommand(cfg)
-		argv, readTimeout = wrap(argv), remoteReadTimeout
+		readTimeout = remoteReadTimeout
 	} else {
 		argv, err = launchCommand(cfg)
 	}
 	if err != nil {
 		return nil, err
 	}
+	if protocol, ok := streamProtocols[profile.Driver]; ok {
+		return clistream.New(clistream.Options{
+			Protocol: protocol, Argv: argv, Wrap: wrap, Dir: dir, Env: env, SessionID: req.ThreadID,
+			Stderr: stderr, Persist: persist, SilenceAfter: silenceTimeout(cfg), MaxRun: turnTimeout(cfg),
+		})
+	}
+	argv = wrap(argv)
 	if profile.Driver == "codex-app-server" {
 		return appserver.New(appserver.Options{
 			Argv: argv, Dir: dir, CWD: cwd, Env: env, ThreadID: req.ThreadID, ReadTimeout: readTimeout,
@@ -723,6 +738,16 @@ func sessionIDFor(issueID string) string {
 	return "lambe-" + issueID
 }
 
+// sessionID is sessionIDFor scoped to a multiplexed store: independent stores
+// can use the same issue ids, and a shared backend session would mix their
+// conversations.
+func (r *harnessRunner) sessionID(issueID string) string {
+	if r.cfg == nil || r.cfg.Store == "" {
+		return sessionIDFor(issueID)
+	}
+	return strings.TrimSuffix(InstanceLockName(r.cfg), ".lock") + "-" + issueID
+}
+
 // gateCheckTimeout is the per-check gate bound: gate.check_timeout when set,
 // otherwise the control timeout (half the silence timeout, floored at a minute).
 func gateCheckTimeout(cfg *config.Config) time.Duration {
@@ -748,6 +773,8 @@ func HarnessCommand(cfg *config.Config) ([]string, error) {
 		return acpdrv.Lookup("codex")
 	case "codex-app-server":
 		return []string{"codex", "app-server"}, nil
+	case "claude", "agy":
+		return []string{profile.Driver}, nil
 	case "acp":
 		agent := cfg.ACP.Agent
 		if agent == "" {
@@ -755,7 +782,7 @@ func HarnessCommand(cfg *config.Config) ([]string, error) {
 		}
 		return acpdrv.Lookup(agent)
 	default:
-		return nil, fmt.Errorf("unknown harness %q; choose pi, codex, acp, or codex-app-server", cfg.Harness)
+		return nil, fmt.Errorf("unknown harness %q; choose pi, codex, acp, codex-app-server, claude, or agy", cfg.Harness)
 	}
 }
 

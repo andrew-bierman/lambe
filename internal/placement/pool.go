@@ -137,9 +137,12 @@ func (p *Pool) find(name string) *host {
 // stays while the host is eligible and reachable, and started work also waits
 // out an outage up to the offline grace.
 func (p *Pool) Reserve(req symphony.HostRequest) (string, error) {
+	return p.reserve(req.Issue.ID, req)
+}
+
+func (p *Pool) reserve(id string, req symphony.HostRequest) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	id := req.Issue.ID
 	if h := p.slots[id]; h != nil {
 		return h.name, nil
 	}
@@ -299,3 +302,33 @@ func (p *Pool) Run(ctx context.Context) {
 		}
 	}
 }
+
+// Scope is one loop's view of a Pool shared by several. Hosts, capacity, and
+// health are common to all of them, while issue ids, which independent task
+// stores may reuse, and workspaces are the loop's own.
+type Scope struct {
+	*Pool
+	name       string
+	workspaces func(host string) (symphony.Workspaces, error)
+}
+
+var _ symphony.HostPool = (*Scope)(nil)
+
+// Scope returns the view for the loop called name, whose workspaces on a host
+// come from the given function instead of Options.Workspaces.
+func (p *Pool) Scope(name string, workspaces func(host string) (symphony.Workspaces, error)) *Scope {
+	return &Scope{Pool: p, name: name, workspaces: workspaces}
+}
+
+func (s *Scope) slot(issueID string) string { return s.name + "\x00" + issueID }
+
+// Reserve implements symphony.HostPool.
+func (s *Scope) Reserve(req symphony.HostRequest) (string, error) {
+	return s.reserve(s.slot(req.Issue.ID), req)
+}
+
+// Release implements symphony.HostPool.
+func (s *Scope) Release(issueID string) { s.Pool.Release(s.slot(issueID)) }
+
+// Workspaces implements symphony.HostPool.
+func (s *Scope) Workspaces(host string) (symphony.Workspaces, error) { return s.workspaces(host) }

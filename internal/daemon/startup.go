@@ -93,6 +93,11 @@ func (d *Daemon) startLoop(runCtx context.Context, primary tracker.Tracker, view
 		b.loadFormulas()
 	}
 	d.loop = b.loop
+	if d.opts.mux != nil {
+		b.loop.Budget = d.opts.mux.budget()
+		d.loaders = append(d.loaders, b.loader)
+		return orphans, nil
+	}
 	go func() {
 		if err := b.loader.Watch(runCtx); err != nil {
 			d.log.Warn("workflow watcher stopped", "error", err)
@@ -142,7 +147,9 @@ func (b *loopBuilder) newLoop() error {
 	workspaceRoot := filepath.Join(d.opts.StateDir, "workspaces")
 	if d.config() != nil && d.config().WorkspaceRoot != "" {
 		workspaceRoot = d.config().WorkspaceRoot
-	} else if b.primaryConfig.Type == "command" {
+	}
+	if d.opts.mux != nil || (d.config().WorkspaceRoot == "" && b.primaryConfig.Type == "command") {
+		// Independent stores can use the same issue ids.
 		workspaceRoot = filepath.Join(workspaceRoot, strings.TrimSuffix(b.lockName, ".lock"))
 	}
 	spaces := symphony.NewWorkspaceManager(workspaceRoot, d.log)
@@ -172,6 +179,10 @@ func (b *loopBuilder) wireRoutes(routes []config.NamedWorkflow) error {
 	l.PrepareWorkflow = b.prepareWorkflow(routes)
 	for label, routeLoader := range l.WorkflowRoutes {
 		if routeLoader == b.loader {
+			continue
+		}
+		if d.opts.mux != nil {
+			d.loaders = append(d.loaders, routeLoader)
 			continue
 		}
 		go func() {

@@ -276,6 +276,36 @@ func TestReserveIsIdempotentAndReleaseFreesOneSlot(t *testing.T) {
 	}
 }
 
+func TestScopesShareCapacityButNotIssues(t *testing.T) {
+	t.Parallel()
+	c := newCluster()
+	p := placement.NewPool(c.options())
+	p.Refresh(t.Context())
+	spaces := func(store string) func(string) (symphony.Workspaces, error) {
+		return func(host string) (symphony.Workspaces, error) { return nil, errors.New(store + " " + host) }
+	}
+	one, two := p.Scope("one", spaces("one")), p.Scope("two", spaces("two"))
+	same := symphony.HostRequest{Issue: issue("same", "lambe/machine:mini")}
+	if host, err := one.Reserve(same); err != nil || host != "mini" {
+		t.Fatalf("first store = %q, %v", host, err)
+	}
+	// One slot: another store's issue with the same id is another run.
+	if _, err := two.Reserve(same); !errors.Is(err, symphony.ErrNoHost) {
+		t.Fatalf("second store on a full host: %v", err)
+	}
+	two.Release("same")
+	if _, err := two.Reserve(same); !errors.Is(err, symphony.ErrNoHost) {
+		t.Fatalf("one store released another's slot: %v", err)
+	}
+	one.Release("same")
+	if host, err := two.Reserve(same); err != nil || host != "mini" {
+		t.Fatalf("second store after release = %q, %v", host, err)
+	}
+	if _, err := two.Workspaces("mini"); err == nil || err.Error() != "two mini" {
+		t.Fatalf("workspaces = %v, want the store's own", err)
+	}
+}
+
 func TestUnprobedHostIsNotUsable(t *testing.T) {
 	t.Parallel()
 	c := newCluster()

@@ -1,12 +1,56 @@
 package daemon
 
 import (
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/andrew-bierman/lambe/internal/config"
 	"github.com/andrew-bierman/lambe/internal/remote"
+	"github.com/andrew-bierman/lambe/internal/tracker"
+	"github.com/andrew-bierman/lambe/internal/worker/sshtest"
 )
+
+// Two stores of one daemon use the same issue id on the same worker host.
+// The host's single slot is shared, their workspaces are not, and the store
+// that waits is not left to its idle poll.
+func TestMuxStoresShareWorkerHosts(t *testing.T) {
+	srv := sshtest.Install(t, "")
+	rig := newMuxRig(t, 2, func(cfg *config.Config) {
+		cfg.Hosts = []config.Host{{
+			Name: "nuc", Transport: remote.KindSSH, Target: "nuc", Worker: true,
+			WorkspaceRoot: "~/ws", MaxConcurrent: 1,
+		}}
+		cfg.Worker = config.Worker{ProbeInterval: time.Minute, ProbeTimeout: 10 * time.Second}
+	})
+	for _, store := range rig.stores {
+		store.add("same")
+	}
+	rig.start(t)
+	eventually(t, 60*time.Second, func() bool {
+		for _, store := range rig.stores {
+			if store.issue("same").Status != tracker.StatusClosed {
+				return false
+			}
+		}
+		return true
+	})
+	rig.runner.mu.Lock()
+	defer rig.runner.mu.Unlock()
+	if rig.runner.peak != 1 || len(rig.runner.workspaces) != 2 {
+		t.Fatalf("peak %d in workspaces %v, want one run at a time in two workspaces", rig.runner.peak, rig.runner.workspaces)
+	}
+	root, err := filepath.EvalSymlinks(srv.Home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for dir := range rig.runner.workspaces {
+		if !strings.HasPrefix(dir, filepath.Join(root, "ws")+"/") {
+			t.Fatalf("workspace %s is not on the worker host", dir)
+		}
+	}
+}
 
 func TestCheckHarnessWithWorkerHosts(t *testing.T) {
 	t.Parallel()

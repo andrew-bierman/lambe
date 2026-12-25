@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"strings"
 
@@ -14,58 +15,98 @@ import (
 	"github.com/andrew-bierman/lambe/internal/worker"
 )
 
-// wireHosts builds the placement pool, routes the runner, gates, and loop
-// through it, and starts its health checks. The first checks finish before it
-// returns, so recovery already knows which hosts answer. The pool also applies
-// lambe/requires: labels when there are no worker hosts.
-func (b *loopBuilder) wireHosts(filtered *FilteredTracker) error {
-	d, cfg := b.d, b.d.config()
-	opts := placement.Options{Machine: d.opts.Machine, Log: d.log}
+// hostPool is the placement pool of one process and the worker hosts it was
+// built from. The stores of a Mux share one, so a host's limits and health
+// checks do not multiply with the number of stores.
+type hostPool struct {
+	*placement.Pool
+	cfg   *config.Config
+	hosts []config.Host
+}
+
+// newHostPool builds the pool. Its worker hosts are unusable until start. With
+// no worker hosts it still applies lambe/requires: labels to this machine.
+func newHostPool(cfg *config.Config, machine string, localOnly bool, log *slog.Logger) (*hostPool, error) {
+	p := &hostPool{cfg: cfg}
+	opts := placement.Options{Machine: machine, Log: log}
 	if cfg != nil {
 		opts.Capabilities, opts.Worker = cfg.Capabilities, cfg.Worker
-		if !d.opts.SymphonyProfile {
-			opts.Hosts = cfg.WorkerHosts()
+		if !localOnly {
+			p.hosts = cfg.WorkerHosts()
 		}
 	}
-	if len(opts.Hosts) == 0 {
+	if len(p.hosts) == 0 {
 		opts.Worker.Local = true
 	}
-
-	hosts := make(map[string]*worker.Host, len(opts.Hosts))
-	for _, h := range opts.Hosts {
-		if h.Name == d.opts.Machine {
-			return fmt.Errorf("worker host %q has this machine's name; rename one of them", h.Name)
-		}
-		transport, err := workerTransport(cfg, h)
-		if err != nil {
-			return fmt.Errorf("worker host %s: %w", h.Name, err)
-		}
-		if hosts[h.Name], err = worker.New(h, worker.Options{Transport: transport, Log: d.log}); err != nil {
-			return err
+	for _, h := range p.hosts {
+		if h.Name == machine {
+			return nil, fmt.Errorf("worker host %q has this machine's name; rename one of them", h.Name)
 		}
 	}
-	lookup := func(name string) (*worker.Host, error) {
+	opts.Hosts, opts.Probe = p.hosts, workerProbe(cfg)
+	p.Pool = placement.NewPool(opts)
+	return p, nil
+}
+
+// start checks every host once, so recovery knows which ones answer, and then
+// keeps checking until ctx ends.
+func (p *hostPool) start(ctx context.Context) {
+	p.Refresh(ctx)
+	go p.Run(ctx)
+}
+
+// connect returns access to every worker host. A non-empty subdir separates
+// workspaces from those of other stores, which can use the same issue ids.
+func (p *hostPool) connect(subdir string, log *slog.Logger) (hostLookup, error) {
+	hosts := make(map[string]*worker.Host, len(p.hosts))
+	for _, h := range p.hosts {
+		transport, err := workerTransport(p.cfg, h)
+		if err != nil {
+			return nil, fmt.Errorf("worker host %s: %w", h.Name, err)
+		}
+		if subdir != "" {
+			h.WorkspaceRoot = strings.TrimRight(h.WorkspaceRoot, "/") + "/" + subdir
+		}
+		if hosts[h.Name], err = worker.New(h, worker.Options{Transport: transport, Log: log}); err != nil {
+			return nil, err
+		}
+	}
+	return func(name string) (*worker.Host, error) {
 		if h, ok := hosts[name]; ok {
 			return h, nil
 		}
 		return nil, fmt.Errorf("worker host %q is not configured", name)
+	}, nil
+}
+
+// wireHosts routes the runner, gates, and loop through the placement pool.
+func (b *loopBuilder) wireHosts(filtered *FilteredTracker) error {
+	d := b.d
+	var pool *hostPool
+	var store, subdir string
+	if d.opts.mux != nil {
+		pool = d.opts.mux.mux.hosts
+		store, subdir = d.opts.mux.name, strings.TrimSuffix(b.lockName, ".lock")
+	} else {
+		var err error
+		if pool, err = newHostPool(d.config(), d.opts.Machine, d.opts.SymphonyProfile, d.log); err != nil {
+			return err
+		}
+		pool.start(b.runCtx)
 	}
-	opts.Workspaces = func(name string) (symphony.Workspaces, error) {
-		h, err := lookup(name)
+	hosts, err := pool.connect(subdir, d.log)
+	if err != nil {
+		return err
+	}
+	b.loop.Hosts = pool.Scope(store, func(name string) (symphony.Workspaces, error) {
+		h, err := hosts(name)
 		if err != nil {
 			return nil, err // not a typed nil in the interface
 		}
 		return h, nil
-	}
-	opts.Probe = workerProbe(cfg)
-
-	pool := placement.NewPool(opts)
-	filtered.Eligible = pool.Eligible
-	d.eligible = pool.Eligible
-	b.loop.Hosts = pool
-	useWorkerHosts(&d.asm, lookup)
-	pool.Refresh(b.runCtx)
-	go pool.Run(b.runCtx)
+	})
+	filtered.Eligible, d.eligible = pool.Eligible, pool.Eligible
+	useWorkerHosts(&d.asm, hosts)
 	return nil
 }
 
@@ -85,6 +126,8 @@ func workerTransport(cfg *config.Config, h config.Host) (remote.Streamer, error)
 func workerProbe(cfg *config.Config) placement.Probe {
 	return placement.SSHProbe(func(h config.Host) (remote.Transport, error) { return workerTransport(cfg, h) })
 }
+
+const hostsNeedRestart = "worker host, worker, or capability changes take effect after a daemon restart"
 
 // hostsChanged reports whether settings the pool reads only at startup
 // differ between two configurations.

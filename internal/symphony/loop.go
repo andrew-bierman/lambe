@@ -601,12 +601,17 @@ type Loop struct {
 	FailureDelay func(attempt int) time.Duration
 	// ContinuationDelay overrides the fixed continuation retry delay.
 	ContinuationDelay time.Duration
-	Log               *slog.Logger
+	// Budget, when set, caps workers across every loop that shares it, on
+	// top of this loop's own workflow limits.
+	Budget WorkerBudget
+	Log    *slog.Logger
 
 	sessions            map[string]*session
 	retries             *Queue
 	active              map[string]*worker
 	pendingClaimRelease *claimRelease
+	starved             bool // the last tick left work for want of a Budget slot
+	awaitingHost        bool // the last dispatch left work for want of a host
 	wakeups             chan struct{}
 }
 
@@ -672,6 +677,7 @@ func (l *Loop) Tick(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	l.starved, l.awaitingHost = false, false
 	l.collect(ctx)
 	l.recoverPending(ctx)
 	l.reconcileWorkers(ctx)
@@ -751,6 +757,8 @@ func (l *Loop) isTemplateID(id string) bool {
 // serviceRetries reconciles due retry entries by ID: terminal issues get
 // terminal cleanup and release; live ones re-enter the run path.
 func (l *Loop) serviceRetries(ctx context.Context) error {
+	slot := slotLease{budget: l.Budget}
+	defer slot.close()
 	for _, r := range l.retries.Due(time.Now()) {
 		if l.active[r.IssueID] != nil {
 			l.retries.Add(r)
@@ -792,6 +800,11 @@ func (l *Loop) serviceRetries(ctx context.Context) error {
 			l.requeueNoSlots(s, r)
 			continue
 		}
+		if !slot.take() {
+			l.starved = true
+			l.requeueNoSlots(s, r)
+			continue
+		}
 		if err := l.Tracker.Heartbeat(ctx, r.IssueID); err != nil {
 			if errors.Is(err, tracker.ErrNotOwner) {
 				l.Log.Info("retry claim lost, standing down", "issue", r.IssueID)
@@ -825,6 +838,7 @@ func (l *Loop) serviceRetries(ctx context.Context) error {
 		if r.Kind == RetryGate {
 			logging.WithIssue(l.Log, s.issue.ID).Info("gate retry, re-evaluating on settled output")
 		}
+		slot.handOff()
 		l.start(ctx, s, r.Kind, host)
 	}
 	return nil
@@ -858,6 +872,8 @@ func (l *Loop) dispatch(ctx context.Context) error {
 		issues = sortIssuesForDispatch(issues, nil)
 	}
 
+	slot := slotLease{budget: l.Budget}
+	defer slot.close()
 	for _, issue := range issues {
 		if l.SymphonyProfile && (issue.ID == "" || issue.Identifier == "" || issue.Title == "" ||
 			l.issueDisposition(issue, true) != issueActive) {
@@ -935,6 +951,10 @@ func (l *Loop) dispatch(ctx context.Context) error {
 				continue
 			}
 		}
+		if !slot.take() {
+			l.starved = true
+			break
+		}
 		if s.wf == wf && l.PrepareWorkflow != nil {
 			prepared, err := l.PrepareWorkflow(routeLabel, *wf)
 			if err != nil {
@@ -943,7 +963,7 @@ func (l *Loop) dispatch(ctx context.Context) error {
 			}
 			s.wf = &prepared
 		}
-		if err := l.claimAndStart(ctx, issue, s, wf, kind, routeLabel, previous); err != nil {
+		if err := l.claimAndStart(ctx, issue, s, wf, kind, routeLabel, previous, &slot); err != nil {
 			return err
 		}
 	}
@@ -953,9 +973,10 @@ func (l *Loop) dispatch(ctx context.Context) error {
 // claimAndStart reserves a host for one dispatchable issue, claims it, and
 // starts its worker. The reservation is dropped unless the worker starts. An
 // error aborts the dispatch pass; an issue that merely cannot start does not.
-func (l *Loop) claimAndStart(ctx context.Context, issue tracker.Issue, s *session, wf *Workflow, kind RetryKind, routeLabel string, previous *checkpoint) error {
+func (l *Loop) claimAndStart(ctx context.Context, issue tracker.Issue, s *session, wf *Workflow, kind RetryKind, routeLabel string, previous *checkpoint, slot *slotLease) error {
 	host, err := l.reserve(s, issue)
 	if err != nil {
+		l.awaitingHost = true
 		l.Log.Debug("dispatch skip: no host", "issue", issue.ID, "reason", err)
 		return nil
 	}
@@ -1009,6 +1030,7 @@ func (l *Loop) claimAndStart(ctx context.Context, issue tracker.Issue, s *sessio
 	}
 	l.sessions[claimed.ID] = s
 	l.Log.Info("issue claimed", "issue", claimed.ID, "revision", s.wf.Revision)
+	slot.handOff()
 	l.start(ctx, s, kind, host)
 	return nil
 }

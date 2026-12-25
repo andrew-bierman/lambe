@@ -23,12 +23,17 @@ import (
 	"github.com/andrew-bierman/lambe/internal/worker/sshtest"
 )
 
-// fakeRemoteAgent speaks just enough of all three protocols. It exists only
+// fakeRemoteAgent speaks just enough of every protocol. It exists only
 // on the fake remote host, so a local launch or lookup of it fails.
 const fakeRemoteAgent = `#!/bin/sh
 echo $$ >>pids
 env >env
 [ ! -e die ] || { rm die; exit 255; }
+sid=$(printf '%s\n' "$*" | sed -n -E 's/.*--(session-id|resume|conversation)[ =]([^ ]*).*/\2/p')
+case " $* " in
+*" -p "*) ;;
+*" --input-format "*) sid=${sid:-s}; echo '{"event":"init","conversation_id":"'"$sid"'","init":{"model":"fake"}}' ;;
+esac
 while IFS= read -r line; do
 	printf '%s\n' "$line" >>received
 	id=$(printf '%s\n' "$line" | sed -n -e 's/.*"id":\("[^"]*"\).*/\1/p' -e 's/.*"id":\([0-9][0-9]*\).*/\1/p')
@@ -36,6 +41,16 @@ while IFS= read -r line; do
 	*"please hang"*) echo hanging >hanging; continue ;;
 	esac
 	case $line in
+	*'"control_request"'*'"initialize"'*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"initialize"}}' ;;
+	*'"type":"user"'*)
+		uuid=$(printf '%s\n' "$line" | sed -n 's/.*"uuid":"\([^"]*\)".*/\1/p')
+		echo '{"type":"system","subtype":"init","session_id":"'"$sid"'","model":"fake"}'
+		echo '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"all done"}]}}'
+		echo '{"type":"result","subtype":"success","is_error":false,"session_id":"'"$sid"'","user_message_uuids":["'"$uuid"'"],"result":"all done"}' ;;
+	*'"event":"user"'*)
+		echo '{"event":"step_update","step_update":{"conversation_id":"'"$sid"'","step_index":0,"state":"DONE","step_type":"user_input"}}'
+		echo '{"event":"step_update","step_update":{"conversation_id":"'"$sid"'","step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"all done"}}'
+		echo '{"event":"result","result":{"conversation_id":"'"$sid"'","status":"SUCCESS"}}' ;;
 	*'"type":"get_state"'*) echo '{"type":"response","id":'"$id"',"success":true,"data":{"sessionId":"s"}}' ;;
 	*'"type":"get_session_stats"'*) echo '{"type":"response","id":'"$id"',"success":true,"data":{"sessionId":"s"}}' ;;
 	*'"type":"prompt"'*)
@@ -61,7 +76,7 @@ trap '' HUP PIPE
 while [ -e linger ]; do sleep 0.1; done
 `
 
-var remoteDrivers = []string{"pi", "acp", "codex-app-server"}
+var remoteDrivers = []string{"pi", "acp", "codex-app-server", "claude", "agy"}
 
 type remoteFixture struct {
 	srv    *sshtest.Server

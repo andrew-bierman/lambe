@@ -145,7 +145,7 @@ func (h health) label(narrow bool) string {
 
 // bannerWanted reports whether the dashboard has room for, and needs, a banner.
 func (m *Model) bannerWanted() bool {
-	return !m.snapshotOnly && m.height >= 8 && !m.health(m.clock()).healthy()
+	return !m.snapshotOnly && m.height >= 8 && (!m.health(m.clock()).healthy() || m.storeTrouble() != "")
 }
 
 // syncHealth re-lays-out when the banner appears or disappears; the snapshot
@@ -201,10 +201,11 @@ func (m *Model) renderBanner() string {
 		add(1, ago("showing data from"))
 		add(2, "r retries")
 	case healthLoading, healthRunning:
-		// Nothing to explain: the bar only appears for an unhealthy snapshot.
+		// The daemon is fine; the bar is about some of its stores.
+		segs = m.storeBanner()
 	}
 	style := retryStyle
-	if h.kind != healthStale {
+	if h.kind != healthStale && !h.healthy() {
 		style = redStyle
 	}
 	if h.kind == healthMissing && !h.hasAge {

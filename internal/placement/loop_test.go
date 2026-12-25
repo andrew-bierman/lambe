@@ -824,6 +824,15 @@ func TestBusyHostDoesNotBlockOtherIssues(t *testing.T) {
 	if len(r.turns) != 1 || r.turns[0].Issue.ID != "b" || r.tr.get("a").Assignee != "" {
 		t.Fatalf("turns = %+v, a = %+v", r.turns, r.tr.get("a"))
 	}
+	// Nothing announces a free host, so the loop asks to be scanned soon.
+	if next := r.loop.Activity().NextAt; next.IsZero() || next.After(time.Now()) {
+		t.Fatalf("next scan at %v while work waits for a host", next)
+	}
+	r.restore("mini")
+	r.tick()
+	if len(r.turns) != 2 || r.turns[1].Issue.ID != "a" {
+		t.Fatalf("turns = %+v, want the waiting issue next", r.turns)
+	}
 }
 
 func TestLocalPlacementUsesLocalWorkspaces(t *testing.T) {

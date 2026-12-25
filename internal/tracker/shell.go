@@ -58,7 +58,7 @@ func NewShellTransport(bin, dir, actor string) *ShellTransport {
 // surfaces as an error wrapping context.DeadlineExceeded so callers can
 // classify it (the daemon maps it to CategoryUnavailable).
 func (t *ShellTransport) run(ctx context.Context, lane Lane, args []string, extraEnv ...string) (Result, error) {
-	release, err := bdGate.acquire(ctx, lane, currentLimits().queueWait())
+	release, err := bdGate.acquire(ctx, lane, t.Dir, currentLimits().queueWait())
 	if err != nil {
 		return Result{}, fmt.Errorf("run bd %s: %w", strings.Join(args, " "), err)
 	}

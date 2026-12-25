@@ -11,8 +11,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Worker hosts: one daemon can run agents, hooks, and shell gates on other machines over SSH (`hosts` with `worker: true`, and `worker.*`). `lambe/requires:` and `lambe/prefers:` labels route by capability, `lambe/machine:` also accepts a worker host, hosts over `max_load` or their concurrency limit take no new work, and runs move when a host stays offline. `lambe doctor` checks each host. See [docs/MULTI-MACHINE.md](docs/MULTI-MACHINE.md).
 - `lambe global --all-hosts` and `--host NAME` include other machines' queues over SSH or Rex, with a per-host `--timeout`. Offline hosts are reported without failing the command.
+- One daemon can supervise many independent task stores: set `multiplex.enable` to run every entry in `trackers`. Stores keep separate locks, actors, claims, checkpoints and workspaces, a broken store is retried while the others run, `multiplex.max_workers` caps agents across all of them, and quiet embedded Beads stores start no subprocess. See [Many stores](docs/OPERATIONS.md#many-stores), including what to drain before enabling it on existing stores.
+- `--store NAME` on `status`, `logs`, `tui`, `claims`, `enqueue` and `mcp` selects one store. Without it, `status`, `logs` and `tui` cover all stores, and `lambe doctor` checks each one.
+- `lambe run` warns when several trackers are configured but only the first is supervised.
+- Added `claude` (Claude Code) and `agy` (Antigravity) as built-in harnesses. Both run over the CLI's own stream-json mode with resumable sessions, steering, abort, usage stats, the silence and max-run watchdogs, and provider-limit detection. Select one with `harness:`, `workflows[].harness`, or a `harnesses[].driver` profile.
 - Added [ROADMAP.md](ROADMAP.md) summarizing shipped capabilities, upcoming milestones, and open decisions.
 - Expanded `scripts/e2e` and the `E2E` GitHub Actions workflow (now running with pinned `bd` and `LAMBE_TEST_BD=1`) to codify the QA walkthrough flows: `scripts/install.sh` resolution and API-blocked fallback, first run without and with a real Beads tracker (`init`, `doctor`, `enqueue`, `run`, `status`, `global`, `logs`, lock contention exit code 3, clean `SIGTERM`), `config`/`state-dir`, CLI exit-code matrix, README snapshot TUI in a real PTY, and `lambe mcp` handshake.
+
+### Changed
+
+- `lambe status` no longer reads queue readiness, which it never printed, so it makes fewer tracker calls.
 
 ### Fixed
 

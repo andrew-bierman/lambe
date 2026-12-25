@@ -63,7 +63,8 @@ func (l *Loop) hasStateSlot(wf *Workflow, state string) bool {
 }
 
 // start runs the session on host, whose slot the caller has reserved; collect
-// releases it.
+// releases it. With a Budget, the caller has also taken the slot the worker
+// returns on exit.
 func (l *Loop) start(ctx context.Context, s *session, kind RetryKind, host string) {
 	if l.SymphonyProfile && kind == RetryGate {
 		// A resumed Lambe checkpoint can retain its old gate retry.
@@ -75,6 +76,15 @@ func (l *Loop) start(ctx context.Context, s *session, kind RetryKind, host strin
 	l.active[s.issue.ID] = w
 	go func() {
 		defer func() {
+			if l.Budget != nil {
+				if w.retry != nil && w.retry.Kind == RetryFailure {
+					// The agent would otherwise idle through the backoff,
+					// outside the budget; the next attempt restarts it anyway.
+					l.closeRunnerSession(workerCtx, s.issue.ID)
+					w.session.agentLive = false
+				}
+				defer l.Budget.Release()
+			}
 			close(w.done)
 			if l.SymphonyProfile {
 				select {

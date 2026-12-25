@@ -38,15 +38,18 @@ type KeyInfo struct {
 
 // keyTable lists every key Load reads, in documentation order.
 var keyTable = []KeyInfo{
-	{Path: "harness", Type: "string", Default: "pi", Summary: "Agent backend: `pi`, `codex`, `acp`, `codex-app-server`, or a named harness profile.", kind: kindString},
-	{Path: "harnesses", Type: "list", Summary: "Named harness profiles with `name`, `driver` (`pi`, `codex`, `acp`, or `codex-app-server`), optional `command` argv, and optional `env` entries in `KEY=value` form.", kind: kindList},
+	{Path: "harness", Type: "string", Default: "pi", Summary: "Agent backend: `pi`, `codex`, `acp`, `codex-app-server`, `claude`, `agy`, or a named harness profile.", kind: kindString},
+	{Path: "harnesses", Type: "list", Summary: "Named harness profiles with `name`, `driver` (`pi`, `codex`, `acp`, `codex-app-server`, `claude`, or `agy`), optional `command` argv, and optional `env` entries in `KEY=value` form.", kind: kindList},
 	{Path: "machine", Type: "string", Default: "hostname's first label", Summary: "Dispatch affinity name for this host (`lambe/machine:<name>` labels). Must be distinct per host sharing a tracker.", kind: kindString},
 	{Path: "actor", Type: "string", Default: "`lambe@<machine>`", Summary: "Tracker identity stamped on claims and heartbeats. Every host sharing one tracker needs a distinct actor; `lambe doctor` prints the resolved value.", kind: kindString},
 	{Path: "workflow_path", Type: "string", Default: "first existing `WORKFLOW.md` candidate", Summary: "Explicit location of the default `WORKFLOW.md`. Relative paths are not resolved against the config file.", kind: kindString},
 	{Path: "wake_command", Type: "list", Summary: "Optional task-store notification command. Wait for a change, then exit zero to request an immediate scan; periodic scans continue. Relative executable paths resolve from the config directory.", kind: kindList},
 	{Path: "workspace.root", Type: "string", Default: "under the state directory", Summary: "Directory for per-issue workspaces. A relative path is resolved against the config file's directory.", kind: kindString},
 	{Path: "labels", Type: "list", Summary: "Opt-in work lane: claim only issues carrying every listed label. Cannot be combined with `workflows`.", kind: kindList},
-	{Path: "trackers", Type: "list", Default: "one repo tracker `local` at `.`", Summary: "Task stores with `name`, `type` (`hub`, `repo`, or `command`) and `path`. Command stores also require `command` argv and support `formula_dir`. Only the first is supervised.", kind: kindList},
+	{Path: "trackers", Type: "list", Default: "one repo tracker `local` at `.`", Summary: "Task stores with `name`, `type` (`hub`, `repo`, or `command`) and `path`. Command stores also require `command` argv and support `formula_dir`. Only the first is supervised unless `multiplex.enable` is set; a multiplexed store may also set `workflow_path`.", kind: kindList},
+	{Path: "multiplex.enable", Type: "boolean", Default: "false", Summary: "Supervise every entry in `trackers` from one daemon. Each store keeps its own lock, claims, checkpoints and snapshot. See Many stores in OPERATIONS.md.", kind: kindBool},
+	{Path: "multiplex.max_workers", Type: "integer", Default: "10", Summary: "Most agent workers running at once across all multiplexed stores. Each store's `agent.max_concurrent_agents` still applies within it.", kind: kindInt},
+	{Path: "multiplex.idle_poll", Type: "duration", Default: "5m", Summary: "Longest a quiet multiplexed store goes between tracker scans. Embedded Beads stores are also scanned as soon as their database changes.", kind: kindDuration},
 	{Path: "workflows", Type: "list", Summary: "Named workflows; each item has `name`, `label`, `path`, and optional `gate_dir` and `harness`. See Named workflows in REFERENCE.md.", kind: kindList},
 	{Path: "acp.agent", Type: "string", Default: "opencode", Summary: "Known ACP agent to run when `harness: acp`.", kind: kindString},
 	{Path: "acp.command", Type: "list", Summary: "Explicit argv for the ACP agent; takes precedence over `acp.agent`. A relative executable path is resolved against the config file's directory.", kind: kindList},
@@ -140,7 +143,7 @@ func ReferenceMarkdown() string {
 var listItemKeys = map[string][]string{
 	"harnesses": {"name", "driver", "command", "env"},
 	"hosts":     {"name", "transport", "target", "capabilities", "state_dirs", "lambe", "worker", "workspace_root", "max_concurrent", "max_load", "env"},
-	"trackers":  {"name", "type", "path", "command", "formula_dir"},
+	"trackers":  {"name", "type", "path", "command", "formula_dir", "workflow_path"},
 	"workflows": {"name", "label", "path", "gate_dir", "harness"},
 }
 
