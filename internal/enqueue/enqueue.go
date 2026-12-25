@@ -25,17 +25,26 @@ type Plan struct {
 	WouldAdd bool
 }
 
-// Prepare validates a workflow and an issue before changing the tracker.
+// Prepare validates a workflow and an issue before changing the tracker. It
+// knows only the configured gate directories; see PrepareRun.
 func Prepare(ctx context.Context, cfg *config.Config, tr tracker.Tracker, id, name string) (Plan, error) {
-	return prepare(ctx, cfg, tr, id, name, false)
+	return prepare(ctx, cfg, tr, id, name, nil, false)
 }
 
-// PrepareMove checks the destination while allowing an existing workflow label.
-func PrepareMove(ctx context.Context, cfg *config.Config, tr tracker.Tracker, id, name string) (Plan, error) {
-	return prepare(ctx, cfg, tr, id, name, true)
+// PrepareRun is Prepare for a caller that resolved the workflow's completion
+// gates, which override files can replace. Without gates it loads the
+// configured directory.
+func PrepareRun(ctx context.Context, cfg *config.Config, tr tracker.Tracker, id, name string, gates []gate.Spec) (Plan, error) {
+	return prepare(ctx, cfg, tr, id, name, gates, false)
 }
 
-func prepare(ctx context.Context, cfg *config.Config, tr tracker.Tracker, id, name string, move bool) (Plan, error) {
+// PrepareMove is PrepareRun for a task that may already have another
+// workflow's label.
+func PrepareMove(ctx context.Context, cfg *config.Config, tr tracker.Tracker, id, name string, gates []gate.Spec) (Plan, error) {
+	return prepare(ctx, cfg, tr, id, name, gates, true)
+}
+
+func prepare(ctx context.Context, cfg *config.Config, tr tracker.Tracker, id, name string, gates []gate.Spec, move bool) (Plan, error) {
 	if id == "" || strings.HasPrefix(id, "-") {
 		return Plan{}, fmt.Errorf("%w: invalid task ID %q", ErrInvalid, id)
 	}
@@ -65,11 +74,12 @@ func prepare(ctx context.Context, cfg *config.Config, tr tracker.Tracker, id, na
 		}
 	}
 	dir := cmp.Or(chosen.GateDir, cfg.Trackers[0].FormulasDir())
-	specs, err := gate.LoadDir(dir)
-	if err != nil {
-		return Plan{}, fmt.Errorf("%w: completion gates invalid: %w", ErrInvalid, err)
+	if len(gates) == 0 {
+		if gates, err = gate.LoadDir(dir); err != nil {
+			return Plan{}, fmt.Errorf("%w: completion gates invalid: %w", ErrInvalid, err)
+		}
 	}
-	if len(specs) == 0 {
+	if len(gates) == 0 {
 		return Plan{}, fmt.Errorf("%w: no completion gate configured in %s; add a [gate] table with a check that proves completion before starting Lambe", ErrInvalid, dir)
 	}
 	return Plan{Issue: issues[0], Workflow: chosen, GateDir: dir, WouldAdd: !slices.Contains(issues[0].Labels, chosen.Label)}, nil

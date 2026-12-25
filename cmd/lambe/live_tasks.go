@@ -42,7 +42,11 @@ func liveTaskActions(ctx context.Context, cfg *config.Config, actor string) tui.
 		actions.Move = func(id, workflow string) error {
 			writeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 			defer cancel()
-			plan, err := enqueue.PrepareMove(writeCtx, cfg, store, id, workflow)
+			run, err := planWorkflow(cfg, workflow)
+			if err != nil {
+				return err
+			}
+			plan, err := enqueue.PrepareMove(writeCtx, cfg, store, id, workflow, run.Gates)
 			if err != nil {
 				return err
 			}
