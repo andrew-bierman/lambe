@@ -1000,7 +1000,9 @@ def handle_needs_human(conn: sqlite3.Connection, actor: str, params: dict) -> di
     conn.execute("BEGIN IMMEDIATE")
     try:
         cur = conn.execute(
-            "UPDATE issues SET status='needs-human', updated_at=?, closed_at=NULL WHERE id=?",
+            # Lambe gives up its claim here: an assigned issue is never
+            # dispatched, so keeping the owner would strand a reopened one.
+            "UPDATE issues SET status='needs-human', assignee='', updated_at=?, closed_at=NULL WHERE id=?",
             (now, iid),
         )
         if cur.rowcount == 0:

@@ -50,3 +50,32 @@ func TestBrSQLiteKeepsTheAgentOfAResumedAttempt(t *testing.T) {
 		t.Fatalf("attempts after a new agent = %+v, %v, want %+v", got, err, want)
 	}
 }
+
+// TestBrSQLiteReopenedEscalationIsDispatched follows the documented way out of
+// needs-human: fix the cause and reopen the issue, here as br would.
+func TestBrSQLiteReopenedEscalationIsDispatched(t *testing.T) {
+	t.Parallel()
+	c, db := brSQLite(t)
+	issue, err := c.CreateTask(t.Context(), "escalated", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Claim(t.Context(), issue.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.NeedsHuman(t.Context(), issue.ID, "attempt cap", "FAIL"); err != nil {
+		t.Fatal(err)
+	}
+	const reopen = `import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as c: c.execute("UPDATE issues SET status='open' WHERE id=?", sys.argv[2:])`
+	if out, err := exec.CommandContext(t.Context(), "python3", "-c", reopen, db, issue.ID).CombinedOutput(); err != nil {
+		t.Fatalf("reopen: %v\n%s", err, out)
+	}
+	ready, err := c.Dispatchable(t.Context(), tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusReady}})
+	if err != nil || len(ready) != 1 {
+		t.Fatalf("ready = %+v, %v, want the reopened issue", ready, err)
+	}
+	if _, err := c.Claim(t.Context(), issue.ID); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+}
