@@ -21,6 +21,7 @@ import (
 	"github.com/andrew-bierman/lambe/internal/harness"
 	acpdrv "github.com/andrew-bierman/lambe/internal/harness/acp"
 	"github.com/andrew-bierman/lambe/internal/harness/appserver"
+	"github.com/andrew-bierman/lambe/internal/harness/clistream"
 	pidrv "github.com/andrew-bierman/lambe/internal/harness/pi"
 	"github.com/andrew-bierman/lambe/internal/logging"
 	"github.com/andrew-bierman/lambe/internal/mcp"
@@ -428,7 +429,14 @@ func deadOutcome(kind harness.OutcomeKind) bool {
 func threadUnavailable(err error) bool {
 	return errors.Is(err, acpdrv.ErrSessionNotFound) ||
 		errors.Is(err, acpdrv.ErrResumeNotSupported) ||
-		errors.Is(err, appserver.ErrThreadUnavailable)
+		errors.Is(err, appserver.ErrThreadUnavailable) ||
+		errors.Is(err, clistream.ErrSessionUnavailable)
+}
+
+// streamProtocols maps driver names to the CLIs driven over stream-json.
+var streamProtocols = map[string]clistream.Protocol{
+	"claude": clistream.ProtocolClaude,
+	"agy":    clistream.ProtocolAgy,
 }
 
 // newDriver constructs the configured harness driver bound to one issue's
@@ -472,6 +480,12 @@ func (r *harnessRunner) newDriver(req symphony.TurnRequest) (harness.Driver, err
 	if profile.Driver == "codex-app-server" {
 		return appserver.New(appserver.Options{
 			Argv: argv, Dir: req.Workspace, Env: env, ThreadID: req.ThreadID,
+			Stderr: stderr, Persist: persist, SilenceAfter: silenceTimeout(cfg), MaxRun: turnTimeout(cfg),
+		})
+	}
+	if protocol, ok := streamProtocols[profile.Driver]; ok {
+		return clistream.New(clistream.Options{
+			Protocol: protocol, Argv: argv, Dir: req.Workspace, Env: env, SessionID: req.ThreadID,
 			Stderr: stderr, Persist: persist, SilenceAfter: silenceTimeout(cfg), MaxRun: turnTimeout(cfg),
 		})
 	}
@@ -664,6 +678,8 @@ func HarnessCommand(cfg *config.Config) ([]string, error) {
 		return acpdrv.Lookup("codex")
 	case "codex-app-server":
 		return []string{"codex", "app-server"}, nil
+	case "claude", "agy":
+		return []string{profile.Driver}, nil
 	case "acp":
 		agent := cfg.ACP.Agent
 		if agent == "" {
@@ -671,7 +687,7 @@ func HarnessCommand(cfg *config.Config) ([]string, error) {
 		}
 		return acpdrv.Lookup(agent)
 	default:
-		return nil, fmt.Errorf("unknown harness %q; choose pi, codex, acp, or codex-app-server", cfg.Harness)
+		return nil, fmt.Errorf("unknown harness %q; choose pi, codex, acp, codex-app-server, claude, or agy", cfg.Harness)
 	}
 }
 

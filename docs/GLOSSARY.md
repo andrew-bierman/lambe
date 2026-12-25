@@ -51,7 +51,7 @@ retry guidance ([Completion gates](../README.md#completion-gates),
 
 ## Harness
 
-The adapter that drives one coding agent: `pi`, `codex` (through ACP) or `acp` (any configured ACP agent).
+The adapter that drives one coding agent: `pi`, `codex` (through ACP), `codex-app-server`, `claude`, `agy` or `acp` (any configured ACP agent).
 
 ## Heartbeat
 

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added `claude` (Claude Code) and `agy` (Antigravity) as built-in harnesses. Both run over the CLI's own stream-json mode with resumable sessions, steering, abort, usage stats, the silence and max-run watchdogs, and provider-limit detection. Select one with `harness:`, `workflows[].harness`, or a `harnesses[].driver` profile.
 - Added [ROADMAP.md](ROADMAP.md) summarizing shipped capabilities, upcoming milestones, and open decisions.
 - Expanded `scripts/e2e` and the `E2E` GitHub Actions workflow (now running with pinned `bd` and `LAMBE_TEST_BD=1`) to codify the QA walkthrough flows: `scripts/install.sh` resolution and API-blocked fallback, first run without and with a real Beads tracker (`init`, `doctor`, `enqueue`, `run`, `status`, `global`, `logs`, lock contention exit code 3, clean `SIGTERM`), `config`/`state-dir`, CLI exit-code matrix, README snapshot TUI in a real PTY, and `lambe mcp` handshake.
 

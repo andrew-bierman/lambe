@@ -29,10 +29,11 @@ var (
 	buildOnce sync.Once
 	lambeBin  string
 	agentBin  string
+	cliBin    string
 	buildErr  error
 )
 
-// buildBinaries compiles lambe and the fake agent once per test run.
+// buildBinaries compiles lambe and the fake agents once per test run.
 func buildBinaries(t *testing.T) {
 	t.Helper()
 	buildOnce.Do(func() {
@@ -43,7 +44,12 @@ func buildBinaries(t *testing.T) {
 		}
 		lambeBin = filepath.Join(dir, "lambe")
 		agentBin = filepath.Join(dir, "fakeagent")
-		for out, pkg := range map[string]string{lambeBin: "./cmd/lambe", agentBin: "./internal/harness/acp/fakeagent"} {
+		cliBin = filepath.Join(dir, "fakecli")
+		for out, pkg := range map[string]string{
+			lambeBin: "./cmd/lambe",
+			agentBin: "./internal/harness/acp/fakeagent",
+			cliBin:   "./internal/harness/clistream/fakecli",
+		} {
 			cmd := exec.Command("go", "build", "-o", out, pkg) // #nosec G204 -- fixed in-tree packages
 			cmd.Dir = "../.."
 			if b, err := cmd.CombinedOutput(); err != nil {
@@ -71,6 +77,16 @@ type supervisionRig struct {
 // newSupervisionRig builds the temp tracker, config, workflow, and gate. The
 // fake agent's behavior comes from extraEnv (LAMBE_FAKE_*).
 func newSupervisionRig(t *testing.T, gate string, extraEnv ...string) *supervisionRig {
+	t.Helper()
+	return newHarnessRig(t, func() string {
+		return fmt.Sprintf("harness: acp\nacp:\n  command: [%q, e2e]\n", agentBin)
+	}, gate, extraEnv...)
+}
+
+// newHarnessRig is newSupervisionRig with the harness section of the config
+// supplied by the test. It is a function because the fake agents' paths are
+// known only once they are built.
+func newHarnessRig(t *testing.T, harnessConfig func() string, gate string, extraEnv ...string) *supervisionRig {
 	t.Helper()
 	if os.Getenv("LAMBE_TEST_BD") != "1" {
 		t.Skip("set LAMBE_TEST_BD=1 for real tracker integration")
@@ -102,10 +118,7 @@ func newSupervisionRig(t *testing.T, gate string, extraEnv ...string) *supervisi
 	write(filepath.Join(formulas, "done.formula.toml"), "[gate]\ntype = \"shell\"\ncommand = "+strconv.Quote(gate)+"\n")
 	write(filepath.Join(repo, "WORKFLOW.md"), "---\n---\nWork {{ issue }}")
 	cfg := filepath.Join(root, "lambe.yaml")
-	write(cfg, fmt.Sprintf(`harness: acp
-acp:
-  command: [%q, e2e]
-workflow_path: %q
+	write(cfg, harnessConfig()+fmt.Sprintf(`workflow_path: %q
 trackers:
   - name: local
     type: repo
@@ -115,7 +128,7 @@ supervisor:
   silence_timeout: 1s
   turn_timeout: 1m
   heartbeat_interval: 30s
-`, agentBin, filepath.Join(repo, "WORKFLOW.md"), repo))
+`, filepath.Join(repo, "WORKFLOW.md"), repo))
 
 	env := append(os.Environ(),
 		"HOME="+filepath.Join(root, "home"),

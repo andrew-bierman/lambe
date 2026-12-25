@@ -49,7 +49,7 @@ Run 'lambe help COMMAND' for details and examples.
 // ("service install") follow their parent and are not listed at top level.
 var helpTopics = []helpTopic{
 	{"init", "set up config, workflow, and starter formula", `usage:
-  lambe init [--config FILE | --project | --global] [--harness pi|codex|acp|codex-app-server] [--acp-agent NAME] [--acp-command JSON] [--tracker PATH] [--tracker-command JSON] [--non-interactive]
+  lambe init [--config FILE | --project | --global] [--harness pi|codex|acp|codex-app-server|claude|agy] [--acp-agent NAME] [--acp-command JSON] [--tracker PATH] [--tracker-command JSON] [--non-interactive]
 
 Writes the Lambe config, WORKFLOW.md, and a starter formula. Interactive
 setup detects installed harnesses and a local Beads store, and accepts custom
@@ -59,7 +59,7 @@ flags:
   --config FILE       where to write the config (default: the user config path)
   --project           write ./.lambe/config.yaml, this project only
   --global            write the user config path even inside a project
-  --harness pi|codex|acp|codex-app-server  agent backend (non-interactive default: pi)
+  --harness pi|codex|acp|codex-app-server|claude|agy  agent backend (non-interactive default: pi)
   --acp-agent NAME    use a named ACP agent
   --acp-command JSON  use a custom ACP command (JSON argv array)
   --tracker PATH      adopt the Beads tracker at PATH

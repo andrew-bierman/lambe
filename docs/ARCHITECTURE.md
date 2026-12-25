@@ -28,7 +28,7 @@ lambe run
       tracker.Dispatchable()          Beads: ready, unclaimed, unblocked issues
         -> claim (lease, actor)       fenced by the Beads claim
         -> workspace + 4 hooks        sanitized per-issue directory
-        -> harness.Run()              Pi / ACP agent, typed event stream
+        -> harness.Run()              agent process, typed event stream
              watchdog: silence timeout -> probe -> kill ladder
         -> agent says done
         -> gate.Evaluate()            shell / gh:run / gh:pr -> green | red | error
@@ -47,7 +47,7 @@ lambe run
 | `internal/proc` | Process supervision primitives: spawn in its own process group, LF-strict JSONL frame reader, the SIGTERM -> grace -> SIGKILL ladder, the silence/max-run watchdog, process identity on macOS and Linux. |
 | `internal/tracker` | Typed interface to Beads through the `bd` binary (hub, repo and in-repo layouts): dispatchable work, claims and leases, wake timers, attempt and session records. |
 | `internal/symphony` | The Symphony-conformant core: WORKFLOW.md loader with hot reload, workspaces and hooks, strict prompt rendering, retry queue, reconciliation, checkpoints, the orchestration loop. Owns WORKFLOW.md semantics. |
-| `internal/harness` | The backend-agnostic agent contract (`driver.go`) and its drivers: `pi` (RPC) and `acp` (Agent Client Protocol, including Codex). |
+| `internal/harness` | The backend-agnostic agent contract (`driver.go`) and its drivers: `pi` (RPC), `acp` (Agent Client Protocol, including Codex), `appserver` (Codex app-server) and `clistream` (Claude Code and Antigravity over stream-json: one engine, one dialect per CLI). |
 | `internal/gate` | Verified completion: gate definitions from formula TOML, the three-valued evaluator, escalation counters, tracker writeback. |
 | `internal/daemon` | Assembles everything: the instance lock, startup recovery of orphaned process groups, the tick loop, claim heartbeats, the live-run registry, status snapshots, orphan-claim handling. |
 | `internal/httpstate`, `internal/stateapi` | The opt-in, bearer-guarded read-only state API (server and Go client). Wire contract: [api/state-api.md](api/state-api.md). |

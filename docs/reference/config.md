@@ -17,8 +17,8 @@ can only be set in the file.
 
 | Key | Type | Default | Environment | Meaning |
 | --- | --- | --- | --- | --- |
-| `harness` | string | pi | `LAMBE_HARNESS` | Agent backend: `pi`, `codex`, `acp`, `codex-app-server`, or a named harness profile. |
-| `harnesses` | list | unset | file only | Named harness profiles with `name`, `driver` (`pi`, `codex`, `acp`, or `codex-app-server`), optional `command` argv, and optional `env` entries in `KEY=value` form. |
+| `harness` | string | pi | `LAMBE_HARNESS` | Agent backend: `pi`, `codex`, `acp`, `codex-app-server`, `claude`, `agy`, or a named harness profile. |
+| `harnesses` | list | unset | file only | Named harness profiles with `name`, `driver` (`pi`, `codex`, `acp`, `codex-app-server`, `claude`, or `agy`), optional `command` argv, and optional `env` entries in `KEY=value` form. |
 | `machine` | string | hostname's first label | `LAMBE_MACHINE` | Dispatch affinity name for this host (`lambe/machine:<name>` labels). Must be distinct per host sharing a tracker. |
 | `actor` | string | `lambe@<machine>` | `LAMBE_ACTOR` | Tracker identity stamped on claims and heartbeats. Every host sharing one tracker needs a distinct actor; `lambe doctor` prints the resolved value. |
 | `workflow_path` | string | first existing `WORKFLOW.md` candidate | file only | Explicit location of the default `WORKFLOW.md`. Relative paths are not resolved against the config file. |

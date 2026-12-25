@@ -34,6 +34,17 @@ linters:
           - exhaustive
           - forcetypeassert
           - unparam
+      # The fake CLI writes ad hoc JSON; a frame that cannot be encoded fails
+      # the test that asked for it.
+      - path: internal/harness/clistream/fakecli/
+        linters:
+          - errchkjson
+      # These closures are subtest bodies run once per CLI, not helpers:
+      # t.Helper would report failures at the shared t.Run line.
+      - path: internal/harness/clistream/driver_test\.go
+        linters:
+          - thelper
+        text: should start from t\.Helper
       # fakeagent implements an SDK interface, so its signatures are fixed.
       - path: internal/harness/acp/fakeagent/
         linters:

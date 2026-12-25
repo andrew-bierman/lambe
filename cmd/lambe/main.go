@@ -408,7 +408,7 @@ func say(out io.Writer, format string, args ...any) {
 func runInit(args []string, in io.Reader, out io.Writer) error {
 	fs := flag.NewFlagSet("lambe init", flag.ContinueOnError)
 	configFile := fs.String("config", "", "path to write the lambe config to (env LAMBE_CONFIG)")
-	harness := fs.String("harness", "", "agent backend: pi, codex, acp, or codex-app-server (default pi)")
+	harness := fs.String("harness", "", "agent backend: pi, codex, acp, codex-app-server, claude, or agy (default pi)")
 	acpAgent := fs.String("acp-agent", "", "known ACP agent executable")
 	acpCommand := fs.String("acp-command", "", "custom ACP launch command as a JSON argv array")
 	nonInteractive := fs.Bool("non-interactive", false, "skip all prompts and use defaults")
