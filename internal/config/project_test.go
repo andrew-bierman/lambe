@@ -73,3 +73,31 @@ func TestFindProjectRefusesUnsafeFiles(t *testing.T) {
 		t.Fatalf("symlink must be refused: %q %v", got, err)
 	}
 }
+
+// An unreadable .lambe directory must not fall back to another config, but a
+// file that merely has the name is not a project.
+func TestFindProjectReportsAnUnreadableProject(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	home := t.TempDir()
+	proj := filepath.Join(home, "p")
+	dir := filepath.Dir(writeProject(t, proj, 0o600))
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) // #nosec G302 -- a directory TempDir must remove
+	if got, err := FindProject(proj, home); err == nil {
+		t.Fatalf("unreadable project was ignored: %q", got)
+	}
+	other := filepath.Join(home, "q")
+	if err := os.MkdirAll(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, ".lambe"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := FindProject(other, home); err != nil || got != "" {
+		t.Fatalf("a .lambe file is not a project: %q %v", got, err)
+	}
+}

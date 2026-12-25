@@ -95,6 +95,67 @@ var knownKeys = func() map[string]keyKind {
 	return m
 }()
 
+// sections holds the first segment of every dotted key ("supervisor").
+var sections = func() map[string]bool {
+	m := map[string]bool{}
+	for _, k := range keyTable {
+		if section, _, dotted := strings.Cut(k.Path, "."); dotted {
+			m[section] = true
+		}
+	}
+	return m
+}()
+
+// dropUnset removes the entries of one configuration layer that set nothing,
+// so they leave the layer below in force instead of reading as zero or false:
+// a section or key with no value, and a blank integer, boolean, or duration. It
+// also trims typed values, because the loader reads " 5 " as zero. A blank
+// string stays: it clears a lower layer's value.
+func dropUnset(values map[string]any) {
+	for path, kind := range knownKeys {
+		if kind != kindInt && kind != kindBool && kind != kindDuration {
+			continue
+		}
+		section, leaf, _ := strings.Cut(path, ".")
+		within, ok := values[section].(map[string]any)
+		if !ok {
+			continue
+		}
+		value, ok := within[leaf]
+		if !ok {
+			continue
+		}
+		text, isText := value.(string)
+		text = strings.TrimSpace(text)
+		switch {
+		case value == nil || (isText && text == ""):
+			delete(within, leaf)
+		case isText:
+			within[leaf] = text
+		}
+	}
+	for name := range sections {
+		value, ok := values[name]
+		if within, isMap := value.(map[string]any); ok && (value == nil || (isMap && len(within) == 0)) {
+			delete(values, name)
+		}
+	}
+}
+
+// checkDottedKeys rejects "supervisor.tick_seconds: 5" written as one key. The
+// loader would keep the default without saying so.
+func checkDottedKeys(file string, values map[string]any) []error {
+	var errs []error
+	for key := range values {
+		if _, known := knownKeys[key]; known && strings.Contains(key, ".") {
+			section, leaf, _ := strings.Cut(key, ".")
+			errs = append(errs, fmt.Errorf("%s: write %q as %q nested under %q", file, key, leaf, section))
+		}
+	}
+	sort.Slice(errs, func(i, j int) bool { return errs[i].Error() < errs[j].Error() })
+	return errs
+}
+
 // envName is the environment variable that overrides path, or "" when the
 // key can only be set in the file (list keys, and top-level keys with an
 // underscore, which the flattening rule would split into a section).
@@ -250,6 +311,9 @@ func checkValueTypes(k *koanf.Koanf) []error {
 			want, ok = "true or false", isBool(raw)
 		case kindDuration:
 			want, ok = `a duration like "30s" or "10m"`, isDuration(raw)
+		case kindString:
+			_, isList := raw.([]any)
+			want, ok = "a string", !isList
 		default:
 			continue
 		}
@@ -293,8 +357,8 @@ func isBool(v any) bool {
 
 func isDuration(v any) bool {
 	switch x := v.(type) {
-	case int, int64, float64:
-		return true // koanf reads a bare number as a count of nanoseconds
+	case int:
+		return x == 0 // koanf would read any other bare number as nanoseconds
 	case string:
 		_, err := time.ParseDuration(strings.TrimSpace(x))
 		return err == nil

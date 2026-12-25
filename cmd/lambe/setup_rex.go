@@ -241,6 +241,11 @@ func setupRex(args []string, env rexSetupEnv, out *strings.Builder) (err error) 
 	if *dir == "" {
 		*dir = env.rexConfigDir()
 	}
+	// The directory is baked into Lua files the Rex server loads from its own
+	// working directory.
+	if *dir, err = filepath.Abs(*dir); err != nil {
+		return fmt.Errorf("resolve the Rex config directory: %w", err)
+	}
 	plugin, err := rexcontrib.Version()
 	if err != nil {
 		return err

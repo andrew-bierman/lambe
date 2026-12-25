@@ -53,8 +53,23 @@ func runCombined(ctx context.Context, name string, args ...string) (string, erro
 	var buf bytes.Buffer
 	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- fixed service-manager argv
 	cmd.Stdout, cmd.Stderr = &buf, &buf
-	err := cmd.Run()
+	cmd.WaitDelay = probeWaitDelay
+	err := ignoreHeldPipe(cmd.Run())
 	return buf.String(), err
+}
+
+// probeWaitDelay bounds how long a finished or timed-out probe command may
+// keep lambe waiting because a descendant, such as the real program behind a
+// wrapper script, still holds its output pipe.
+const probeWaitDelay = time.Second
+
+// ignoreHeldPipe drops the error of a command that itself succeeded while a
+// descendant kept its output open.
+func ignoreHeldPipe(err error) error {
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return nil
+	}
+	return err
 }
 
 var labelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
@@ -81,7 +96,7 @@ func (e sysEnv) managerFor(override string) (string, error) {
 		return override, nil
 	case "":
 	default:
-		return "", fmt.Errorf("unknown service manager %q; choose launchd or systemd", override)
+		return "", usageError{fmt.Errorf("unknown service manager %q; choose launchd or systemd", override)}
 	}
 	switch e.GOOS {
 	case "darwin":
@@ -190,14 +205,21 @@ WantedBy=default.target
 
 func xmlEscape(s string) string { return html.EscapeString(s) }
 
-// systemdQuote quotes one ExecStart/Environment word. systemd expands
-// %specifiers and $VARS inside quotes too, so both are doubled.
+// systemdQuote quotes one word of a unit. systemd expands %specifiers inside
+// quotes too, so they are doubled. "$" is literal in Environment= and in the
+// program path of ExecStart=, and expands only in the program's arguments (see
+// systemdArg).
 func systemdQuote(s string) (string, error) {
 	if strings.ContainsAny(s, "\"\\\n") {
 		return "", fmt.Errorf("path %q contains a character systemd units cannot carry", s)
 	}
-	s = strings.NewReplacer("%", "%%", "$", "$$").Replace(s)
-	return `"` + s + `"`, nil
+	return `"` + strings.ReplaceAll(s, "%", "%%") + `"`, nil
+}
+
+// systemdArg quotes one argument of ExecStart=, where "$" must be doubled.
+func systemdArg(s string) (string, error) {
+	q, err := systemdQuote(s)
+	return strings.ReplaceAll(q, "$", "$$"), err
 }
 
 // renderUnit generates the unit text for manager.
@@ -214,7 +236,7 @@ func renderUnit(manager string, p unitParams) (string, error) {
 	if q.Binary, err = systemdQuote(p.Binary); err != nil {
 		return "", err
 	}
-	if q.Config, err = systemdQuote(p.Config); err != nil {
+	if q.Config, err = systemdArg(p.Config); err != nil {
 		return "", err
 	}
 	if q.Path, err = systemdQuote("PATH=" + p.Path); err != nil {
@@ -356,7 +378,14 @@ func serviceInstall(ctx context.Context, e sysEnv, out io.Writer, mgr, root, con
 	} else if !dryRun || !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("config %s: %w; run `lambe init` first (or pass -config FILE)", cfgPath, err)
 	}
-	unit, err := renderUnit(mgr, unitParams{Binary: bin, Config: cfgPath, Path: servicePATH(e.Home, cfg, extraPath), Log: e.logPath(), Label: e.unitName("launchd"), StateDir: os.Getenv("LAMBE_STATE_DIR")})
+	stateDir := os.Getenv("LAMBE_STATE_DIR")
+	if stateDir != "" {
+		// The service starts in another directory than this shell.
+		if stateDir, err = filepath.Abs(stateDir); err != nil {
+			return fmt.Errorf("resolve LAMBE_STATE_DIR: %w", err)
+		}
+	}
+	unit, err := renderUnit(mgr, unitParams{Binary: bin, Config: cfgPath, Path: servicePATH(e.Home, cfg, extraPath), Log: e.logPath(), Label: e.unitName("launchd"), StateDir: stateDir})
 	if err != nil {
 		return err
 	}
@@ -526,9 +555,11 @@ func parseUnit(unit string) (config, path string) {
 		if len(m) < 2 {
 			return ""
 		}
-		return strings.NewReplacer("%%", "%", "$$", "$").Replace(html.UnescapeString(strings.TrimSpace(m[1])))
+		return strings.ReplaceAll(html.UnescapeString(strings.TrimSpace(m[1])), "%%", "%")
 	}
-	return unesc(unitConfigRe.FindStringSubmatch(unit)), unesc(unitPathRe.FindStringSubmatch(unit))
+	// Only an ExecStart argument doubles "$"; see systemdArg.
+	config = strings.ReplaceAll(unesc(unitConfigRe.FindStringSubmatch(unit)), "$$", "$")
+	return config, unesc(unitPathRe.FindStringSubmatch(unit))
 }
 
 // lookPathIn finds an executable on an explicit PATH list, as the service

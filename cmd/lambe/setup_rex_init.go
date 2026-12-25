@@ -50,8 +50,9 @@ func hostRexRunner() rexRunner {
 		cmd := exec.CommandContext(ctx, path, args...) // #nosec G204 -- fixed rex subcommands
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
+		cmd.WaitDelay = probeWaitDelay
 		out, err := cmd.Output()
-		if err != nil {
+		if err = ignoreHeldPipe(err); err != nil {
 			return append(out, stderr.Bytes()...), err
 		}
 		return out, nil
@@ -246,25 +247,29 @@ func commitRexInit(p rexInitPlan, run rexRunner) (rexCheckResult, error) {
 		return rexCheckResult{}, fmt.Errorf("create %s: %w", filepath.Dir(p.path), err)
 	}
 	if run == nil {
-		return rexCheckResult{}, writeFileAtomic(p.path, p.next)
+		return rexCheckResult{}, writeThroughLink(p.path, p.next)
 	}
 	candidate := p.path + ".lambe-candidate.lua"
 	if err := os.WriteFile(candidate, p.next, 0o600); err != nil {
 		return rexCheckResult{}, fmt.Errorf("write %s: %w", candidate, err)
 	}
-	defer os.Remove(candidate) //nolint:errcheck // no-op once renamed
+	defer os.Remove(candidate) //nolint:errcheck // best effort
 	out, err := run("config", "check", "--json", candidate)
 	res := rexCheckResult{Ran: true, OK: err == nil, Output: strings.TrimSpace(string(out))}
 	if err != nil {
 		return res, fmt.Errorf("rex config check rejected the new init.lua, which was left unchanged: %w", err)
 	}
-	if err := os.Chmod(candidate, 0o644); err != nil { // #nosec G302 -- a Lua config file
-		return res, fmt.Errorf("write %s: %w", p.path, err)
+	return res, writeThroughLink(p.path, p.next)
+}
+
+// writeThroughLink replaces the file path refers to. init.lua is often a link
+// into a dotfiles repository; replacing the link itself would leave the real
+// file unchanged and detached from Rex.
+func writeThroughLink(path string, data []byte) error {
+	if target, err := filepath.EvalSymlinks(path); err == nil {
+		path = target
 	}
-	if err := os.Rename(candidate, p.path); err != nil {
-		return res, fmt.Errorf("write %s: %w", p.path, err)
-	}
-	return res, nil
+	return writeFileAtomic(path, data)
 }
 
 // removeRexInitBlock deletes the managed block from init.lua, if present.
@@ -282,7 +287,7 @@ func removeRexInitBlock(dir string, apply bool) (removed bool, path string, err 
 		return false, path, nil
 	}
 	if apply {
-		if err := writeFileAtomic(path, slices.Concat(data[:start], data[end:])); err != nil {
+		if err := writeThroughLink(path, slices.Concat(data[:start], data[end:])); err != nil {
 			return false, path, err
 		}
 	}

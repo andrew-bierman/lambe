@@ -88,7 +88,9 @@ func timeBDCommand(ctx context.Context, bin, dir string, args ...string) (time.D
 
 func rexExec(ctx context.Context, name string, args ...string) (string, int, error) {
 	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- fixed rex probe argv
+	cmd.WaitDelay = probeWaitDelay
 	out, err := cmd.Output()
+	err = ignoreHeldPipe(err)
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		return string(out), exitErr.ExitCode(), err
