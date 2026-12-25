@@ -59,9 +59,6 @@ type spawnOptions struct {
 	// WaitDelay bounds post-exit pipe waits when descendants hold the
 	// stdout pipe open. Zero means proc.DefaultWaitDelay.
 	WaitDelay time.Duration
-	// OnLine, when set, is invoked for every valid stdout line, before
-	// the line is delivered; the watchdog liveness hook.
-	OnLine func()
 }
 
 // spawnAgent launches the described process in a new process group with
@@ -129,7 +126,7 @@ func spawnAgent(opts spawnOptions) (*agentProc, error) {
 	}
 	logger.Info("agent spawned", "pgid", pgid, "session", opts.Session, "pid", cmd.Process.Pid)
 	go p.waitOwner(logger)
-	go p.pump(logger, opts.OnLine)
+	go p.pump(logger)
 	return p, nil
 }
 
@@ -219,18 +216,14 @@ func (p *agentProc) closeStdout() {
 // pump scans stdout into the lines channel, splitting strictly on LF —
 // never on CR or Unicode separators — with the same size bound as
 // internal/proc's frame scanner.
-func (p *agentProc) pump(logger *slog.Logger, onLine func()) {
+func (p *agentProc) pump(logger *slog.Logger) {
 	defer close(p.pumpDone)
 	defer close(p.lines)
 	scanner := bufio.NewScanner(p.stdout)
 	scanner.Split(splitRecords)
 	scanner.Buffer(make([]byte, 0, 64*1024), proc.MaxFrameBytes)
 	for scanner.Scan() {
-		line := bytes.Clone(scanner.Bytes())
-		if onLine != nil {
-			onLine()
-		}
-		p.lines <- line
+		p.lines <- bytes.Clone(scanner.Bytes())
 	}
 	if err := scanner.Err(); err != nil && !errors.Is(err, os.ErrClosed) {
 		logger.Warn("stdout scan ended", "pgid", p.pgid, "session", p.session, "err", err)

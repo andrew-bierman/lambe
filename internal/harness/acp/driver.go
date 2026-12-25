@@ -38,6 +38,7 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -478,18 +479,30 @@ func (d *Driver) Run(ctx context.Context, promptText string) (harness.Outcome, e
 		d.finishRun()
 		return out, out.RunError()
 	case <-ctx.Done():
-		go d.kill(client, "run context cancelled") //nolint:gosec // G118: deliberate; the kill ladder must outlive the cancelled run context.
-		out := harness.Outcome{
-			Kind:            harness.OutcomeFailed,
-			Retryable:       true,
-			AttemptConsumed: true,
-			Err:             ctx.Err(),
-		}
-		return out, ctx.Err()
+		return d.cancelled(ctx, client)
 	case <-client.Done():
 		if out, found := d.takeResult(DefaultStopFlush); found {
 			d.finishRun()
 			return out, out.RunError()
+		}
+		// The connection can end while the process lives on: it closed stdout,
+		// or wrote a message over the SDK's limit. Such an agent can no longer
+		// be supervised, so it is not left running.
+		waitDelay := d.opts.WaitDelay
+		if waitDelay <= 0 {
+			waitDelay = proc.DefaultWaitDelay
+		}
+		timer := time.NewTimer(waitDelay)
+		defer timer.Stop()
+		select {
+		case <-client.proc.WaitDone():
+		case <-ctx.Done():
+			return d.cancelled(ctx, client)
+		case <-timer.C:
+			d.log.Warn("agent connection ended but its process is still running; terminating it")
+			if err := client.Terminate(ctx, d.opts.TerminateGrace); err != nil {
+				d.log.Warn("kill ladder failed", "err", err)
+			}
 		}
 		waitErr := client.WaitErr()
 		clean := waitErr == nil
@@ -602,6 +615,18 @@ func (d *Driver) handlePermissionDenied(toolTitle string) {
 
 // --- internals ---
 
+// cancelled ends a run whose context is done: the kill ladder runs in the
+// background and the run fails as retryable.
+func (d *Driver) cancelled(ctx context.Context, client *client) (harness.Outcome, error) {
+	go d.kill(client, "run context cancelled") //nolint:gosec // G118: deliberate; the kill ladder must outlive the cancelled run context.
+	return harness.Outcome{
+		Kind:            harness.OutcomeFailed,
+		Retryable:       true,
+		AttemptConsumed: true,
+		Err:             ctx.Err(),
+	}, ctx.Err()
+}
+
 // ensureStarted returns the live client and session id, starting the
 // process if needed.
 func (d *Driver) ensureStarted(ctx context.Context) (*client, string, error) {
@@ -636,7 +661,8 @@ func (d *Driver) submitTurn(_ context.Context, client *client, sessionID string,
 const backstopSlack = time.Minute
 
 // turnDeadline bounds one submitted turn when no MaxRun is configured, so a
-// prompt can never wait forever independent of the watchdog.
+// prompt can never wait forever independent of the watchdog. It is no substitute
+// for MaxRun: a turn that keeps showing progress has no other limit.
 func (d *Driver) turnDeadline() time.Duration {
 	if d.opts.MaxRun > 0 {
 		// The watchdog owns the MaxRun deadline and reports it as a retryable
@@ -644,9 +670,6 @@ func (d *Driver) turnDeadline() time.Duration {
 		// the watchdog: with an equal deadline both fired together and the
 		// prompt's "context deadline exceeded" raced the kill outcome.
 		return d.opts.MaxRun + backstopSlack
-	}
-	if d.opts.SilenceAfter > 0 {
-		return 10 * d.opts.SilenceAfter
 	}
 	return 24 * time.Hour
 }
@@ -668,6 +691,9 @@ func (d *Driver) onStop(turn chan harness.Outcome, resp acpsdk.PromptResponse, e
 		if !d.resultPending() {
 			d.setStreaming(false)
 			d.emit(harness.AgentEndedEvent{})
+			if isDisconnect(err) {
+				return // Run reports how the process ended
+			}
 			d.deliverResult(harness.Outcome{
 				Kind:            harness.OutcomeFailed,
 				Err:             fmt.Errorf("acp session/prompt: %w", err),
@@ -702,19 +728,29 @@ func (d *Driver) onStop(turn chan harness.Outcome, resp acpsdk.PromptResponse, e
 
 func isPromptCancellation(err error) bool {
 	var rpc *acpsdk.RequestError
-	if !errors.As(err, &rpc) {
-		return false
-	}
-	if rpc.Code == -32800 { // Request cancelled.
+	if errors.As(err, &rpc) && rpc.Code == -32800 { // Request cancelled.
 		return true
+	}
+	return internalReason(err) == context.Canceled.Error()
+}
+
+// isDisconnect reports the SDK's own error for a connection that ended before
+// the prompt was answered.
+func isDisconnect(err error) bool {
+	return strings.HasPrefix(internalReason(err), "peer disconnected ")
+}
+
+// internalReason extracts the reason from a JSON-RPC internal error, or "".
+func internalReason(err error) string {
+	var rpc *acpsdk.RequestError
+	if !errors.As(err, &rpc) || rpc.Code != -32603 || len(rpc.Data) == 0 {
+		return ""
 	}
 	var data struct {
 		Error string `json:"error"`
 	}
-	if len(rpc.Data) > 0 {
-		_ = json.Unmarshal(rpc.Data, &data) // non-object data: no reason, same as before
-	}
-	return rpc.Code == -32603 && data.Error == context.Canceled.Error()
+	_ = json.Unmarshal(rpc.Data, &data) // non-object data: no reason, same as before
+	return data.Error
 }
 
 // observeUsage folds an optional per-turn usage report into the cumulative

@@ -393,6 +393,7 @@ func (d *Driver) Run(ctx context.Context, text string) (harness.Outcome, error) 
 		select {
 		case out = <-t.result:
 		default:
+			c.awaitExit(ctx)
 			out = d.runFailure(c.disconnected())
 			d.stopFailedRun(ctx, c)
 		}
