@@ -19,6 +19,7 @@ import (
 	"github.com/andrew-bierman/lambe/internal/config"
 	"github.com/andrew-bierman/lambe/internal/httpstate"
 	"github.com/andrew-bierman/lambe/internal/mcp"
+	"github.com/andrew-bierman/lambe/internal/overrides"
 	"github.com/andrew-bierman/lambe/internal/proc"
 	"github.com/andrew-bierman/lambe/internal/surface/rex"
 	"github.com/andrew-bierman/lambe/internal/symphony"
@@ -65,6 +66,9 @@ type Options struct {
 	// package. It runs before trackers open and may fill any Assembly
 	// field; whatever it leaves unset gets the local default.
 	Wire func(*Assembly) error
+	// Overrides supplies the run-setting layers above WORKFLOW.md; nil means
+	// none. It is re-read before every cycle.
+	Overrides *overrides.Set
 	// mux is set when a Mux drives this daemon as one of its stores. The Mux
 	// then owns signals, tick scheduling, the state listener, and the shared
 	// limits; everything else stays private to the store.
@@ -704,6 +708,7 @@ func (d *Daemon) reload() {
 			"category", CategoryUnknown, "error", err)
 		return
 	}
+	cfg.Overrides = d.config().Overrides
 	d.cfg.Store(cfg)
 	d.log.Info("config reloaded", "config", cfg.Summary())
 }
@@ -817,6 +822,7 @@ func (d *Daemon) cycle(ctx context.Context, prefix string, immediate bool) {
 	}
 	cancel()
 	if d.loop != nil {
+		d.opts.Overrides.Refresh()
 		err := d.loop.Tick(ctx)
 		if err != nil {
 			d.log.Warn(prefix+": tick failed, continuing",

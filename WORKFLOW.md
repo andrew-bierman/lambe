@@ -9,6 +9,10 @@
 # This file hot-reloads: a valid edit applies from the next claim; an
 # invalid edit is logged and the last-good copy keeps serving. In-flight
 # runs always finish under the revision they claimed.
+#
+# Optional, for everyone who uses this file (docs/OVERRIDES.md):
+#   harness: claude
+#   fallback_harness: [agy, pi]   # tried in order at a provider limit
 hooks:
   timeout_ms: 60000
   # Runs once, only when the workspace directory is first created.

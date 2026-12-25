@@ -48,6 +48,7 @@ type checkpoint struct {
 	Workspace     string          `json:"workspace,omitempty"`
 	Retry         *Retry          `json:"retry,omitempty"`
 	Error         string          `json:"error,omitempty"`
+	Failover      failover        `json:"failover,omitzero"`
 	// BlockedSince is when recovery first found no durable continuation
 	// for this claim. It is persisted so the orphan clock survives daemon
 	// restarts.
@@ -63,7 +64,7 @@ func (l *Loop) saveCheckpoint(s *session, phase checkpointPhase, retry *Retry) e
 	if l.CheckpointDir == "" {
 		return nil
 	}
-	return l.writeCheckpoint(checkpoint{Version: 1, Phase: phase, Issue: s.issue, Workflow: s.wf, Attempt: s.attempt, Turn: s.turn, Thread: s.thread, ThreadHarness: s.threadHarness, LastGate: s.lastGate, GateOutput: s.gateOutput, Key: s.key, Workspace: s.workspace, Retry: retry})
+	return l.writeCheckpoint(checkpoint{Version: 1, Phase: phase, Issue: s.issue, Workflow: s.wf, Attempt: s.attempt, Turn: s.turn, Thread: s.thread, ThreadHarness: s.threadHarness, LastGate: s.lastGate, GateOutput: s.gateOutput, Key: s.key, Workspace: s.workspace, Retry: retry, Failover: s.failover})
 }
 
 func (l *Loop) writeCheckpoint(saved checkpoint) error {
@@ -136,7 +137,7 @@ func (l *Loop) readCheckpoint(path string) (checkpoint, error) {
 }
 
 func checkpointSession(saved checkpoint) *session {
-	return &session{issue: saved.Issue, wf: saved.Workflow, attempt: saved.Attempt, turn: saved.Turn, thread: saved.Thread, threadHarness: saved.ThreadHarness, lastGate: saved.LastGate, gateOutput: saved.GateOutput, key: saved.Key, workspace: saved.Workspace}
+	return &session{issue: saved.Issue, wf: saved.Workflow, attempt: saved.Attempt, turn: saved.Turn, thread: saved.Thread, threadHarness: saved.ThreadHarness, lastGate: saved.LastGate, gateOutput: saved.GateOutput, key: saved.Key, workspace: saved.Workspace, failover: saved.Failover}
 }
 
 func (l *Loop) removeCheckpoint(id string) {

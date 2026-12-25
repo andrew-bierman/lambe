@@ -49,11 +49,12 @@ Run 'lambe help COMMAND' for details and examples.
 // ("service install") follow their parent and are not listed at top level.
 var helpTopics = []helpTopic{
 	{"init", "set up config, workflow, and starter formula", `usage:
-  lambe init [--config FILE | --project | --global] [--harness pi|codex|acp|codex-app-server|claude|agy] [--acp-agent NAME] [--acp-command JSON] [--tracker PATH] [--tracker-command JSON] [--non-interactive]
+  lambe init [--config FILE | --project | --global] [--harness pi|codex|acp|codex-app-server|claude|agy] [--acp-agent NAME] [--acp-command JSON] [--tracker PATH] [--tracker-command JSON] [--overrides] [--non-interactive]
 
-Writes the Lambe config, WORKFLOW.md, and a starter formula. Interactive
-setup detects installed harnesses and a local Beads store, and accepts custom
-ACP and task-store adapter commands.
+Writes the Lambe config, WORKFLOW.md, and a starter formula, and keeps files
+that already exist. Interactive setup detects installed harnesses and a local
+Beads store, and accepts custom ACP and task-store adapter commands. A chosen
+harness or task store that is missing is listed with its install command.
 
 flags:
   --config FILE       where to write the config (default: the user config path)
@@ -64,15 +65,17 @@ flags:
   --acp-command JSON  use a custom ACP command (JSON argv array)
   --tracker PATH      adopt the Beads tracker at PATH
   --tracker-command JSON  use a task-store adapter command (JSON argv array)
+  --overrides         also write a commented starter overrides.yaml in the user config directory
   --non-interactive   never prompt; refuse instead of asking
 
 examples:
   lambe init
+  lambe init --harness claude --overrides
   lambe init --harness codex --non-interactive
   lambe init --tracker ~/work/shared-repo
 `},
 	{"run", "run the supervisor daemon until SIGTERM/SIGINT", `usage:
-  lambe run [--config FILE] [--symphony] [WORKFLOW.md]
+  lambe run [--config FILE] [--symphony] [OVERRIDES] [WORKFLOW.md]
 
 Runs the supervisor loop in the foreground. Logs are JSON lines on stderr.
 Normally started by 'lambe service install' rather than by hand.
@@ -81,14 +84,24 @@ use the configured paths. Without Lambe configuration the default is ./WORKFLOW.
 With multiplex.enable every tracker is supervised, and a store that cannot start
 is retried while the others run.
 
+Run settings are resolved for each new claim, highest first: override flags,
+overrides.yaml beside the user config (re-read while running), .lambe.local.yaml
+in the task-store directory, WORKFLOW.md, then the config file.
+
 flags:
   --config FILE   ` + configFlagHelp + `
   --symphony      use the workflow-owned tracker and Codex app-server
+  --harness-override NAME  run every task on this harness
+  --model-override MODEL  model for the primary harness
+  --fallback-harness-override LIST  ordered failover list, such as 'agy -> claude -> pi'
+  --max-turns-override N  turn limit per attempt
+  --override KEY=VALUE  set any run setting, such as supervisor.turn_timeout=2h (repeatable)
 
 examples:
   lambe run
   lambe run --config ./lambe.yaml
   lambe run --config ./lambe.yaml ./workflows/REVIEW.md
+  lambe run --harness-override claude --fallback-harness-override 'agy, pi'
 `},
 	{"global", "show queues from local Lambe instances", `usage:
   lambe global [--json] [--project] [--state-dir DIR ...]

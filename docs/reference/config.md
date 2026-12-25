@@ -7,8 +7,10 @@ The config file is YAML. `lambe init` writes it to the user config directory
 or `~/.config/lambe/config.yaml` on Linux); `--config FILE` or `LAMBE_CONFIG` selects another.
 
 Precedence, lowest to highest: built-in defaults, the config file, then environment
-variables. There are no per-key command-line flags. Unknown keys in the file and values
-of the wrong type are errors, with a suggestion when a key looks misspelled.
+variables. Config keys have no command-line flags. Run settings such as the harness and
+timeouts do, and WORKFLOW.md and override files can set them too; see
+[run-setting overrides](../OVERRIDES.md). Unknown keys in the file and values of the wrong
+type are errors, with a suggestion when a key looks misspelled.
 
 An environment variable is `LAMBE_` plus the key in upper case, with the first `.`
 replaced by `_` and any further separator also `_` (`supervisor.tick_seconds` is

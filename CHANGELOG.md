@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Run settings (harness, model, turn limit, hooks, gates, agent environment and supervisor timeouts) can be overridden per project, store and role in `overrides.yaml`, per checkout in `.lambe.local.yaml`, in `WORKFLOW.md`, or with `lambe run` flags such as `--harness-override` and `--override KEY=VALUE`. File edits apply from the next claim without a restart. See [Overrides and failover](docs/OVERRIDES.md).
+- `fallback_harness` lists harnesses to try in order when a provider limit stops the current one. The switch does not use up an attempt, and the task is deferred only when no harness in the list is available.
+- `lambe init` lists the install command for a chosen harness or Beads when it is missing, says how to fix a missing adapter command, and can write a commented starter `overrides.yaml` (`--overrides`, or when asked).
 - One daemon can supervise many independent task stores: set `multiplex.enable` to run every entry in `trackers`. Stores keep separate locks, actors, claims, checkpoints and workspaces, a broken store is retried while the others run, `multiplex.max_workers` caps agents across all of them, and quiet embedded Beads stores start no subprocess. See [Many stores](docs/OPERATIONS.md#many-stores), including what to drain before enabling it on existing stores.
 - `--store NAME` on `status`, `logs`, `tui`, `claims`, `enqueue` and `mcp` selects one store. Without it, `status`, `logs` and `tui` cover all stores, and `lambe doctor` checks each one.
 - `lambe run` warns when several trackers are configured but only the first is supervised.

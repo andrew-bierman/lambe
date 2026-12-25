@@ -22,6 +22,13 @@ counts as public API are in [RELEASING.md](RELEASING.md).
 
 ### Unreleased (next release)
 
+- **More `WORKFLOW.md` keys take effect.** Top-level `harness`, `model`,
+  `fallback_harness`, `env`, `gates` and `supervisor` in the front matter were
+  silently ignored. They now apply to each new claim and outrank the config file,
+  including `workflows[].harness` and `gate_dir`. Invalid values and unknown keys
+  inside them are rejected. Remove any you do not want before upgrading.
+  `lambe run --symphony` still ignores them. See
+  [run-setting overrides](OVERRIDES.md).
 - **Config files are now validated strictly.** An unknown key (including a
   typo such as `silence_timout`) or a value of the wrong type (for example
   `attempt_cap: banana`) is a load error, where before it was silently ignored

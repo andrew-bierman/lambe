@@ -483,7 +483,7 @@ func serviceTools(cfg *config.Config) []string {
 	if cfg == nil {
 		return append(tools, "bd", "pi", "codex-acp")
 	}
-	for _, name := range cfg.Harnesses() {
+	for _, name := range storeHarnesses(cfg) {
 		harness := *cfg
 		harness.Harness = name
 		if argv, err := daemon.HarnessCommand(&harness); err == nil {

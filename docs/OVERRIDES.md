@@ -1,0 +1,214 @@
+# Run-setting overrides and failover
+
+Override files change how Lambe runs tasks (harness, model, hooks, gates,
+environment, timeouts) without editing the shared `WORKFLOW.md` or restarting
+the daemon. `fallback_harness` lists the harnesses to try when a provider
+limit stops the current one.
+
+## Where settings come from
+
+Highest precedence first:
+
+| Source | Scope |
+| --- | --- |
+| `lambe run` flags | Every task of that daemon |
+| `overrides.yaml`, beside `config.yaml` in the user config directory (`lambe config path`) | Yours, across projects |
+| `.lambe.local.yaml` in the task-store directory | One checkout |
+| `WORKFLOW.md` front matter | Everyone who uses the workflow |
+| Config file, environment and defaults | The daemon |
+
+`overrides.yaml` is always read from the user config directory, even when
+`--config` or a project file selects another config.
+
+Inside `overrides.yaml`, from lowest to highest: `global`, `projects.X`,
+`stores.X`, `roles.X`, `projects.X.roles.Y`, `stores.X.roles.Y`. In
+`.lambe.local.yaml`, `roles.Y` beats the top-level settings.
+
+- **Store**: the `name` of an entry in the config's `trackers`.
+- **Project**: that store's directory, by path (`~` works) or by its last
+  element. A key containing `/` is a path, and a path match beats a name match.
+- **Role**: the `name` of an entry in the config's `workflows`. A daemon
+  without named workflows has no roles.
+
+## overrides.yaml
+
+`lambe init --overrides` writes a commented starter file; interactive `lambe init`
+asks. An existing file is kept.
+
+```yaml
+global:
+  harness: claude
+  model: opus                      # for the primary harness
+  fallback_harness: [agy, pi]      # or "agy -> pi"
+  supervisor:
+    silence_timeout: 15m
+    turn_timeout: 2h
+
+projects:
+  ~/code/api:                      # by path; "api" would match by name
+    env:
+      GOFLAGS: -p=3
+      API_URL: ${API_URL:-http://localhost:8080}
+    gates:
+      check_timeout: 10m
+      checks:                      # replaces the formula gates
+        - {name: tests, type: shell, command: go test ./...}
+    roles:
+      Review:
+        max_turns: 5
+
+stores:
+  web:
+    hooks:
+      before_run: npm ci
+      after_run: ""                # disables an inherited hook
+      timeout_ms: 300000
+    fallback_harness: []           # no failover for this store
+
+roles:
+  Review:
+    harness: agy
+    fallback_harness:
+      - {harness: claude, model: sonnet}
+      - pi
+```
+
+## .lambe.local.yaml
+
+The same settings at the top level, plus an optional `roles` mapping:
+
+```yaml
+harness: pi
+env: {LOG_LEVEL: debug}
+roles:
+  Review:
+    model: my-review-model
+```
+
+Add `.lambe.local.yaml` to the repository's `.gitignore`.
+
+## Keys
+
+| Key | Value |
+| --- | --- |
+| `harness` | A built-in harness or a [profile](REFERENCE.md#harness-profiles-and-git-identity) name |
+| `model` | Model for the primary harness |
+| `fallback_harness` | List of names or `{harness, model}` entries, or a string such as `agy -> claude -> pi` |
+| `agent.max_turns` (or `max_turns`) | Turn limit per attempt |
+| `agent.max_retry_backoff_ms` | Longest delay between failure retries |
+| `hooks.after_create`, `before_run`, `after_run`, `before_remove` | Shell command, or `""` to disable |
+| `hooks.timeout_ms` | Time limit for each hook |
+| `gates.dir` | Directory of TOML gate files |
+| `gates.checks` | Non-empty list of gates: `type` (`shell`, `gh:run`, `gh:pr`), its `command`, `ref` or `pr`, and an optional `name` |
+| `gates.check_timeout` | Time limit for each gate check |
+| `env.NAME` | Variable for the agent process |
+| `supervisor.silence_timeout`, `turn_timeout`, `probe_window` | Durations such as `30m` |
+| `supervisor.attempt_cap` | Attempts before needs-human, 1 to 100 |
+
+Unknown keys and invalid values are errors. `turn_timeout` must exceed
+`silence_timeout` after merging. Only `env` values expand `$VAR`, `${VAR}` and
+`${VAR:-default}` in the override files; an unset variable without a default is
+an error. A relative `gates.dir` resolves from the file that sets it, or from
+the working directory for a flag.
+
+`WORKFLOW.md` accepts the same keys at the top level. Its `agent`, `hooks` and
+`max_turns` keep their [existing rules](REFERENCE.md#configuration).
+
+## How layers merge
+
+- A single value replaces the one below it.
+- `hooks` and `env` merge per key.
+- `fallback_harness` is replaced as a whole. `[]` disables failover.
+- `gates.dir` and `gates.checks` replace each other, and one layer cannot set
+  both. Gates can be replaced but not removed.
+- A layer that picks a different harness drops the model from the layers below
+  it, because a model name belongs to the harness it was chosen for.
+
+## Models
+
+Lambe can pass a model to the `pi`, `claude`, `agy` and `codex-app-server`
+drivers. A model on a `codex` or `acp` harness is an error; choose it in the
+profile's `command` instead.
+
+## Editing while Lambe runs
+
+Lambe re-reads both files before each scan for work. A change applies from the
+next claim. Tasks already claimed, including retried and deferred ones, keep
+the settings they were claimed with. A task whose harness was not overridden
+follows the config file after a restart, as before. Creating a file applies it, and deleting
+it removes its overrides.
+
+An invalid edit is logged once as `overrides reload rejected, keeping
+last-good`, and the last valid version stays in force. At startup there is no
+earlier version, so an invalid file is an error; with
+[many stores](OPERATIONS.md#many-stores) it keeps down only the stores it
+affects. Harness profiles come from the config file and still need a restart.
+
+`lambe doctor` has an `overrides` row for each store that has an override file.
+It shows the resulting harness chain. A claim with any overridden setting
+logs `run settings resolved` with the source of each one.
+
+## Flags
+
+```sh
+lambe run --harness-override claude --model-override opus \
+  --fallback-harness-override 'agy -> pi' --max-turns-override 10
+lambe run --override supervisor.turn_timeout=2h --override env.LOG_LEVEL=debug
+```
+
+`--override KEY=VALUE` accepts any key above as a dotted path and can be
+repeated. A value starting with `[` or `{` is parsed as YAML. Flags last until
+the daemon exits, including across a config reload.
+
+## Failover
+
+The primary harness and `fallback_harness` form an ordered chain. When a turn
+ends on a provider limit:
+
+1. Lambe marks that harness limited until its reset time, or for a default wait
+   when the provider gives none.
+2. It switches to the first harness in the chain that has not been tried this
+   round and is not limited. One that cannot be launched is skipped with a
+   warning.
+3. The new harness gets the full task prompt in the same workspace. The switch
+   does not use up an attempt, but the conversation does not carry over.
+
+Each harness is tried at most once per round. A successful turn or a new
+attempt starts a new round. If none is left, the task is deferred until the
+earliest reset, again without using up an attempt.
+
+A task stays on the harness it switched to for the rest of the attempt. A new
+attempt, or a task waking from that deferral, picks from the start of the chain,
+so it returns to the primary once its limit has passed.
+
+Limits are tracked per task, and per harness and model: two models on one
+harness are separate entries. A fallback that repeats the primary harness
+without a model is ignored.
+
+The log lines are `harness limit reached; failing over` (with `from`, `to` and
+`limited_until`), `fallback harness unavailable; skipping it` and `every harness
+in the fallback chain is limited; deferring`. The task's session
+checkpoint, under `sessions/` in the state directory, keeps the last 20 switches
+in `failover.history`.
+
+### Limits of failover
+
+- The `codex` and `acp` drivers never report a provider limit, so failover
+  cannot start from them. They can be fallbacks. Use `codex-app-server` for a
+  Codex harness that can fail over.
+- Only a reported limit triggers failover. A CLI that waits silently for its
+  quota is stopped by the silence watchdog, which counts as a failed attempt.
+- `--symphony` does not use overrides or failover. It ignores the files and
+  rejects the flags.
+
+## Safety
+
+- `.lambe.local.yaml` can run commands through hooks and gates. Lambe reads it
+  from the task-store directory, never from an agent's per-issue workspace. It
+  must be a regular file, not a symlink, that you own and nobody else can write.
+- Keep `.lambe.local.yaml` out of Git. Lambe trusts it like the gate files in the
+  same directory, so a committed copy that you pull in would change the gates and
+  hooks of later tasks.
+- Resolved `env` values are stored in the private session checkpoint. For
+  secrets, let the agent inherit the variable from the daemon's environment
+  instead of listing it under `env`.

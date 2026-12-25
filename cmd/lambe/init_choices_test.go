@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/andrew-bierman/lambe/internal/config"
+	"github.com/andrew-bierman/lambe/internal/overrides"
 )
 
 func TestInitChoosesDetectedACPAgent(t *testing.T) {
@@ -93,5 +94,143 @@ func TestInitRejectsInvalidArgvBeforeWriting(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// stubPATH replaces PATH with a directory holding the named executables.
+func stubPATH(t *testing.T, names ...string) {
+	t.Helper()
+	bin := t.TempDir()
+	for _, name := range names {
+		mustNil(t, os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 99\n"), 0o700)) // #nosec G306 -- test stub needs the executable bit.
+	}
+	t.Setenv("PATH", bin)
+}
+
+func TestInitDetectsEveryHarness(t *testing.T) {
+	for _, tc := range []struct {
+		installed []string
+		detected  string
+		harness   string
+	}{
+		{[]string{"claude"}, "claude", "claude"},
+		{[]string{"agy"}, "agy", "agy"},
+		{[]string{"agy", "claude"}, "claude, agy", "claude"},
+		{[]string{"agy", "claude", "codex", "codex-acp", "pi"}, "pi, codex, codex-app-server, claude, agy", "pi"},
+	} {
+		t.Run(strings.Join(tc.installed, "+"), func(t *testing.T) {
+			isolatedConfigDir(t)
+			t.Chdir(t.TempDir())
+			mustNil(t, os.Mkdir(".beads", 0o750))
+			stubPATH(t, append(tc.installed, "bd")...)
+			var out bytes.Buffer
+			mustNil(t, runInit(nil, strings.NewReader("\n\n"), &out))
+			cfg, err := config.Load(config.Options{File: config.DefaultPath(), Env: []string{}})
+			mustNil(t, err)
+			if cfg.Harness != tc.harness || !strings.Contains(out.String(), "Detected agent harnesses: "+tc.detected+"\n") {
+				t.Errorf("harness = %q, want %q; output:\n%s", cfg.Harness, tc.harness, out.String())
+			}
+			if strings.Contains(out.String(), "not found") {
+				t.Errorf("install hint for an installed executable:\n%s", out.String())
+			}
+		})
+	}
+}
+
+func TestInitPrintsInstallCommands(t *testing.T) {
+	const missing = " was not found on PATH"
+	for _, tc := range []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{"pi", nil, []string{"npm install -g @earendil-works/pi-coding-agent   # pi" + missing}},
+		{"claude", []string{"--harness", "claude"}, []string{"https://claude.ai/install.sh | bash   # claude" + missing}},
+		{"agy", []string{"--harness", "agy"}, []string{"https://antigravity.google/cli/install.sh | bash   # agy" + missing}},
+		{"codex", []string{"--harness", "codex"}, []string{"npm install -g @agentclientprotocol/codex-acp   # codex-acp" + missing}},
+		{"app-server", []string{"--harness", "codex-app-server"}, []string{"npm install -g @openai/codex   # codex" + missing}},
+		{"acp agent", []string{"--acp-agent", "gemini"}, []string{"npm install -g @google/gemini-cli   # gemini" + missing}},
+		{"beads", nil, []string{"gastownhall/beads/main/scripts/install.sh | bash   # bd" + missing}},
+		{"adapters", []string{"--acp-command", `["my-agent"]`, "--tracker-command", `["my-tracker"]`}, []string{"my-agent was not found; install it or correct acp.command", "my-tracker was not found; create the adapter", "docs/TASK-STORE-ADAPTERS.md"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolatedConfigDir(t)
+			t.Chdir(t.TempDir())
+			stubPATH(t)
+			var out bytes.Buffer
+			mustNil(t, runInit(append(tc.args, "--non-interactive"), strings.NewReader(""), &out))
+			_, steps, _ := strings.Cut(out.String(), "next steps:")
+			for _, want := range tc.want {
+				if !strings.Contains(steps, want) {
+					t.Errorf("next steps lack %q:\n%s", want, steps)
+				}
+			}
+		})
+	}
+}
+
+func TestEveryInitHarnessHasAnInstallCommand(t *testing.T) {
+	for _, name := range initHarnessNames() {
+		if harnessInstalls[name] == "" {
+			t.Errorf("no install command for %s", name)
+		}
+	}
+}
+
+func TestInitWritesStarterOverridesOnlyOnRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name, input string
+		args        []string
+		want        bool
+	}{
+		{"declined by default", "\n\n\n", nil, false},
+		{"accepted", "\n\ny\n", nil, true},
+		{"flag", "", []string{"--non-interactive", "--harness", "claude", "--overrides"}, true},
+		{"non-interactive", "", []string{"--non-interactive"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := isolatedConfigDir(t)
+			t.Chdir(t.TempDir())
+			mustNil(t, os.Mkdir(".beads", 0o750))
+			stubPATH(t, "claude", "agy", "bd")
+			mustNil(t, runInit(tc.args, strings.NewReader(tc.input), &bytes.Buffer{}))
+			path := filepath.Join(dir, "lambe", overrides.UserFileName)
+			content, err := os.ReadFile(path) // #nosec G304 -- test directory
+			if !tc.want {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("overrides.yaml written without a request: %v", err)
+				}
+				return
+			}
+			mustNil(t, err)
+			// As written it changes nothing; uncommented it is valid.
+			set, err := overrides.Load(overrides.Options{UserPath: path})
+			mustNil(t, err)
+			if s, _ := overrides.Merge(set.Layers().Stack(overrides.Target{Dir: "/x/my-repo"})); s.Harness != nil {
+				t.Errorf("the starter file changes settings: %+v", s)
+			}
+			_, body, _ := strings.Cut(string(content), "# global:")
+			uncommented := strings.ReplaceAll("\n# global:"+body, "\n# ", "\n")
+			live, err := overrides.ParseFile([]byte(uncommented), dir, nil)
+			mustNil(t, err)
+			if chain := live.Global.Chain(); len(chain) != 2 || chain[0].Name != "claude" || chain[1].Name != "agy" {
+				t.Errorf("suggested chain = %v, want the detected harnesses", chain)
+			}
+		})
+	}
+}
+
+func TestInitKeepsExistingOverrides(t *testing.T) {
+	dir := isolatedConfigDir(t)
+	t.Chdir(t.TempDir())
+	path := filepath.Join(dir, "lambe", overrides.UserFileName)
+	mustNil(t, os.MkdirAll(filepath.Dir(path), 0o750))
+	mustNil(t, os.WriteFile(path, []byte("global: {harness: agy}\n"), 0o600))
+	var out bytes.Buffer
+	mustNil(t, runInit([]string{"--non-interactive", "--overrides"}, strings.NewReader(""), &out))
+	content, err := os.ReadFile(path) // #nosec G304 -- test directory
+	mustNil(t, err)
+	if string(content) != "global: {harness: agy}\n" || !strings.Contains(out.String(), "kept existing "+path) {
+		t.Errorf("existing overrides replaced: %q\n%s", content, out.String())
 	}
 }

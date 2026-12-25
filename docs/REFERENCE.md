@@ -172,6 +172,9 @@ workflows:
     harness: codex     # a built-in harness or a named profile
 ```
 
+A `harness` in the workflow's `WORKFLOW.md` or in an [override](OVERRIDES.md)
+replaces the one set here.
+
 Startup checks every harness a workflow names before claiming work. A saved
 conversation stays with the harness that created it.
 Their instructions, hooks, and completion gates are saved in the run
@@ -268,7 +271,9 @@ working directory, then the **user file** (`lambe config path` prints it). The
 search never reaches your home directory or above (from a folder outside home
 it checks only that folder). The chosen file is used whole: a project file
 replaces the user file and does not merge with it, so one file always says
-which trackers and harness a daemon serves. A project file must be a regular
+which trackers a daemon serves and its default harness. Run settings such as the
+harness, hooks and timeouts can be layered on top with
+[override files](OVERRIDES.md). A project file must be a regular
 file you own that nobody else can write; otherwise Lambe refuses it with an
 error instead of quietly using another config. `lambe service install` pins
 the file in effect, so the service keeps using it from any directory.
@@ -276,6 +281,7 @@ the file in effect, so the service keeps using it from any directory.
 ```sh
 lambe init --project            # write ./.lambe/config.yaml (this project only)
 lambe init --global             # write the user file even inside a project
+lambe init --overrides          # also write a starter overrides.yaml
 lambe config path [-json]       # both paths, and which level is in effect
 lambe config show [-global|-project] [-json]   # load it and print its summary
 ```
@@ -412,8 +418,10 @@ one, and only on explicit operator action. Exit codes match `lambe status`.
 
 The full key list (type, default, environment variable, meaning) is the
 generated [configuration reference](reference/config.md). Precedence is
-defaults, then the config file, then environment variables; there are no
-per-key command-line flags. Config files inherit the local tracker default
+defaults, then the config file, then environment variables. Config keys have no
+command-line flags. Run settings (harness, model, hooks, gates, agent environment
+and timeouts) do, and can also come from `WORKFLOW.md` and override files; see
+[run-setting overrides](OVERRIDES.md). Config files inherit the local tracker default
 unless they set `trackers`.
 
 On a shared tracker, set `labels` so lambe claims only issues explicitly

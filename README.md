@@ -165,6 +165,26 @@ A rejected gate counts as a failed attempt and the task is retried.
 [Run a disposable task](docs/OPERATIONS.md#run-a-disposable-task) walks
 through a throwaway tracker, one task, and a shell gate.
 
+## Overrides and failover
+
+Put personal run settings in `overrides.yaml` beside your config file, or in an
+untracked `.lambe.local.yaml` in the task-store directory. Edits apply from the
+next claim, without a restart. When a harness reports a provider limit,
+`fallback_harness` names the ones to try next.
+
+```yaml
+# overrides.yaml
+global:
+  harness: claude
+  fallback_harness: [agy, pi]
+projects:
+  api:
+    env: {LOG_LEVEL: debug}
+```
+
+`lambe run` also has flags for these settings. See
+[Overrides and failover](docs/OVERRIDES.md) for precedence and every key.
+
 ## More than one machine
 
 Lambe claims work through the configured task store, so two supervisors can share a tracker
@@ -218,6 +238,7 @@ Lambe is named for Lambeosaurus, a dinosaur whose hollow crest may have amplifie
 | [Operations guide](docs/OPERATIONS.md) | Run a disposable task, day-to-day operation |
 | [Reference](docs/REFERENCE.md) | CLI exit codes and completions, harnesses, workflows, restart behavior |
 | [Configuration reference](docs/reference/config.md) | Every config key, default and environment variable (generated) |
+| [Overrides and failover](docs/OVERRIDES.md) | Per-project, store and role run settings, and fallback harnesses |
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | Symptoms, causes and fixes; start with `lambe doctor` |
 | [Glossary](docs/GLOSSARY.md) | Symphony, Beads, gates, attempts, claims, leases, workflows |
 | [Upgrading](docs/UPGRADING.md) | What to do on each upgrade and what changed |

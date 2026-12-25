@@ -32,12 +32,9 @@ func FindProject(start, home string) (string, error) {
 			return "", nil
 		}
 		p := filepath.Join(dir, ProjectConfigRel)
-		if fi, err := os.Lstat(p); err == nil {
-			if !fi.Mode().IsRegular() {
-				return "", fmt.Errorf("project config %s is not a regular file; pass --config to choose a file", p)
-			}
-			if !ownedAndPrivate(fi) {
-				return "", fmt.Errorf("project config %s is not owned by you or is group/world-writable; fix its permissions or pass --config", p)
+		if _, err := os.Lstat(p); err == nil {
+			if err := CheckProjectFile(p); err != nil {
+				return "", fmt.Errorf("%w, or pass --config to choose another file", err)
 			}
 			return p, nil
 		}
@@ -45,4 +42,20 @@ func FindProject(start, home string) (string, error) {
 			return "", nil
 		}
 	}
+}
+
+// CheckProjectFile refuses a file found inside a project folder unless it is a
+// regular file (not a symlink) that you own and nobody else can write.
+func CheckProjectFile(path string) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("project config %s is not a regular file", path)
+	}
+	if !ownedAndPrivate(fi) {
+		return fmt.Errorf("project config %s is not owned by you or is group/world-writable; fix its permissions", path)
+	}
+	return nil
 }

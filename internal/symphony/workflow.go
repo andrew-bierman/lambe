@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -91,7 +92,16 @@ type Workflow struct {
 	Revision               Revision
 	Name                   string
 	GateSpec               json.RawMessage
+	// Extensions holds the front-matter keys in ExtensionKeys as parsed. The
+	// daemon resolves them into Run at claim time; they are not checkpointed.
+	Extensions map[string]any `json:"-"`
+	// Run holds the resolved per-run settings; nil inherits everything.
+	Run *RunSettings `json:",omitempty"`
 }
+
+// ExtensionKeys are the front-matter keys Lambe adds to the Symphony schema.
+// The Symphony profile ignores them.
+var ExtensionKeys = []string{"harness", "model", "fallback_harness", "env", "gates", "supervisor"}
 
 // EnvLookup resolves an environment variable name to its value, reporting
 // whether it was set. It is a parameter so tests can fix the environment.
@@ -141,8 +151,15 @@ func ParseWorkflow(content []byte, env EnvLookup) (*Workflow, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Gate commands are shell text whose variables exist only when the gate
+	// runs, so they are kept as written.
+	gates, hasGates := raw["gates"]
+	delete(raw, "gates")
 	if err := substituteEnv(raw, env, trackerSecrets); err != nil {
 		return nil, err
+	}
+	if hasGates {
+		raw["gates"] = gates
 	}
 
 	wf := &Workflow{
@@ -255,6 +272,15 @@ func ParseWorkflow(content []byte, env EnvLookup) (*Workflow, error) {
 		}
 	}
 
+	for _, key := range ExtensionKeys {
+		if v, ok := raw[key]; ok {
+			if wf.Extensions == nil {
+				wf.Extensions = map[string]any{}
+			}
+			wf.Extensions[key] = v
+		}
+	}
+
 	wf.PromptBody = strings.TrimLeft(string(body), "\r\n")
 	if err := workflowSettings(raw, wf); err != nil {
 		return nil, err
@@ -354,6 +380,19 @@ func substituteEnv(tree map[string]any, env EnvLookup, trackerSecrets []string) 
 	}
 	_, err := walk(tree)
 	return err
+}
+
+// ExpandEnv resolves $VAR, ${VAR} and ${VAR:-default} in s the way WORKFLOW.md
+// front matter does. An unset variable without a default is an error.
+func ExpandEnv(s string, env EnvLookup) (string, error) {
+	if env == nil {
+		env = OSEnv
+	}
+	out, err := expandEnv(s, env, nil)
+	if err != nil {
+		return "", errors.New(strings.TrimPrefix(err.Error(), "WORKFLOW.md: "))
+	}
+	return out, nil
 }
 
 // expandEnv performs $VAR resolution over one string.

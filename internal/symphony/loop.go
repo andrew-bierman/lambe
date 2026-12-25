@@ -64,6 +64,10 @@ type TurnRequest struct {
 	Prompt        string
 	Workspace     string
 	Revision      Revision
+	// Harness is the chain entry to run; empty uses the runner's default.
+	Harness HarnessChoice
+	// Run holds the pinned per-run settings; nil inherits everything.
+	Run *RunSettings
 }
 
 // TurnExit classifies how a turn ended.
@@ -109,6 +113,9 @@ type GateRequest struct {
 	Revision  Revision
 	GateSpec  json.RawMessage
 	Output    string
+	// CheckTimeout and AttemptCap override the evaluator's own when positive.
+	CheckTimeout time.Duration
+	AttemptCap   int
 }
 
 // GateVerdict is the three-valued gate outcome.
@@ -515,6 +522,8 @@ type session struct {
 	// a permanent gate condition is escalated to a human instead of retrying
 	// forever (issue #18).
 	gateErrors int
+	// failover is the run's position in its harness chain.
+	failover failover
 }
 
 type claimRelease struct {
@@ -635,6 +644,9 @@ func (l *Loop) failureDelay(s *session) time.Duration {
 		return l.FailureDelay(attempt)
 	}
 	retryCap := l.RetryCap
+	if retryCap <= 0 && s.wf != nil && s.wf.Run != nil {
+		retryCap = s.wf.Run.MaxRetryBackoff
+	}
 	if retryCap <= 0 {
 		wf := s.wf
 		if loader, _ := l.workflowLoader(s.issue); loader != nil {
@@ -906,6 +918,11 @@ func (l *Loop) dispatch(ctx context.Context) error {
 						continue
 					}
 					s = checkpointSession(saved)
+					if l.PrepareWorkflow != nil && saved.Attempt <= 0 && saved.Thread == "" && pinnedRoute == routeLabel {
+						// The earlier claim never started an attempt, so
+						// this one resolves its settings again.
+						s.wf = wf
+					}
 					switch {
 					case saved.Attempt <= 0:
 						kind = RetryFailure
@@ -961,7 +978,7 @@ func (l *Loop) dispatch(ctx context.Context) error {
 		s.issue = claimed
 		if l.CheckpointDir != "" {
 			if err := l.stopRecordedAgent(ctx, claimed.ID); err != nil {
-				l.recovery[claimed.ID] = checkpoint{Version: 1, Phase: checkpointClaiming, Issue: claimed, Workflow: s.wf, Attempt: s.attempt, Turn: s.turn, Thread: s.thread, ThreadHarness: s.threadHarness, Key: s.key, Workspace: s.workspace, Retry: &Retry{IssueID: claimed.ID, Kind: kind, At: time.Now()}}
+				l.recovery[claimed.ID] = checkpoint{Version: 1, Phase: checkpointClaiming, Issue: claimed, Workflow: s.wf, Attempt: s.attempt, Turn: s.turn, Thread: s.thread, ThreadHarness: s.threadHarness, Key: s.key, Workspace: s.workspace, Failover: s.failover, Retry: &Retry{IssueID: claimed.ID, Kind: kind, At: time.Now()}}
 				l.Log.Error("claim recovery blocked", "issue", claimed.ID, "error", err)
 				continue
 			}
@@ -1150,8 +1167,13 @@ func (w *worker) runAttempt(ctx, daemonCtx context.Context, s *session, nextAtte
 		}
 		s.attempt++
 		s.turn = 0
+		s.failover.Reselect = true
 	}
 	wf := s.wf
+	if s.failover.selectHarness(wf.harnessChain(), time.Now(), l.harnessAvailable) {
+		// Another harness cannot continue the previous one's conversation.
+		s.turn = 0
+	}
 	spaces := l.workspaceManager(wf)
 	if err := l.saveCheckpoint(s, checkpointPreparing, &Retry{IssueID: s.issue.ID, Kind: RetryContinuation, At: time.Now()}); err != nil {
 		log.Error("cannot persist attempt before hooks", "error", err)
@@ -1256,6 +1278,8 @@ func (w *worker) runTurn(ctx context.Context, s *session, ws *Workspace, log *sl
 		Prompt:        prompt,
 		Workspace:     ws.Dir,
 		Revision:      wf.Revision,
+		Harness:       s.failover.Active,
+		Run:           wf.Run,
 	})
 	w.interrupted = ctx.Err() != nil
 	if err == nil && w.interrupted {
@@ -1285,11 +1309,16 @@ func (w *worker) runTurn(ctx context.Context, s *session, ws *Workspace, log *sl
 	}
 
 	if res.Exit == TurnDeferred {
-		until := res.WakeAt
-		if until.IsZero() {
-			until = time.Now().Add(DefaultDeferHorizon)
+		switched, until, reason := w.limitReached(s, res)
+		if switched {
+			// Replay the task from its full prompt on the next harness,
+			// inside the same attempt.
+			l.closeRunnerSession(ctx, s.issue.ID)
+			s.turn = 0
+			w.schedule(s, RetryContinuation, l.ContinuationDelay)
+			return true
 		}
-		if err := l.Tracker.Defer(ctx, s.issue.ID, until, "runner deferred turn: "+res.Output); err != nil {
+		if err := l.Tracker.Defer(ctx, s.issue.ID, until, "runner deferred turn: "+reason); err != nil {
 			log.Error("defer failed, falling back to failure retry", "error", err)
 			w.schedule(s, RetryFailure, l.failureDelay(s))
 			return true
@@ -1311,6 +1340,8 @@ func (w *worker) runTurn(ctx context.Context, s *session, ws *Workspace, log *sl
 		w.schedule(s, RetryFailure, l.failureDelay(s))
 		return true
 	}
+
+	s.failover.Tried = nil
 
 	if res.Settled && !l.SymphonyProfile {
 		return w.evaluateGate(ctx, s, res.Output, log)
@@ -1441,14 +1472,18 @@ func (w *worker) evaluateGate(ctx context.Context, s *session, output string, lo
 		w.schedule(s, RetryGate, l.ContinuationDelay)
 		return true
 	}
-	outcome, gerr := l.Gates.Evaluate(ctx, GateRequest{
+	req := GateRequest{
 		Issue:     s.issue,
 		Attempt:   s.attempt,
 		Workspace: s.workspace,
 		Revision:  s.wf.Revision,
 		GateSpec:  s.wf.GateSpec,
 		Output:    output,
-	})
+	}
+	if run := s.wf.Run; run != nil {
+		req.CheckTimeout, req.AttemptCap = run.GateCheckTimeout, run.AttemptCap
+	}
+	outcome, gerr := l.Gates.Evaluate(ctx, req)
 	if ctx.Err() != nil && (gerr != nil || outcome.Verdict == GateErr) {
 		// The evaluation was cut short by shutdown or reconciliation, so the
 		// error says nothing about the gate. Retry it later without counting
