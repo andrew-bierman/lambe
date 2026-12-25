@@ -637,7 +637,7 @@ func TestBareCommandsLoadInitializedConfigurationFromAnotherDirectory(t *testing
 		t.Fatal(err)
 	}
 	t.Chdir(t.TempDir())
-	cfg, path, err := parseCommon(nil)
+	cfg, path, err := loadConfig("")
 	if err != nil || path != filepath.Join(home, "lambe", "config.yaml") || cfg.Harness != "codex" || cfg.Trackers[0].Path != project || cfg.WorkflowPath != filepath.Join(project, "WORKFLOW.md") {
 		t.Fatalf("bare command ignored initialized setup: path=%q cfg=%+v err=%v", path, cfg, err)
 	}

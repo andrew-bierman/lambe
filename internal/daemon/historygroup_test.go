@@ -229,7 +229,7 @@ func TestStatusReadsGateRejectionLog(t *testing.T) {
 	if err := NewGateRejectionLog(GateRejectionLogPath(state, cfg)).Record("T-7", 3, "build failed", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := readReport(cfg, "testbox")
+	rep, err := readReport(t.Context(), cfg, "testbox")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +278,7 @@ func TestStatusSurfacesOrphanScanError(t *testing.T) {
 	if err := os.WriteFile(ckpt, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := readReport(cfg, "testbox")
+	rep, err := readReport(t.Context(), cfg, "testbox")
 	if err != nil {
 		t.Fatal(err)
 	}

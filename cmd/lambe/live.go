@@ -38,6 +38,7 @@ func runLive(args []string, useTUI bool, in io.Reader, out io.Writer) error {
 	}
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	configFile := fs.String("config", "", "config file")
+	store := storeFlag(fs)
 	var issue, snapshotSource string
 	var snapshotMode bool
 	var demo, follow, asJSON, brief bool
@@ -69,15 +70,15 @@ func runLive(args []string, useTUI bool, in io.Reader, out io.Writer) error {
 		return usageError{errors.New("--brief needs --json")}
 	}
 	if demo {
-		if *configFile != "" || snapshotMode {
-			return usageError{errors.New("-demo requires lambe tui without -config or -snapshot")}
+		if *configFile != "" || *store != "" || snapshotMode {
+			return usageError{errors.New("-demo requires lambe tui without -config, -store or -snapshot")}
 		}
 		_, err := fmt.Fprintf(out, "Try the sample dashboard without a task store or agent:\n\n%s\n", snapshotDemoCommand)
 		return err
 	}
 	if snapshotMode {
-		if *configFile != "" {
-			return usageError{errors.New("--snapshot cannot be combined with --config")}
+		if *configFile != "" || *store != "" {
+			return usageError{errors.New("--snapshot cannot be combined with --config or --store")}
 		}
 		if snapshotSource != "-" {
 			file, err := os.Open(snapshotSource) // #nosec G304 -- explicit operator-selected snapshot
@@ -106,13 +107,19 @@ func runLive(args []string, useTUI bool, in io.Reader, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if cfg, err = selectStore(cfg, *store); err != nil {
+		return err
+	}
 	path := daemon.LivePath(daemon.DefaultStateDir(), cfg)
 
 	if useTUI {
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
+		// The combined dashboard spans stores that may reuse issue IDs, so it
+		// gets no store to act on: task actions and queue readiness, which
+		// would poll every tracker, need --store.
 		trackerPath := ""
-		if len(cfg.Trackers) > 0 {
+		if len(cfg.Trackers) > 0 && !cfg.Multiplexed() {
 			trackerPath = cfg.Trackers[0].Path
 		}
 		var queue func(string) (string, error)
@@ -210,6 +217,8 @@ type liveBrief struct {
 	Alive        bool
 	Machine      string
 	LambeVersion string
+	// Stores lists a multiplexed daemon's stores, as in the full snapshot.
+	Stores []daemon.LiveStore `json:",omitempty"`
 }
 
 func newLiveBrief(s daemon.LiveSnapshot, alive bool, machine, version string, now time.Time, stallAfter time.Duration) liveBrief {
@@ -247,7 +256,7 @@ func newLiveBrief(s daemon.LiveSnapshot, alive bool, machine, version string, no
 	return liveBrief{
 		PID: s.PID, Identity: s.Identity, UpdatedAt: s.UpdatedAt, TickAt: s.TickAt,
 		Runs: convert(s.Runs), History: convert(s.History),
-		Alive: alive, Machine: machine, LambeVersion: version,
+		Alive: alive, Machine: machine, LambeVersion: version, Stores: s.Stores,
 	}
 }
 
@@ -276,7 +285,11 @@ func runLogsFollow(path string, stallAfter time.Duration, issue string, follow, 
 		runs := selectRuns(snapshot, issue)
 		if issue != "" && len(runs) == 0 && !notifiedMissing {
 			notifiedMissing = true
-			if _, err := fmt.Fprintf(out, "No current or archived output for %s yet.\n", terminalText(issue)); err != nil {
+			hint := ""
+			if len(snapshot.Stores) > 0 && !strings.Contains(issue, "/") {
+				hint = " This daemon runs several stores: use --issue STORE/ISSUE, or add --store NAME."
+			}
+			if _, err := fmt.Fprintf(out, "No current or archived output for %s yet.%s\n", terminalText(issue), hint); err != nil {
 				return err
 			}
 		}

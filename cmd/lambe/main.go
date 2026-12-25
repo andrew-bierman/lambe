@@ -37,19 +37,6 @@ func main() {
 	os.Exit(execute(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
-// parseCommon loads configuration from the shared -config flag.
-func parseCommon(args []string) (*config.Config, string, error) {
-	fs := flag.NewFlagSet("lambe", flag.ContinueOnError)
-	configFile := fs.String("config", "", configFlagHelp)
-	if err := parseFlags(fs, args); err != nil {
-		return nil, "", err
-	}
-	if err := noArgs(fs); err != nil {
-		return nil, "", err
-	}
-	return loadConfig(*configFile)
-}
-
 // loadConfig resolves and loads the configuration for an explicit -config
 // value (empty means the default path, if present).
 func loadConfig(explicit string) (*config.Config, string, error) {
@@ -124,6 +111,20 @@ func runDaemon(args []string) error {
 	if cfg.SymphonyMode {
 		return runSymphony(cfg, configPath)
 	}
+	if cfg.Multiplexed() {
+		if err := daemon.CheckHarness(cfg); err != nil {
+			return err
+		}
+		m, err := newMux(cfg, configPath)
+		if err != nil {
+			return err
+		}
+		return m.Run(context.Background()) // handles its own signals
+	}
+	if len(cfg.Trackers) > 1 {
+		logging.Default().Warn("only the first tracker is supervised; set multiplex.enable to supervise all of them",
+			"supervised", cfg.Trackers[0].Name, "ignored", len(cfg.Trackers)-1)
+	}
 	if err := requireLocalTracker(cfg); err != nil {
 		return err
 	}
@@ -159,11 +160,17 @@ func parseRunConfig(args []string) (*config.Config, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
+	if cfg.Multiplexed() && *symphonyMode {
+		return nil, "", usageError{errors.New("--symphony runs one workflow-owned tracker and cannot be combined with multiplex.enable")}
+	}
 	if fs.NArg() == 1 {
 		if len(cfg.Workflows) != 0 {
 			return nil, "", usageError{fmt.Errorf("a positional workflow path cannot be combined with configured named workflows")}
 		}
 		cfg.WorkflowPath = fs.Arg(0)
+	} else if cfg.Multiplexed() {
+		// Each store resolves and checks its own workflow.
+		return cfg, configPath, nil
 	} else if configPath == "" {
 		cfg.WorkflowPath = "WORKFLOW.md"
 	}
@@ -171,14 +178,13 @@ func parseRunConfig(args []string) (*config.Config, string, error) {
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve workflow path %q: %w", cfg.WorkflowPath, err)
 	}
-	info, err := os.Stat(workflowPath)
-	if err != nil {
-		return nil, "", fmt.Errorf("read %s: %w; create the agent workflow first with lambe init or pass a workflow path", workflowPath, err)
-	}
-	if !info.Mode().IsRegular() {
-		return nil, "", fmt.Errorf("workflow %s must be a regular file", workflowPath)
+	if err := requireWorkflowFile(workflowPath); err != nil {
+		return nil, "", err
 	}
 	cfg.WorkflowPath = workflowPath
+	if fs.NArg() == 1 {
+		cfg.UseWorkflow(workflowPath)
+	}
 	cfg.SymphonyMode = *symphonyMode
 	return cfg, configPath, nil
 }
@@ -225,6 +231,7 @@ func runStatus(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("lambe status", flag.ContinueOnError)
 	configFile := fs.String("config", "", configFlagHelp)
 	asJSON := fs.Bool("json", false, "print a state API snapshot as JSON")
+	store := storeFlag(fs)
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
@@ -235,12 +242,22 @@ func runStatus(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if err := requireLocalTracker(cfg); err != nil {
+	if cfg, err = selectStore(cfg, *store); err != nil {
 		return err
 	}
 	machine, actor := hostIdentity(cfg)
+	id := httpstate.Daemon{Machine: machine, Version: buildVersion().Version, ConfigPath: path, Actor: actor}
+	if cfg.Multiplexed() {
+		stores := daemon.StoresStatus{Stores: cfg.Stores(os.Hostname), Check: requireLocalTracker}
+		if *asJSON {
+			return stores.JSON(out, id, time.Now())
+		}
+		return stores.Text(out, machine)
+	}
+	if err := requireLocalTracker(cfg); err != nil {
+		return err
+	}
 	if *asJSON {
-		id := httpstate.Daemon{Machine: machine, Version: buildVersion().Version, ConfigPath: path, Actor: actor}
 		return daemon.StatusJSON(out, cfg, id, time.Now())
 	}
 	return daemon.Status(out, cfg, machine)
@@ -271,8 +288,20 @@ func readExitCode(err error) int {
 // tick loop, then proxies tool calls into it. The daemon proper may be
 // running separately; spawns register runs its next tick dispatches.
 func runMCP(args []string) error {
-	cfg, _, err := parseCommon(args)
+	fs := flag.NewFlagSet("lambe mcp", flag.ContinueOnError)
+	configFile := fs.String("config", "", configFlagHelp)
+	store := storeFlag(fs)
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if err := noArgs(fs); err != nil {
+		return err
+	}
+	cfg, _, err := loadConfig(*configFile)
 	if err != nil {
+		return err
+	}
+	if cfg, err = requireStore(cfg, *store); err != nil {
 		return err
 	}
 	if err := requireLocalTracker(cfg); err != nil {

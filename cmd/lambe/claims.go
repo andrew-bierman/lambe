@@ -14,7 +14,7 @@ import (
 	"github.com/andrew-bierman/lambe/internal/daemon"
 )
 
-const claimsUsage = "usage: lambe claims list [--config FILE] | lambe claims release [--config FILE] [--force] ISSUE"
+const claimsUsage = "usage: lambe claims list [--config FILE] [--store NAME] | lambe claims release [--config FILE] [--store NAME] [--force] ISSUE"
 
 // runClaims implements `lambe claims list|release`: the operator's view of
 // orphaned claims and the only path that ever releases one.
@@ -25,6 +25,7 @@ func runClaims(args []string, out io.Writer) error {
 	sub := args[0]
 	fs := flag.NewFlagSet("lambe claims "+sub, flag.ContinueOnError)
 	configFile := fs.String("config", "", configFlagHelp)
+	store := storeFlag(fs)
 	force := fs.Bool("force", false, "release without checking workspace and agent (release only)")
 	if err := parseFlags(fs, args[1:]); err != nil {
 		return err
@@ -34,6 +35,9 @@ func runClaims(args []string, out io.Writer) error {
 	}
 	cfg, _, err := loadConfig(*configFile)
 	if err != nil {
+		return err
+	}
+	if cfg, err = requireStore(cfg, *store); err != nil {
 		return err
 	}
 	if err := requireLocalTracker(cfg); err != nil {
