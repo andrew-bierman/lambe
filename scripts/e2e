@@ -41,10 +41,12 @@ _FAKEAGENT_BIN = None
 
 def setUpModule():
     global _SCRATCH, _BUILD_ROOT, _LAMBE_BIN, _LAMBE_RELEASE_BIN, _FAKEAGENT_BIN
-    cache = Path.home() / ".cache" / "lambe-e2e"
-    cache.mkdir(parents=True, exist_ok=True)
-    _SCRATCH = tempfile.TemporaryDirectory(dir=cache)
+    scratch = Path(os.environ.get("LAMBE_E2E_ROOT") or Path.home() / ".cache" / "lambe-e2e").resolve()
+    require_no_tracker_above(scratch)
+    scratch.mkdir(parents=True, exist_ok=True)
+    _SCRATCH = tempfile.TemporaryDirectory(dir=scratch)
     _BUILD_ROOT = Path(_SCRATCH.name)
+    require_bd_finds_nothing(_BUILD_ROOT)
     build_tmp = _BUILD_ROOT / "build-tmp"
     build_tmp.mkdir()
     build_env = dict(os.environ, TMPDIR=str(build_tmp))
@@ -69,6 +71,35 @@ def setUpModule():
         ["go", "build", "-p", "3", "-o", str(_FAKEAGENT_BIN), "./internal/harness/acp/fakeagent"],
         cwd=ROOT, env=build_env, check=True,
     )
+
+
+def require_no_tracker_above(scratch):
+    """Refuse a scratch directory from which bd could reach a real tracker.
+
+    bd walks up from its working directory until it finds .beads, so a scratch
+    directory under a home that has one would run these tests against it.
+    """
+    for directory in (scratch, *scratch.parents):
+        if os.path.lexists(directory / ".beads"):
+            raise RuntimeError(
+                f"{directory / '.beads'} is a real tracker above the scratch directory {scratch}; "
+                "set LAMBE_E2E_ROOT to a directory outside it, such as /var/tmp/lambe-e2e"
+            )
+
+
+def require_bd_finds_nothing(scratch):
+    """Ask bd itself, with the environment the tests give it."""
+    bd = find_bd_binary()
+    if bd is None:
+        return
+    home = scratch / "guard-home"
+    home.mkdir()
+    found = subprocess.run(
+        [bd, "where", "--json"], cwd=scratch, env=dict(HOME=str(home), PATH=os.defpath),
+        capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+    )
+    if found.returncode == 0:
+        raise RuntimeError(f"bd found a tracker from the scratch directory {scratch}: {found.stdout}")
 
 
 def tearDownModule():

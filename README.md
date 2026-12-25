@@ -251,7 +251,7 @@ Lambe is named for Lambeosaurus, a dinosaur whose hollow crest may have amplifie
 
 ## Contributing
 
-Run `scripts/e2e` on Linux or macOS with Python 3.9+ and the Go version in `mise.toml`. The suite builds Lambe and exercises the installer script, setup and missing-gate diagnostics, CLI exit codes, config and state discovery, the README snapshot TUI in a real PTY, loopback state API recovery, and MCP server startup. Real Beads-backed walkthrough flows also run automatically when `bd` is on `PATH` (or required when `LAMBE_TEST_BD=1`); without `bd`, those cases skip and no Beads installation, credentials or agent is needed.
+Run `scripts/e2e` on Linux or macOS with Python 3.9+ and the Go version in `mise.toml`. The suite builds Lambe and exercises the installer script, setup and missing-gate diagnostics, CLI exit codes, config and state discovery, the README snapshot TUI in a real PTY, loopback state API recovery, and MCP server startup. Real Beads-backed walkthrough flows also run automatically when `bd` is on `PATH` (or required when `LAMBE_TEST_BD=1`); without `bd`, those cases skip and no Beads installation, credentials or agent is needed. Scratch files go under `~/.cache/lambe-e2e`, or `LAMBE_E2E_ROOT` if set. The suite refuses to start when a `.beads` directory exists above that location, because `bd` would find and use it.
 
 Issues and pull requests are welcome. Start with
 [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately, as
