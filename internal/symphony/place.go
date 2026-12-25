@@ -38,6 +38,22 @@ type localWorkspaces struct{ *WorkspaceManager }
 // recorded with their tracker attempt, see Loop.stopRecordedAgent.
 func (localWorkspaces) StopAgent(context.Context, string) error { return nil }
 
+// Ensure first stops a hook that a killed daemon left running for key.
+func (w localWorkspaces) Ensure(ctx context.Context, key string, hooks map[HookName]string) (*Workspace, error) {
+	if err := w.stopStaleHook(ctx, key); err != nil {
+		return nil, err
+	}
+	return w.WorkspaceManager.Ensure(ctx, key, hooks)
+}
+
+// Remove first stops a hook that a killed daemon left running for key.
+func (w localWorkspaces) Remove(ctx context.Context, key string, hooks map[HookName]string) error {
+	if err := w.stopStaleHook(ctx, key); err != nil {
+		return err
+	}
+	return w.WorkspaceManager.Remove(ctx, key, hooks)
+}
+
 // pool returns the host pool, or nil when every run is local.
 func (l *Loop) pool() HostPool {
 	if l.SymphonyProfile {

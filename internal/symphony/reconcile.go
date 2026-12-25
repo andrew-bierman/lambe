@@ -160,7 +160,7 @@ func (l *Loop) sweepWorkspace(ctx context.Context, issue tracker.Issue) error {
 	}
 	wf := l.Loader.Current()
 	spaces := l.workspaceManager(wf, l.issueLog(issue))
-	return spaces.Remove(ctx, key, wf.Hooks)
+	return localWorkspaces{&spaces}.Remove(ctx, key, wf.Hooks)
 }
 
 // Reconcile performs the ID-refresh read for the given issue ids and
