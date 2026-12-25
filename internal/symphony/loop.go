@@ -19,6 +19,7 @@ import (
 
 	"github.com/andrew-bierman/lambe/internal/logging"
 	"github.com/andrew-bierman/lambe/internal/proc"
+	"github.com/andrew-bierman/lambe/internal/remote"
 	"github.com/andrew-bierman/lambe/internal/tracker"
 )
 
@@ -511,6 +512,15 @@ type session struct {
 	lastGate      string
 	key           string
 	workspace     string
+	// host, placed, and started mirror HostRequest: where the workspace is,
+	// whether one was ever prepared, and whether an agent was prompted in it.
+	host            string
+	placed, started bool
+	// routing is the issue as last used to choose a host.
+	routing tracker.Issue
+	// agentLive reports that any agent on host belongs to this process's
+	// runner session, so continuing needs no StopAgent first.
+	agentLive bool
 	// gateOutput holds the settled output between a gate error and its
 	// gate-only re-evaluation, so the agent is never re-prompted while the
 	// gate retries on the same output.
@@ -538,11 +548,14 @@ type Loop struct {
 	// must not block.
 	OnGateRed func(issueID string, attempt int, output string)
 
-	Tracker          tracker.Tracker
-	Loader           *Loader
-	Runner           AgentRunner
-	Gates            GateEvaluator
-	Spaces           *WorkspaceManager
+	Tracker tracker.Tracker
+	Loader  *Loader
+	Runner  AgentRunner
+	Gates   GateEvaluator
+	Spaces  *WorkspaceManager
+	// Hosts places runs on this machine or on worker hosts. Nil, and always
+	// in the Symphony profile, runs everything here.
+	Hosts            HostPool
 	Formulas         []Formula
 	Materializer     FormulaMaterializer
 	DispatchStatuses []tracker.Status
@@ -580,6 +593,10 @@ type Loop struct {
 	recoveryScan        bool
 	recoveryActor       string
 	recovery            map[string]checkpoint
+	// remoteStopped marks paused recoveries whose remote agent is confirmed
+	// gone. recoveryDown holds the hosts found unreachable in the current
+	// recovery pass, so each costs one connection timeout and not one per run.
+	remoteStopped, recoveryDown map[string]bool
 	// FailureDelay overrides the failure backoff computation.
 	FailureDelay func(attempt int) time.Duration
 	// ContinuationDelay overrides the fixed continuation retry delay.
@@ -613,6 +630,7 @@ func NewLoop(tr tracker.Tracker, loader *Loader, runner AgentRunner, gates GateE
 		active:            map[string]*worker{},
 		recovery:          map[string]checkpoint{},
 		nextCheck:         map[string]time.Time{},
+		remoteStopped:     map[string]bool{},
 		Orphans:           &OrphanRegistry{},
 		retries:           &Queue{},
 		wakeups:           make(chan struct{}, 1),
@@ -778,11 +796,22 @@ func (l *Loop) serviceRetries(ctx context.Context) error {
 			if errors.Is(err, tracker.ErrNotOwner) {
 				l.Log.Info("retry claim lost, standing down", "issue", r.IssueID)
 				l.closeRunnerSession(ctx, r.IssueID)
+				l.releaseRemoteAgent(ctx, s, remoteStopTimeout)
 				delete(l.sessions, r.IssueID)
 			} else {
 				l.Log.Error("retry ownership check failed", "issue", r.IssueID, "error", err)
 				l.retries.Add(r)
 			}
+			continue
+		}
+		host, err := l.reserve(s, issue)
+		if err != nil {
+			// Waiting for a host consumes neither the attempt nor a gate try.
+			if r.Error != err.Error() {
+				r.Error = err.Error()
+				l.Log.Info("run waiting for a host", "issue", r.IssueID, "host", hostName(s.host), "reason", err)
+			}
+			l.retries.Add(r)
 			continue
 		}
 		s.issue.State = issue.State
@@ -795,10 +824,8 @@ func (l *Loop) serviceRetries(ctx context.Context) error {
 		}
 		if r.Kind == RetryGate {
 			logging.WithIssue(l.Log, s.issue.ID).Info("gate retry, re-evaluating on settled output")
-			l.start(ctx, s, RetryGate)
-			continue
 		}
-		l.start(ctx, s, r.Kind)
+		l.start(ctx, s, r.Kind, host)
 	}
 	return nil
 }
@@ -916,53 +943,73 @@ func (l *Loop) dispatch(ctx context.Context) error {
 			}
 			s.wf = &prepared
 		}
-		if err := l.saveCheckpoint(s, checkpointClaiming, &Retry{IssueID: issue.ID, Kind: kind, At: time.Now()}); err != nil {
-			l.Log.Error("cannot persist prospective claim", "issue", issue.ID, "error", err)
-			continue
+		if err := l.claimAndStart(ctx, issue, s, wf, kind, routeLabel, previous); err != nil {
+			return err
 		}
-		claimed, err := l.Tracker.Claim(ctx, issue.ID)
-		if err != nil {
-			if errors.Is(err, tracker.ErrLostRace) || errors.Is(err, tracker.ErrFrozen) {
-				continue
-			}
-			// One poisoned issue must not starve the rest of the
-			// dispatch front: log it and move on. Only a failure of
-			// the Dispatchable read itself aborts the tick.
-			logging.WithIssue(l.Log, issue.ID).Error("claim failed, continuing with remaining issues", "category", "dispatch", "error", err)
-			continue
+	}
+	return nil
+}
+
+// claimAndStart reserves a host for one dispatchable issue, claims it, and
+// starts its worker. The reservation is dropped unless the worker starts. An
+// error aborts the dispatch pass; an issue that merely cannot start does not.
+func (l *Loop) claimAndStart(ctx context.Context, issue tracker.Issue, s *session, wf *Workflow, kind RetryKind, routeLabel string, previous *checkpoint) error {
+	host, err := l.reserve(s, issue)
+	if err != nil {
+		l.Log.Debug("dispatch skip: no host", "issue", issue.ID, "reason", err)
+		return nil
+	}
+	defer func() {
+		if l.active[issue.ID] == nil {
+			l.releaseHost(issue.ID)
 		}
-		if routeLabel != "" {
-			current, label := l.dispatchWorkflow(claimed)
-			if current == nil || label != routeLabel {
-				l.Log.Info("task route changed during claim; returning claim", "issue", claimed.ID, "route", routeLabel, "current_route", label)
-				l.pendingClaimRelease = &claimRelease{id: claimed.ID, previous: previous}
-				if err := l.releasePendingClaim(ctx); err != nil {
-					return err
-				}
-				continue
-			}
+	}()
+	if err := l.saveCheckpoint(s, checkpointClaiming, &Retry{IssueID: issue.ID, Kind: kind, At: time.Now()}); err != nil {
+		l.Log.Error("cannot persist prospective claim", "issue", issue.ID, "error", err)
+		return nil
+	}
+	claimed, err := l.Tracker.Claim(ctx, issue.ID)
+	if err != nil {
+		if errors.Is(err, tracker.ErrLostRace) || errors.Is(err, tracker.ErrFrozen) {
+			return nil
 		}
-		s.issue = claimed
-		if l.CheckpointDir != "" {
-			if err := l.stopRecordedAgent(ctx, claimed.ID); err != nil {
-				l.recovery[claimed.ID] = checkpoint{Version: 1, Phase: checkpointClaiming, Issue: claimed, Workflow: s.wf, Attempt: s.attempt, Turn: s.turn, Thread: s.thread, ThreadHarness: s.threadHarness, Key: s.key, Workspace: s.workspace, Retry: &Retry{IssueID: claimed.ID, Kind: kind, At: time.Now()}}
-				l.Log.Error("claim recovery blocked", "issue", claimed.ID, "error", err)
-				continue
-			}
-		}
-		if !l.hasStateSlot(wf, issueState(claimed)) || (l.SymphonyProfile && l.issueDisposition(claimed, true) != issueActive) {
-			// A provider can change native state as it claims. Return the
-			// claim before taking more work if it cannot be started.
+		// One poisoned issue must not starve the rest of the
+		// dispatch front: log it and move on. Only a failure of
+		// the Dispatchable read itself aborts the tick.
+		logging.WithIssue(l.Log, issue.ID).Error("claim failed, continuing with remaining issues", "category", "dispatch", "error", err)
+		return nil
+	}
+	if routeLabel != "" {
+		current, label := l.dispatchWorkflow(claimed)
+		if current == nil || label != routeLabel {
+			l.Log.Info("task route changed during claim; returning claim", "issue", claimed.ID, "route", routeLabel, "current_route", label)
 			l.pendingClaimRelease = &claimRelease{id: claimed.ID, previous: previous}
 			if err := l.releasePendingClaim(ctx); err != nil {
 				return err
 			}
-			continue
+			return nil
 		}
-		l.sessions[claimed.ID] = s
-		l.Log.Info("issue claimed", "issue", claimed.ID, "revision", s.wf.Revision)
-		l.start(ctx, s, kind)
 	}
+	s.issue = claimed
+	if l.CheckpointDir != "" {
+		if err := l.stopRecordedAgent(ctx, claimed.ID); err != nil {
+			l.recovery[claimed.ID] = checkpoint{Version: 1, Phase: checkpointClaiming, Issue: claimed, Workflow: s.wf, Attempt: s.attempt, Turn: s.turn, Thread: s.thread, ThreadHarness: s.threadHarness, Key: s.key, Workspace: s.workspace, Host: s.host, Placed: s.placed, Started: s.started, Retry: &Retry{IssueID: claimed.ID, Kind: kind, At: time.Now()}}
+			l.Log.Error("claim recovery blocked", "issue", claimed.ID, "error", err)
+			return nil
+		}
+	}
+	if !l.hasStateSlot(wf, issueState(claimed)) || (l.SymphonyProfile && l.issueDisposition(claimed, true) != issueActive) {
+		// A provider can change native state as it claims. Return the
+		// claim before taking more work if it cannot be started.
+		l.pendingClaimRelease = &claimRelease{id: claimed.ID, previous: previous}
+		if err := l.releasePendingClaim(ctx); err != nil {
+			return err
+		}
+		return nil
+	}
+	l.sessions[claimed.ID] = s
+	l.Log.Info("issue claimed", "issue", claimed.ID, "revision", s.wf.Revision)
+	l.start(ctx, s, kind, host)
 	return nil
 }
 
@@ -1119,10 +1166,16 @@ func (w *worker) runAttempt(ctx, daemonCtx context.Context, s *session, nextAtte
 	if l.SymphonyProfile {
 		log = log.With("issue_id", s.issue.ID, "issue_identifier", s.issue.Identifier)
 	}
+	kind := RetryContinuation
+	if nextAttempt {
+		kind = RetryFailure
+	}
+	attempt, turn := s.attempt, s.turn
 	if nextAttempt {
 		// Retire the previous process before its binding ceases to be the latest attempt.
 		if s.attempt > 0 {
 			l.closeRunnerSession(ctx, s.issue.ID)
+			s.agentLive = false
 			if l.CheckpointDir != "" {
 				if err := l.stopRecordedAgent(ctx, s.issue.ID); err != nil {
 					log.Error("previous attempt not safely stopped", "error", err)
@@ -1135,41 +1188,40 @@ func (w *worker) runAttempt(ctx, daemonCtx context.Context, s *session, nextAtte
 		s.turn = 0
 	}
 	wf := s.wf
-	spaces := l.workspaceManager(wf)
-	if err := l.saveCheckpoint(s, checkpointPreparing, &Retry{IssueID: s.issue.ID, Kind: RetryContinuation, At: time.Now()}); err != nil {
-		log.Error("cannot persist attempt before hooks", "error", err)
-		w.schedule(s, RetryContinuation, l.ContinuationDelay)
-		return
-	}
-
-	ws, err := spaces.Ensure(ctx, s.key, wf.Hooks)
-	if err != nil {
-		log.Error("workspace creation failed, retrying later", "error", err)
-		if ctx.Err() != nil {
+	var spaces Workspaces
+	var ws *Workspace
+	for {
+		s.placed = true
+		if err := l.saveCheckpoint(s, checkpointPreparing, &Retry{IssueID: s.issue.ID, Kind: RetryContinuation, At: time.Now()}); err != nil {
+			log.Error("cannot persist attempt before hooks", "error", err)
 			w.schedule(s, RetryContinuation, l.ContinuationDelay)
-		} else {
+			return
+		}
+		var err error
+		if spaces, ws, err = w.prepareWorkspace(ctx, daemonCtx, s, log); err == nil {
+			break
+		}
+		switch {
+		case l.hostLost(ctx, s, err):
+			l.closeRunnerSession(ctx, s.issue.ID)
+			s.agentLive = false
+			if w.failOver(s, log) {
+				continue
+			}
+			// Nothing ran, so this try does not count as an attempt.
+			s.attempt, s.turn = attempt, turn
+			w.schedule(s, kind, l.ContinuationDelay)
+		case ctx.Err() != nil:
+			w.schedule(s, RetryContinuation, l.ContinuationDelay)
+		default:
 			w.schedule(s, RetryFailure, l.failureDelay(s))
 		}
 		return
 	}
-	s.workspace = ws.Dir
 	if l.SymphonyProfile {
 		// A reconciled issue cancels the worker, while daemon shutdown
 		// still cancels cleanup children inside the shutdown bound.
 		defer spaces.RunAfterRun(daemonCtx, ws.Dir, wf.Hooks)
-	}
-
-	if err := spaces.RunBeforeRun(ctx, ws.Dir, wf.Hooks); err != nil {
-		log.Error("before_run failed, attempt aborted", "error", err)
-		if !l.SymphonyProfile {
-			spaces.RunAfterRun(ctx, ws.Dir, wf.Hooks)
-		}
-		if ctx.Err() != nil {
-			w.schedule(s, RetryContinuation, l.ContinuationDelay)
-		} else {
-			w.schedule(s, RetryFailure, l.failureDelay(s))
-		}
-		return
 	}
 
 	if err := l.Tracker.PutAttempt(ctx, tracker.Attempt{
@@ -1183,7 +1235,7 @@ func (w *worker) runAttempt(ctx, daemonCtx context.Context, s *session, nextAtte
 
 	for s.turn < wf.MaxTurns {
 		s.turn++
-		if w.runTurn(ctx, s, ws, log) {
+		if w.runTurn(ctx, s, spaces, ws, log) {
 			return
 		}
 	}
@@ -1198,13 +1250,48 @@ func (w *worker) runAttempt(ctx, daemonCtx context.Context, s *session, nextAtte
 	w.schedule(s, RetryFailure, l.failureDelay(s))
 }
 
+// prepareWorkspace readies the session's host for prompting: any agent this
+// process does not hold is stopped, the workspace exists, and before_run
+// passed. It logs failures; the caller schedules the retry.
+func (w *worker) prepareWorkspace(ctx, daemonCtx context.Context, s *session, log *slog.Logger) (Workspaces, *Workspace, error) {
+	l, wf := w.loop, s.wf
+	spaces, err := l.spacesFor(s)
+	if err == nil && !s.agentLive {
+		err = l.stopRemoteAgent(ctx, s, remoteStopTimeout)
+	}
+	if err != nil {
+		log.Error("worker host not ready", "host", s.host, "error", err)
+		return nil, nil, err
+	}
+	ws, err := spaces.Ensure(ctx, s.key, wf.Hooks)
+	if err != nil {
+		log.Error("workspace creation failed, retrying later", "error", err)
+		return nil, nil, err
+	}
+	if s.host != LocalHost && s.workspace != "" && s.workspace != ws.Dir {
+		log.Warn("workspace path changed on worker host", "host", s.host, "previous", s.workspace, "workspace", ws.Dir)
+	}
+	s.workspace = ws.Dir
+	if err := spaces.RunBeforeRun(ctx, ws.Dir, wf.Hooks); err != nil {
+		log.Error("before_run failed, attempt aborted", "error", err)
+		afterCtx := ctx
+		if l.SymphonyProfile {
+			afterCtx = daemonCtx
+		}
+		if s.host == LocalHost || !errors.Is(err, remote.ErrUnreachable) {
+			spaces.RunAfterRun(afterCtx, ws.Dir, wf.Hooks)
+		}
+		return nil, nil, err
+	}
+	return spaces, ws, nil
+}
+
 // runTurn executes one turn of an attempt and reports whether the attempt
 // is finished (terminal transition or retry scheduled). In the Symphony
 // profile an active issue continues on the live thread in the same worker.
-func (w *worker) runTurn(ctx context.Context, s *session, ws *Workspace, log *slog.Logger) bool {
+func (w *worker) runTurn(ctx context.Context, s *session, spaces Workspaces, ws *Workspace, log *slog.Logger) bool {
 	l := w.loop
 	wf := s.wf
-	spaces := l.workspaceManager(wf)
 	prompt, err := l.turnPrompt(s)
 	if err != nil {
 		log.Error("prompt render failed", "error", err)
@@ -1214,9 +1301,12 @@ func (w *worker) runTurn(ctx context.Context, s *session, ws *Workspace, log *sl
 		w.schedule(s, RetryFailure, l.failureDelay(s))
 		return true
 	}
+	startedBefore := s.started
+	s.started = true
 	if err := l.saveCheckpoint(s, checkpointRunning, nil); err != nil {
 		log.Error("checkpoint failed; not prompting agent", "error", err)
 		s.turn--
+		s.started = startedBefore
 		w.schedule(s, RetryContinuation, l.ContinuationDelay)
 		return true
 	}
@@ -1237,17 +1327,20 @@ func (w *worker) runTurn(ctx context.Context, s *session, ws *Workspace, log *sl
 		Attempt:       s.attempt,
 		Turn:          s.turn,
 		Prompt:        prompt,
+		Host:          s.host,
 		Workspace:     ws.Dir,
 		Revision:      wf.Revision,
 	})
 	w.interrupted = ctx.Err() != nil
+	s.agentLive = err == nil && res.Exit == TurnSuccess
+	lost := l.hostLost(ctx, s, err)
 	if err == nil && w.interrupted {
 		err = ctx.Err()
 	}
 	if res.ThreadID != "" {
 		s.thread, s.threadHarness = res.ThreadID, res.ThreadHarness
 	}
-	if !l.SymphonyProfile {
+	if !l.SymphonyProfile && !lost {
 		spaces.RunAfterRun(ctx, ws.Dir, wf.Hooks)
 	}
 
@@ -1262,6 +1355,7 @@ func (w *worker) runTurn(ctx context.Context, s *session, ws *Workspace, log *sl
 	if errors.Is(err, proc.ErrBindingUnavailable) {
 		// The child never received a prompt; preserve the attempt and replay this turn.
 		s.turn--
+		s.started = startedBefore
 		w.interrupted = false
 		w.schedule(s, RetryContinuation, l.ContinuationDelay)
 		return true
@@ -1279,6 +1373,7 @@ func (w *worker) runTurn(ctx context.Context, s *session, ws *Workspace, log *sl
 		}
 		log.Info("turn deferred, attempt preserved", "turn", s.turn, "wake_at", until.UTC().Format(time.RFC3339))
 		l.closeRunnerSession(ctx, s.issue.ID)
+		l.releaseRemoteAgent(ctx, s, remoteStopTimeout)
 		if s.turn > 0 {
 			s.turn--
 		}
@@ -1357,10 +1452,7 @@ func (l *Loop) cleanup(ctx context.Context, s *session, reason string) {
 	log := logging.WithIssue(l.Log, s.issue.ID)
 	log.Info("run terminal", "reason", reason)
 	l.closeRunnerSession(ctx, s.issue.ID)
-	spaces := l.workspaceManager(s.wf)
-	if err := spaces.Remove(ctx, s.key, s.wf.Hooks); err != nil {
-		log.Error("terminal workspace cleanup failed", "error", err)
-	}
+	l.removeWorkspace(ctx, s, log)
 	if err := l.Tracker.Release(ctx, s.issue.ID); err != nil && !errors.Is(err, tracker.ErrNotOwner) {
 		log.Error("release failed", "error", err)
 	}
@@ -1378,9 +1470,13 @@ func (l *Loop) workspaceManager(wf *Workflow) WorkspaceManager {
 // Retain the checkpoint until the release succeeds or Lambe no longer owns it.
 func (l *Loop) releaseSession(ctx context.Context, s *session, reason string) bool {
 	l.closeRunnerSession(ctx, s.issue.ID)
+	l.releaseRemoteAgent(ctx, s, remoteStopTimeout)
 	if err := l.Tracker.Release(ctx, s.issue.ID); err != nil && !errors.Is(err, tracker.ErrNotOwner) {
 		l.Log.Warn("claim release failed; preserving continuation", "issue", s.issue.ID, "error", err)
 		return false
+	}
+	if s.host != LocalHost {
+		l.Log.Info("claim released; workspace kept on worker host", "issue", s.issue.ID, "host", s.host, "workspace", s.workspace)
 	}
 	l.progress(s, "stopped: "+reason, nil)
 	l.removeCheckpoint(s.issue.ID)
@@ -1427,6 +1523,7 @@ func (w *worker) evaluateGate(ctx context.Context, s *session, output string, lo
 	outcome, gerr := l.Gates.Evaluate(ctx, GateRequest{
 		Issue:     s.issue,
 		Attempt:   s.attempt,
+		Host:      s.host,
 		Workspace: s.workspace,
 		Revision:  s.wf.Revision,
 		GateSpec:  s.wf.GateSpec,
@@ -1439,6 +1536,13 @@ func (w *worker) evaluateGate(ctx context.Context, s *session, output string, lo
 		// context that can no longer release the claim.
 		log.Info("gate evaluation interrupted, retrying gate", "error", ctx.Err())
 		s.gateOutput = output
+		w.schedule(s, RetryGate, l.ContinuationDelay)
+		return true
+	}
+	if l.hostLost(ctx, s, gerr) {
+		log.Warn("worker host unreachable during gate; holding the gate", "host", s.host, "error", gerr)
+		l.closeRunnerSession(ctx, s.issue.ID)
+		s.agentLive = false
 		w.schedule(s, RetryGate, l.ContinuationDelay)
 		return true
 	}
@@ -1464,6 +1568,7 @@ func (w *worker) evaluateGate(ctx context.Context, s *session, output string, lo
 			return true
 		}
 		l.closeRunnerSession(ctx, s.issue.ID)
+		s.agentLive = false
 		s.gateOutput = output
 		w.schedule(s, RetryGate, l.ContinuationDelay)
 		return true

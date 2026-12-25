@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/andrew-bierman/lambe/internal/config"
+	"github.com/andrew-bierman/lambe/internal/placement"
 	"github.com/andrew-bierman/lambe/internal/proc"
 	"github.com/andrew-bierman/lambe/internal/testchild"
 	"github.com/andrew-bierman/lambe/internal/tracker"
@@ -659,6 +661,65 @@ func TestFilteredTrackerSkipsForeignMachines(t *testing.T) {
 	refreshed, err := filtered.Dispatchable(t.Context(), tracker.DispatchQuery{IDs: []string{"foreign"}})
 	if err != nil || len(refreshed) != 1 || refreshed[0].ID != "foreign" {
 		t.Fatalf("routing hid an ID refresh from recovery/reconciliation: %+v, %v", refreshed, err)
+	}
+}
+
+func TestFilteredTrackerAppliesEligibility(t *testing.T) {
+	t.Parallel()
+	host := config.Host{Name: "mini", Worker: true, MaxConcurrent: 1, Capabilities: []string{"macos"}}
+	for _, tt := range []struct {
+		name  string
+		hosts []config.Host
+		want  []string
+	}{
+		{"alone", nil, []string{"gpu", "plain"}},
+		{"with a worker host", []config.Host{host}, []string{"gpu", "macos", "on-mini", "plain"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			tr := newFakeTracker()
+			for id, label := range map[string]string{
+				"plain": "bug", "gpu": "lambe/requires:gpu", "macos": "lambe/requires:macos",
+				"on-mini": "lambe/machine:mini", "elsewhere": "lambe/machine:elsewhere", "nobody": "lambe/requires:quantum",
+			} {
+				tr.issues[id] = tracker.Issue{ID: id, Status: "ready", Labels: []string{label}}
+			}
+			pool := placement.NewPool(placement.Options{
+				Machine: "boxy", Capabilities: []string{"gpu"}, Worker: config.Worker{Local: true}, Hosts: tt.hosts,
+			})
+			filtered := &FilteredTracker{Tracker: tr, Machine: "boxy", Eligible: pool.Eligible}
+			issues, err := filtered.Dispatchable(t.Context(), tracker.DispatchQuery{Statuses: []tracker.Status{"ready"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, issue := range issues {
+				got = append(got, issue.ID)
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("dispatchable = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// staticLabels is a LabelSource with one answer.
+type staticLabels []string
+
+func (s staticLabels) Labels(context.Context, string) ([]string, error) { return s, nil }
+
+func TestFilteredTrackerPassesFallbackLabelsToPlacement(t *testing.T) {
+	t.Parallel()
+	tr := newFakeTracker()
+	tr.issues["i"] = tracker.Issue{ID: "i", Status: "ready"}
+	filtered := &FilteredTracker{
+		Tracker: tr, Machine: "boxy", Labels: staticLabels{"lambe/machine:mini"},
+		Eligible: func([]string) bool { return true },
+	}
+	got, err := filtered.Dispatchable(t.Context(), tracker.DispatchQuery{Statuses: []tracker.Status{"ready"}})
+	if err != nil || len(got) != 1 || !slices.Equal(placement.Labels(got[0]), []string{"lambe/machine:mini"}) {
+		t.Fatalf("placement would not see the pin: %+v, %v", got, err)
 	}
 }
 
