@@ -1171,7 +1171,7 @@ func (w *worker) runAttempt(ctx, daemonCtx context.Context, s *session, nextAtte
 			if l.CheckpointDir != "" {
 				if err := l.stopMarkedAgent(ctx, s.issue.ID, s.agentMark); err != nil {
 					log.Error("previous attempt not safely stopped", "error", err)
-					w.schedule(s, RetryFailure, l.failureDelay(s))
+					w.fail(s, "previous attempt not safely stopped: "+err.Error())
 					return
 				}
 			}
@@ -1201,7 +1201,7 @@ func (w *worker) runAttempt(ctx, daemonCtx context.Context, s *session, nextAtte
 		if ctx.Err() != nil {
 			w.schedule(s, RetryContinuation, l.ContinuationDelay)
 		} else {
-			w.schedule(s, RetryFailure, l.failureDelay(s))
+			w.fail(s, "workspace creation failed: "+err.Error())
 		}
 		return
 	}
@@ -1220,7 +1220,7 @@ func (w *worker) runAttempt(ctx, daemonCtx context.Context, s *session, nextAtte
 		if ctx.Err() != nil {
 			w.schedule(s, RetryContinuation, l.ContinuationDelay)
 		} else {
-			w.schedule(s, RetryFailure, l.failureDelay(s))
+			w.fail(s, "before_run failed: "+err.Error())
 		}
 		return
 	}
@@ -1248,7 +1248,7 @@ func (w *worker) runAttempt(ctx, daemonCtx context.Context, s *session, nextAtte
 		w.schedule(s, RetryContinuation, l.ContinuationDelay)
 		return
 	}
-	w.schedule(s, RetryFailure, l.failureDelay(s))
+	w.fail(s, "turn limit reached")
 }
 
 // runTurn executes one turn of an attempt and reports whether the attempt
@@ -1266,7 +1266,7 @@ func (w *worker) runTurn(ctx, daemonCtx context.Context, s *session, ws *Workspa
 		if !l.SymphonyProfile {
 			spaces.RunAfterRun(daemonCtx, ws.Dir, wf.Hooks)
 		}
-		w.schedule(s, RetryFailure, l.failureDelay(s))
+		w.fail(s, "prompt render failed: "+err.Error())
 		return true
 	}
 	if err := l.saveCheckpoint(s, checkpointRunning, nil); err != nil {
@@ -1337,7 +1337,7 @@ func (w *worker) runTurn(ctx, daemonCtx context.Context, s *session, ws *Workspa
 		}
 		if err := l.Tracker.Defer(ctx, s.issue.ID, until, "runner deferred turn: "+reason); err != nil {
 			log.Error("defer failed, falling back to failure retry", "error", err)
-			w.schedule(s, RetryFailure, l.failureDelay(s))
+			w.fail(s, "defer failed: "+err.Error())
 			return true
 		}
 		log.Info("turn deferred, attempt preserved", "turn", s.turn, "wake_at", until.UTC().Format(time.RFC3339))
@@ -1354,7 +1354,7 @@ func (w *worker) runTurn(ctx, daemonCtx context.Context, s *session, ws *Workspa
 
 	if err != nil || res.Exit != TurnSuccess {
 		log.Info("turn failed, scheduling failure retry", "turn", s.turn, "error", err)
-		w.schedule(s, RetryFailure, l.failureDelay(s))
+		w.fail(s, turnFailure(res.Exit, err))
 		return true
 	}
 
@@ -1452,8 +1452,34 @@ func (l *Loop) releaseSession(ctx context.Context, s *session, reason string) bo
 	return true
 }
 
-// schedule arms the retry queue for a session's issue.
+// fail schedules the backoff retry of an attempt that ended abnormally and
+// keeps the reason in its retry entry.
+func (w *worker) fail(s *session, reason string) {
+	reason = strings.ToValidUTF8(reason[:min(len(reason), maxRetryError)], "")
+	w.enqueue(s, RetryFailure, w.loop.failureDelay(s), reason)
+}
+
+// turnFailure describes an unsuccessful turn for its retry entry.
+func turnFailure(exit TurnExit, err error) string {
+	switch {
+	case err != nil:
+		return "turn failed: " + err.Error()
+	case exit == TurnTimeout:
+		return "turn timed out"
+	case exit == TurnCanceled:
+		return "turn canceled"
+	default:
+		return "turn failed"
+	}
+}
+
+// schedule arms a retry that is not the result of a failure.
 func (w *worker) schedule(s *session, kind RetryKind, delay time.Duration) {
+	w.enqueue(s, kind, delay, "")
+}
+
+// enqueue arms the retry queue for a session's issue.
+func (w *worker) enqueue(s *session, kind RetryKind, delay time.Duration, reason string) {
 	if w.loop.SymphonyProfile {
 		if kind == RetryFailure {
 			s.nativeRetry++
@@ -1461,7 +1487,7 @@ func (w *worker) schedule(s *session, kind RetryKind, delay time.Duration) {
 			s.nativeRetry = max(1, s.nativeRetry)
 		}
 	}
-	w.retry = &Retry{IssueID: s.issue.ID, Kind: kind, At: time.Now().Add(delay)}
+	w.retry = &Retry{IssueID: s.issue.ID, Kind: kind, At: time.Now().Add(delay), Error: reason}
 	phase := checkpointRetry
 	if w.interrupted && kind != RetryGate {
 		phase = checkpointInterrupted
@@ -1544,7 +1570,7 @@ func (w *worker) evaluateGate(ctx context.Context, s *session, output string, lo
 		if l.OnGateRed != nil {
 			l.OnGateRed(s.issue.ID, s.attempt, outcome.Output)
 		}
-		w.schedule(s, RetryFailure, l.failureDelay(s))
+		w.fail(s, "gate rejected the attempt")
 		return true
 	}
 	w.terminal(ctx, s, "gate green")
