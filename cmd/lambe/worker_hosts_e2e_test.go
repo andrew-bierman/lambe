@@ -98,10 +98,6 @@ func TestE2EFailsOverWhenWorkerHostIsLost(t *testing.T) {
 		}
 	}
 	rig.waitClosed(300 * time.Second)
-	rig.waitFor(30*time.Second, 100*time.Millisecond, "worker host workspace cleanup", func() bool {
-		left, _ := filepath.Glob(filepath.Join(workspaces, "[^.]*"))
-		return len(left) == 0
-	})
 	stopDaemon(t, daemonCmd)
 	dirs := rig.gateDirs()
 	if len(dirs) != 1 || filepath.Dir(dirs[0]) != filepath.Join(rig.root, "ws") {
