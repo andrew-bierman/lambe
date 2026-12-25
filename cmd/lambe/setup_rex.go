@@ -15,7 +15,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	rexcontrib "github.com/andrew-bierman/lambe/contrib/rex"
@@ -157,8 +156,25 @@ type rexItem struct {
 	verb     string
 }
 
-// luaString quotes s as a Lua 5.1 string literal.
-func luaString(s string) string { return strconv.Quote(s) }
+// luaString quotes s as a Lua 5.1 string literal. Go's quoting would add \u and
+// \x escapes, which Lua 5.1 does not have; it takes any other byte as it is.
+func luaString(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, c := range []byte(s) {
+		switch {
+		case c == '"' || c == '\\':
+			b.WriteByte('\\')
+			b.WriteByte(c)
+		case c < ' ' || c == 0x7f:
+			fmt.Fprintf(&b, "\\%03d", c)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
 
 // rexShimBody is the shim with the Rex config directory filled in.
 func rexShimBody(dir string) ([]byte, error) {
@@ -533,7 +549,7 @@ func printRexNextSteps(out *strings.Builder, rep *rexReport, dir string, managed
 		if loaded {
 			fmt.Fprintf(out, "%s already loads lambe.lua; it is not touched.\n", initLua)
 		} else {
-			fmt.Fprintf(out, "Add this to %s:\n\n  dofile(%s)\n\n", initLua, strconv.Quote(filepath.Join(dir, rexShimName)))
+			fmt.Fprintf(out, "Add this to %s:\n\n  dofile(%s)\n\n", initLua, luaString(filepath.Join(dir, rexShimName)))
 		}
 	}
 	rep.Next = []string{"rex config reload", "rex do lambe_check"}
