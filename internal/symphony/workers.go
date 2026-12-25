@@ -205,23 +205,27 @@ func (l *Loop) reconcileWorkers(ctx context.Context) {
 			continue
 		}
 		if err := l.Tracker.Heartbeat(ctx, id); errors.Is(err, tracker.ErrNotOwner) {
-			// A gate can close its own issue after reconciliation but before heartbeat.
+			// A worker can close or defer its own issue after reconciliation but before heartbeat.
 			if w.settling.Load() {
 				issues, readErr := l.Tracker.Dispatchable(ctx, tracker.DispatchQuery{IDs: []string{id}, IncludeClosed: true})
 				if readErr != nil {
-					l.Log.Warn("settling ownership recheck unavailable; keeping gate", "issue", id, "error", readErr)
+					l.Log.Warn("settling ownership recheck unavailable; keeping worker", "issue", id, "error", readErr)
 					continue
 				}
 				if len(issues) == 1 && issues[0].Status == tracker.StatusClosed {
 					w.stop = workerTerminal
 					continue
 				}
+				if len(issues) == 1 && issues[0].Status == tracker.StatusDeferred {
+					w.stop = workerInactive
+					continue
+				}
 			}
 			w.stop = workerClaimLost
 			w.cancel()
-			l.Log.Info("active claim lost; stopping worker", "issue", id)
+			l.issueLog(present[id]).Info("active claim lost; stopping worker")
 		} else if err != nil {
-			l.Log.Warn("active ownership check unavailable; keeping worker", "issue", id, "error", err)
+			l.issueLog(present[id]).Warn("active ownership check unavailable; keeping worker", "error", err)
 		}
 	}
 }

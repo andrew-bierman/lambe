@@ -105,6 +105,9 @@ func resolveConfigPath(explicit string) (path, source string, err error) {
 
 // runDaemon assembles and runs the daemon until a terminating signal.
 func runDaemon(args []string) error {
+	// Go kills a process that writes to a broken stderr unless it asked for
+	// SIGPIPE. Losing the log reader must not take the agents down with it.
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
 	cfg, configPath, err := parseRunConfig(args)
 	if err != nil {
 		return err

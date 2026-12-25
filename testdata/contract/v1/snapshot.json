@@ -11,6 +11,7 @@
   "runs": [
     {
       "issue": "T-1",
+      "identifier": "MT-649",
       "session": "ses-t1",
       "attempt": 2,
       "state": "running",
@@ -68,5 +69,19 @@
   "needs_human_as_of": "2026-11-19T12:00:00Z",
   "gate_rejections_as_of": "2026-11-19T12:00:00Z",
   "tick_at": "2026-11-19T11:59:55Z",
-  "stall_after_seconds": 300
+  "stall_after_seconds": 300,
+  "codex_totals": {
+    "input_tokens": 5000,
+    "output_tokens": 2400,
+    "total_tokens": 7400,
+    "seconds_running": 1834.2
+  },
+  "rate_limits": {
+    "id": "codex",
+    "primary": {
+      "used_percent": 55,
+      "window_seconds": 18000,
+      "resets_at": "2026-11-19T15:00:00Z"
+    }
+  }
 }

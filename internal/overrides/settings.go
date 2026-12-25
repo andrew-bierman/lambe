@@ -71,8 +71,9 @@ func (d decoder) settings(at string, raw fields) (*Settings, error) {
 			s.Fallback, err = fallback(where, value)
 		case "max_turns":
 			// agent.max_turns is the preferred spelling and wins, as in WORKFLOW.md.
-			if s.MaxTurns == nil {
-				s.MaxTurns, err = positiveInt(where, value)
+			var turns *int
+			if turns, err = positiveInt(where, value); err == nil && s.MaxTurns == nil {
+				s.MaxTurns = turns
 			}
 		case "agent":
 			err = each(where, value, func(key, where string, value any) (err error) {

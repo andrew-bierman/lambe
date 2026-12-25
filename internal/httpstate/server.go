@@ -3,6 +3,7 @@
 package httpstate
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,9 @@ import (
 type Run struct {
 	// Issue is the issue identifier the run is working on.
 	Issue string
+	// Identifier is the tracker's display identifier when it differs from
+	// Issue; empty otherwise.
+	Identifier string
 	// Session identifies the harness session, if any.
 	Session string
 	// Attempt is the attempt number for this issue, starting at 1.
@@ -144,6 +148,34 @@ type History struct {
 	Runs []HistoryRun
 }
 
+// UsageTotals is the token usage and agent runtime of one daemon life.
+type UsageTotals struct {
+	// InputTokens, OutputTokens and TotalTokens sum every conversation.
+	InputTokens, OutputTokens, TotalTokens int64
+	// Running is the time agents spent on turns, open turns included.
+	Running time.Duration
+}
+
+// RateLimits is the latest rate-limit telemetry an agent reported.
+type RateLimits struct {
+	// ID and Name identify the provider bucket; empty when not reported.
+	ID, Name string
+	// ReachedType is the provider's reason that a limit was reached.
+	ReachedType string
+	// Primary and Secondary are the provider's windows, if present.
+	Primary, Secondary *RateLimitWindow
+}
+
+// RateLimitWindow is one provider usage window.
+type RateLimitWindow struct {
+	// UsedPercent is the share of the window already consumed.
+	UsedPercent int
+	// Duration is the window length; zero when unknown.
+	Duration time.Duration
+	// ResetsAt is when the window resets; zero when unknown.
+	ResetsAt time.Time
+}
+
 // Snapshot is the full supervised state as reported by the state source.
 type Snapshot struct {
 	// Runs are the supervised runs, in report order.
@@ -171,12 +203,20 @@ type Snapshot struct {
 	// GateRejectionsAsOf is when the gate-rejection section was read; zero
 	// before the first read.
 	GateRejectionsAsOf time.Time
+	// Totals is the aggregate usage; nil when the source does not track it.
+	Totals *UsageTotals
+	// RateLimits is the latest rate-limit telemetry; nil when none was seen.
+	RateLimits *RateLimits
 }
 
 // IssueState is the per-issue detail returned by Issue. Every field beyond
 // the §13.7 core is additive: a source that cannot observe it leaves the
 // zero value, and the server omits it.
 type IssueState struct {
+	// ID is the run's issue id; empty means the requested one.
+	ID string
+	// Identifier is the tracker's display identifier when it differs from ID.
+	Identifier string
 	// State is the issue's current state name.
 	State string
 	// Attempt is the current attempt number for the issue.
@@ -221,8 +261,9 @@ type IssueState struct {
 type StateSource interface {
 	// Snapshot returns the full supervised state.
 	Snapshot() Snapshot
-	// Issue returns the state of a single issue, identified by its
-	// issue identifier. The second return is false when the issue is unknown.
+	// Issue returns the state of a single issue, named by its issue id or
+	// by its display identifier. The second return is false when the issue
+	// is unknown.
 	Issue(id string) (IssueState, bool)
 	// Queue returns the cached readiness projection for the configured
 	// labels.
@@ -381,10 +422,18 @@ func NewSnapshotResponse(snap Snapshot, id Daemon, now time.Time) SnapshotRespon
 		GateRejectionsAsOf: formatTime(snap.GateRejectionsAsOf),
 		TickAt:             formatTime(snap.TickAt),
 		StallAfterSeconds:  int(snap.StallAfter.Seconds()),
+		RateLimits:         rateLimitsDTO(snap.RateLimits),
+	}
+	if t := snap.Totals; t != nil {
+		resp.CodexTotals = &UsageTotalsDTO{
+			InputTokens: t.InputTokens, OutputTokens: t.OutputTokens, TotalTokens: t.TotalTokens,
+			SecondsRunning: t.Running.Seconds(),
+		}
 	}
 	for _, run := range snap.Runs {
 		resp.Runs = append(resp.Runs, RunDTO{
 			Issue:          run.Issue,
+			Identifier:     run.Identifier,
 			Session:        run.Session,
 			Attempt:        run.Attempt,
 			State:          run.State,
@@ -415,6 +464,19 @@ func NewSnapshotResponse(snap Snapshot, id Daemon, now time.Time) SnapshotRespon
 		})
 	}
 	return resp
+}
+
+func rateLimitsDTO(r *RateLimits) *RateLimitsDTO {
+	if r == nil {
+		return nil
+	}
+	window := func(w *RateLimitWindow) *RateLimitWindowDTO {
+		if w == nil {
+			return nil
+		}
+		return &RateLimitWindowDTO{UsedPercent: w.UsedPercent, WindowSeconds: int64(w.Duration.Seconds()), ResetsAt: formatTime(w.ResetsAt)}
+	}
+	return &RateLimitsDTO{ID: r.ID, Name: r.Name, ReachedType: r.ReachedType, Primary: window(r.Primary), Secondary: window(r.Secondary)}
 }
 
 // handleQueue serves the cached readiness projection; it never touches the
@@ -499,7 +561,8 @@ func (s *Server) handleIssue(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, IssueResponse{
 		SchemaVersion:     SchemaVersion,
 		Daemon:            daemonDTO(s.source.Identity()),
-		Issue:             id,
+		Issue:             cmp.Or(st.ID, id),
+		Identifier:        st.Identifier,
 		State:             st.State,
 		Attempt:           st.Attempt,
 		Session:           st.Session,

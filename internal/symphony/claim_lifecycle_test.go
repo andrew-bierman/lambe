@@ -362,3 +362,71 @@ func TestLoaderWatchAppliesEditMadeBeforeItArmed(t *testing.T) {
 		t.Fatalf("prompt = %q, the edit was never applied", got)
 	}
 }
+
+// slowDeferTracker commits a deferral and then holds the caller, like a bd
+// process that has written its change but not exited yet.
+type slowDeferTracker struct {
+	tracker.Tracker
+	issues            *fakeTracker
+	committed, finish chan struct{}
+	// raced makes the next scan still see the claim, so only its heartbeat
+	// meets the deferral.
+	raced bool
+}
+
+func (d *slowDeferTracker) Defer(ctx context.Context, id string, _ time.Time, _ string) error {
+	if !d.raced {
+		d.issues.set(id, tracker.StatusDeferred)
+	}
+	close(d.committed)
+	<-d.finish
+	return ctx.Err()
+}
+
+func (d *slowDeferTracker) Heartbeat(ctx context.Context, id string) error {
+	select {
+	case <-d.committed:
+		d.issues.set(id, tracker.StatusDeferred)
+		return tracker.ErrNotOwner
+	default:
+		return d.Tracker.Heartbeat(ctx, id)
+	}
+}
+
+// A scan can see the deferral before the worker that is making it returns.
+// Canceling the worker then would lose the continuation of a parked task.
+func TestReconcileDoesNotInterruptDeferral(t *testing.T) {
+	t.Parallel()
+	for name, raced := range map[string]bool{"seen by the state read": false, "seen by the heartbeat": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			wake := time.Now().Add(time.Hour).Round(0)
+			f := newFixture(t, "work {{ issue }}", limited(wake))
+			f.loop.CheckpointDir = filepath.Join(f.dir, "sessions")
+			slow := &slowDeferTracker{Tracker: f.tr, issues: f.tr, committed: make(chan struct{}), finish: make(chan struct{}), raced: raced}
+			f.loop.Tracker = slow
+			if err := f.loop.Loop.Tick(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-slow.committed:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the limited turn was never deferred")
+			}
+			if err := f.loop.Loop.Tick(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			close(slow.finish)
+			if err := f.loop.Wait(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			saved, err := f.loop.readCheckpoint(f.loop.checkpointPath("i-1"))
+			if err != nil {
+				t.Fatalf("deferred continuation was lost: %v", err)
+			}
+			if saved.Phase != checkpointDeferred || saved.Retry == nil || !saved.Retry.At.Equal(wake) {
+				t.Fatalf("saved %s with retry %+v, want a deferral until %s", saved.Phase, saved.Retry, wake)
+			}
+		})
+	}
+}

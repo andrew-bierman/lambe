@@ -61,7 +61,7 @@ func (l *Loop) releaseHost(id string) {
 // spacesFor returns the workspace operations of the session's host.
 func (l *Loop) spacesFor(s *session) (Workspaces, error) {
 	if s.host == LocalHost {
-		spaces := l.workspaceManager(s.wf)
+		spaces := l.workspaceManager(s.wf, l.issueLog(s.issue))
 		return localWorkspaces{&spaces}, nil
 	}
 	pool := l.pool()
@@ -152,7 +152,7 @@ func (l *Loop) removeWorkspace(ctx context.Context, s *session, log *slog.Logger
 	if err == nil {
 		removeCtx := ctx
 		if s.host != LocalHost {
-			manager := l.workspaceManager(s.wf)
+			manager := l.workspaceManager(s.wf, log)
 			var cancel context.CancelFunc
 			removeCtx, cancel = boundRemote(ctx, manager.hookTimeout()+remoteStopTimeout)
 			defer cancel()

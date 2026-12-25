@@ -278,12 +278,30 @@ The full supervised state. Fixture:
 | `gate_rejections_as_of` | string | optional | When the gate-rejection section was last read; absent before the first read. |
 | `tick_at` | string | optional | Loop heartbeat, RFC 3339: stamped at the start and end of every daemon cycle (read from the live projection). A value much older than a cycle (see `supervisor.tick_seconds`) on a live daemon means a wedged loop. Absent before the first cycle. Additive. |
 | `stall_after_seconds` | number | optional | The stall threshold (`supervisor.stall_after`) behind every run's `stalled` flag. Additive. |
+| `codex_totals` | object | optional | `UsageTotalsDTO`: usage summed over every agent since the daemon started. The name is Symphony's (§13.7); it covers any harness that reports usage (`codex-app-server`, `claude`, `agy`). Absent from `lambe status -json`. Additive. |
+| `rate_limits` | object | optional | `RateLimitsDTO`: the latest rate-limit report from any agent, whichever bucket it names. Absent until an agent sends one; only `codex-app-server` does. Additive. |
+
+`UsageTotalsDTO`:
+
+| Field | Type | Presence | Meaning |
+| --- | --- | --- | --- |
+| `input_tokens`, `output_tokens`, `total_tokens` | number | always | Token sums. Agents repeat cumulative totals; the daemon counts only the growth. `total_tokens` is the agents' own total and can include cached tokens. |
+| `seconds_running` | number | always | Seconds agents spent on turns, open turns included. |
+
+`RateLimitsDTO`:
+
+| Field | Type | Presence | Meaning |
+| --- | --- | --- | --- |
+| `id`, `name` | string | optional | Provider bucket. |
+| `reached_type` | string | optional | The provider's reason that a limit was reached. |
+| `primary`, `secondary` | object | optional | One window each: `used_percent` (number, always), `window_seconds` (number, optional) and `resets_at` (RFC 3339, optional). |
 
 `RunDTO`:
 
 | Field | Type | Presence | Meaning |
 | --- | --- | --- | --- |
 | `issue` | string | always | Issue identifier the run works on. |
+| `identifier` | string | optional | The tracker's display identifier when it differs from `issue`, as with a Symphony command tracker. Additive. |
 | `session` | string | optional | Harness session; absent when none. |
 | `attempt` | number | always | Attempt number, starting at 1. |
 | `state` | string | always | Coarse state (see [Vocabularies](#state-and-phase-vocabularies)). |
@@ -317,14 +335,16 @@ The full supervised state. Fixture:
 ### `IssueResponse` — `GET /api/v1/{issue}`
 
 One issue's live detail. Fixture:
-[`issue.json`](../../testdata/contract/v1/issue.json). Unknown identifiers
-answer 404 `not_found`.
+[`issue.json`](../../testdata/contract/v1/issue.json). The path names the issue
+by `issue` or by its display `identifier`; an exact `issue` match wins, then a
+live run, then the latest one. Unknown identifiers answer 404 `not_found`.
 
 | Field | Type | Presence | Meaning |
 | --- | --- | --- | --- |
 | `schema_version` | number | always | Wire schema version (1). |
 | `daemon` | object | always | `DaemonDTO`. |
-| `issue` | string | always | The identifier requested. |
+| `issue` | string | always | The issue described. It equals the requested segment unless that was a display `identifier`. |
+| `identifier` | string | optional | As in `RunDTO`. Additive. |
 | `state` | string | always | Coarse state. |
 | `attempt` | number | always | Current attempt number. |
 | `session` | string | optional | Active harness session. |

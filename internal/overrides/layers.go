@@ -1,15 +1,17 @@
 package overrides
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
-	"github.com/knadh/koanf/parsers/yaml"
+	"go.yaml.in/yaml/v3"
 
 	"github.com/andrew-bierman/lambe/internal/symphony"
 )
@@ -96,15 +98,22 @@ func matchProject(projects map[string]*Scope, dir string) (string, *Scope) {
 	if dir == "" {
 		return "", nil
 	}
-	dir = canonical(dir)
+	resolved := canonical(dir)
 	for _, key := range slices.Sorted(maps.Keys(projects)) {
 		if strings.ContainsRune(key, filepath.Separator) {
-			if path, err := expandHome(key); err == nil && canonical(path) == dir {
+			if path, err := expandHome(key); err == nil && canonical(path) == resolved {
 				return key, projects[key]
 			}
 		}
 	}
-	name := filepath.Base(dir)
+	// The configured name comes first: behind a symlink the resolved path can
+	// end in a name the operator never wrote.
+	if abs, err := filepath.Abs(dir); err == nil {
+		if name := filepath.Base(abs); projects[name] != nil {
+			return name, projects[name]
+		}
+	}
+	name := filepath.Base(resolved)
 	return name, projects[name]
 }
 
@@ -344,7 +353,23 @@ func parseYAML(content []byte) (fields, error) {
 	if len(content) > symphony.MaxWorkflowBytes {
 		return nil, fmt.Errorf("file is larger than %d bytes", symphony.MaxWorkflowBytes)
 	}
-	return yaml.Parser().Unmarshal(content)
+	var raw fields
+	dec := yaml.NewDecoder(bytes.NewReader(content))
+	if err := dec.Decode(&raw); err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	// Settings after a second "---" would otherwise be dropped silently.
+	for {
+		var extra any
+		switch err := dec.Decode(&extra); {
+		case errors.Is(err, io.EOF):
+			return raw, nil
+		case err != nil:
+			return nil, err
+		case extra != nil:
+			return nil, errors.New("file has more than one YAML document; merge them into one")
+		}
+	}
 }
 
 func expandHome(path string) (string, error) {

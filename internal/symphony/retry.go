@@ -41,6 +41,9 @@ func FailureBackoff(attempt int, maxDelay time.Duration) time.Duration {
 	return delay
 }
 
+// maxRetryError bounds the reason kept in a retry entry, in bytes.
+const maxRetryError = 512
+
 // RetryKind distinguishes the retry paths: a failed attempt backs off
 // exponentially and consumes the next attempt number; a continuation retry
 // fires 1s after a normal exit and reuses the attempt; a gate retry
@@ -60,7 +63,8 @@ type Retry struct {
 	IssueID string
 	Kind    RetryKind
 	At      time.Time
-	// Error records why an otherwise eligible retry is waiting for a slot.
+	// Error records why the last attempt failed, or why an otherwise eligible
+	// retry is waiting for a slot. It is empty after a normal exit.
 	Error string `json:"error,omitempty"`
 }
 

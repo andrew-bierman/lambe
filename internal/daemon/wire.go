@@ -296,7 +296,7 @@ func (r *harnessRunner) RunTurn(ctx context.Context, req symphony.TurnRequest) (
 		if req.Turn > 1 {
 			return symphony.TurnResult{Exit: symphony.TurnFailure}, symphony.ErrRestartFromFullPrompt
 		}
-		logging.Default().Warn("harness or host changed; starting from the full task prompt", "issue", req.SessionID)
+		r.issueLog(req).Warn("harness or host changed; starting from the full task prompt", "issue", req.SessionID)
 		req.ThreadID = ""
 		if isPi {
 			req.ThreadID = r.sessionID(req.SessionID) + "-" + rand.Text()
@@ -305,7 +305,7 @@ func (r *harnessRunner) RunTurn(ctx context.Context, req symphony.TurnRequest) (
 	sd, err := r.open(ctx, req)
 	if threadUnavailable(err) && ctx.Err() == nil && req.Turn == 1 && req.ThreadID != "" {
 		// Reconstruct at a full-prompt boundary; a continuation fragment cannot replace lost context.
-		logging.Default().Warn("saved conversation unavailable; reconstructing from the full task prompt", "issue", req.SessionID, "thread", req.ThreadID, "error", err)
+		r.issueLog(req).Warn("saved conversation unavailable; reconstructing from the full task prompt", "issue", req.SessionID, "thread", req.ThreadID, "error", err)
 		_, _ = r.retire(req.SessionID, sd)
 		req.ThreadID = ""
 		sd, err = r.open(ctx, req)
@@ -321,6 +321,7 @@ func (r *harnessRunner) RunTurn(ctx context.Context, req symphony.TurnRequest) (
 		return symphony.TurnResult{Exit: symphony.TurnFailure}, err
 	}
 	thread := r.sessionID(req.SessionID)
+	previousTurn := ""
 	if isPi {
 		if req.ThreadID != "" {
 			thread = req.ThreadID
@@ -335,7 +336,7 @@ func (r *harnessRunner) RunTurn(ctx context.Context, req symphony.TurnRequest) (
 			}
 			return symphony.TurnResult{Exit: symphony.TurnFailure}, unbound
 		}
-		thread = stats.SessionID
+		thread, previousTurn = stats.SessionID, stats.TurnID
 	}
 	if req.RecordThread != nil {
 		if err := req.RecordThread(thread, backend); err != nil {
@@ -351,7 +352,19 @@ func (r *harnessRunner) RunTurn(ctx context.Context, req symphony.TurnRequest) (
 		return symphony.TurnResult{Exit: symphony.TurnFailure}, r.failBeforePrompt(ctx, req.SessionID, sd, errors.New("ssh client exited before the prompt was sent"), true)
 	}
 	sd.resetAssistant()
+	endTurn := func() {}
+	if r.live != nil && r.live.registry != nil {
+		endTurn = r.live.registry.usage.turn()
+	}
 	outcome, err := sd.drv.Run(ctx, req.Prompt)
+	endTurn()
+	if !isPi { // Pi has no turn ids, and reading its stats is a request to the agent.
+		// An unchanged turn means the backend never opened this one.
+		stats, _ := sd.drv.SessionStats(ctx)
+		if id := stats.TurnSessionID(); id != "" && stats.TurnID != previousTurn {
+			r.issueLog(req).Info("agent turn ended", "session_id", id, "outcome", outcome.Kind.String(), "error", err)
+		}
+	}
 	if deadOutcome(outcome.Kind) {
 		_, _ = r.retire(req.SessionID, sd)
 	}
@@ -448,17 +461,32 @@ func (r *harnessRunner) driverFor(ctx context.Context, req symphony.TurnRequest)
 	sd := newSupervisedDriver(drv)
 	sd.host, sd.remote = req.Host, agent
 	if r.live != nil {
-		sd.onEvent = func(ev harness.Event) { r.live.event(req.SessionID, ev) }
+		counter := ""
+		if name, cfg := r.harnessFor(req); cfg.Profile(name).Driver == "agy" {
+			counter = rand.Text() // agy counts per process, not per conversation
+		}
+		sd.onEvent = func(ev harness.Event) {
+			r.live.event(req.SessionID, ev)
+			if r.live.registry != nil {
+				r.live.registry.usage.observe(counter, ev)
+			}
+		}
 	}
 	r.mu.Lock()
 	r.drivers[req.SessionID] = sd
 	r.mu.Unlock()
+	go sd.drain(r.issueLog(req))
+	return sd, nil
+}
+
+// issueLog is the logger for one issue's agent. In Symphony mode it carries
+// the identity fields §13.1 requires.
+func (r *harnessRunner) issueLog(req symphony.TurnRequest) *slog.Logger {
 	log := logging.Default()
 	if r.workflow != nil {
 		log = log.With("issue_id", req.Issue.ID, "issue_identifier", req.Issue.Identifier)
 	}
-	go sd.drain(log)
-	return sd, nil
+	return log
 }
 
 // retire closes a dead driver and removes it from the table (only when it
@@ -524,7 +552,7 @@ func (r *harnessRunner) newDriver(req symphony.TurnRequest, agent *remoteAgent) 
 	if req.AgentMark != "" {
 		env = append(env, proc.AgentRunEnv+"="+req.AgentMark)
 	}
-	stderr := agentStderr{log: logging.Default().With("session", sess)}
+	stderr := agentStderr{log: r.issueLog(req).With("session", sess)}
 	dir, cwd := req.Workspace, ""
 	wrap := func(argv []string) []string { return argv }
 	if agent != nil {
