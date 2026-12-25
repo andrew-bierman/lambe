@@ -40,3 +40,30 @@ func TestTerminateGroupReturnsWhenTheGroupExits(t *testing.T) {
 		t.Fatal("group still alive after TerminateGroup")
 	}
 }
+
+// TestTerminateGroupWaitsForKilledMembers pins that the ladder does not return
+// while members it had to SIGKILL still exist: callers probe or reuse the
+// group's workspace right after. The leader exits at once; the members ignore
+// SIGTERM.
+func TestTerminateGroupWaitsForKilledMembers(t *testing.T) {
+	for range 5 {
+		cmd := exec.Command("sh", "-c", `for i in 1 2 3 4 5 6 7 8; do (trap '' TERM; while :; do sleep 0.05; done) & done; sleep 0.2`)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		pgid := cmd.Process.Pid
+		if err := cmd.Wait(); err != nil {
+			t.Fatal(err)
+		}
+		if !proc.GroupAlive(pgid) {
+			t.Fatal("members did not outlive their leader")
+		}
+		if err := proc.TerminateGroup(t.Context(), pgid, 50*time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+		if proc.GroupAlive(pgid) {
+			t.Fatalf("group %d still alive after TerminateGroup returned", pgid)
+		}
+	}
+}

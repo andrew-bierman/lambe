@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -54,6 +55,8 @@ func (s *Server) handleEnqueue(w http.ResponseWriter, r *http.Request) {
 		writeAuthError(w, http.StatusBadRequest, "bad_request", "provide an issue, configured workflow and optional dry_run boolean")
 		return
 	}
+	// The body has arrived; its deadline must not cancel the tracker work.
+	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
 	key := r.Header.Get("Idempotency-Key")
 	if req.DryRun != nil && !*req.DryRun && (!validEnqueueField(key, false) || len(r.Header.Values("Idempotency-Key")) != 1) {
 		writeAuthError(w, http.StatusBadRequest, "bad_request", "applying requires a single Idempotency-Key")

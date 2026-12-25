@@ -48,7 +48,8 @@ type client struct {
 	pgid      int
 	readEnd   chan struct{}
 	waitEnd   chan struct{}
-	stop      chan struct{}
+	stop      chan struct{} // closed once shutdown begins; see retire
+	stopOnce  sync.Once
 	waitErr   error
 	readErr   error // read after readEnd closes
 	closeOnce sync.Once
@@ -244,6 +245,10 @@ func call[P, R any](ctx context.Context, c *client, method string, params P, res
 	return nil
 }
 
+// retire marks the client unusable: pending writers and emitters give up, and
+// the driver replaces it instead of starting another turn on it.
+func (c *client) retire() { c.stopOnce.Do(func() { close(c.stop) }) }
+
 func (c *client) close(ctx context.Context) error {
 	c.closeOnce.Do(func() { c.closeErr = c.shutdown(ctx) })
 	return c.closeErr
@@ -251,7 +256,7 @@ func (c *client) close(ctx context.Context) error {
 
 func (c *client) shutdown(ctx context.Context) error {
 	defer func() { _ = c.output.Close() }()
-	close(c.stop)
+	c.retire()
 	_ = c.input.Close()
 	// Let EOF stop stdio normally before terminating any process group
 	// still holding the pipes.

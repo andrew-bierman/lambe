@@ -23,6 +23,11 @@
 //	silent          accepts the prompt and never answers; ignores cancel
 //	stop-die        answers the prompt with end_turn, then exits at once:
 //	                the stop response races the process exit
+//	resume-stop-die like stop-die, but supports session/load, so the
+//	                conversation survives the exit
+//	late-tool-update completes a tool call, sends one more update for it that
+//	                carries no status, then goes silent forever
+//	quiet-tool-no-status like quiet-tool, but omits the initial status
 package main
 
 import (
@@ -188,14 +193,16 @@ func (a *fakeAgent) Prompt(ctx context.Context, p acpsdk.PromptRequest) (acpsdk.
 		return a.turnPermission(ctx, p)
 	case "ignore-interrupt":
 		return a.turnIgnoreInterrupt(p)
-	case "quiet-tool":
+	case "late-tool-update":
+		return a.turnLateToolUpdate(ctx, p)
+	case "quiet-tool", "quiet-tool-no-status":
 		return a.turnQuietTool(ctx, p)
 	case "e2e":
 		return a.turnE2E(ctx, p)
 	case "silent":
 		<-make(chan struct{}) // never answer; only the watchdog ends this
 		return acpsdk.PromptResponse{}, nil
-	case "stop-die":
+	case "stop-die", "resume-stop-die":
 		// Answer the turn, then exit while the response is still in
 		// flight on the driver side: the stop must race the exit.
 		go func() {
@@ -256,9 +263,13 @@ func (a *fakeAgent) turnQuietTool(ctx context.Context, p acpsdk.PromptRequest) (
 	if v, err := time.ParseDuration(os.Getenv("LAMBE_FAKE_QUIET")); err == nil {
 		quiet = v
 	}
+	status := acpsdk.ToolCallStatusInProgress
+	if a.behavior == "quiet-tool-no-status" {
+		status = "" // the protocol defaults an omitted status to pending
+	}
 	tool := acpsdk.ToolCallId("quiet-1")
 	if err := sendUpdate(ctx, currentConn, p.SessionId, acpsdk.SessionUpdate{ToolCall: &acpsdk.SessionUpdateToolCall{
-		SessionUpdate: "tool_call", ToolCallId: tool, Title: "long build", Kind: acpsdk.ToolKindExecute, Status: acpsdk.ToolCallStatusInProgress,
+		SessionUpdate: "tool_call", ToolCallId: tool, Title: "long build", Kind: acpsdk.ToolKindExecute, Status: status,
 	}}); err != nil {
 		return acpsdk.PromptResponse{}, err
 	}
@@ -271,6 +282,23 @@ func (a *fakeAgent) turnQuietTool(ctx context.Context, p acpsdk.PromptRequest) (
 		return acpsdk.PromptResponse{}, err
 	}
 	return acpsdk.PromptResponse{StopReason: acpsdk.StopReasonEndTurn}, nil
+}
+
+// turnLateToolUpdate: a tool call completes, a status-less update for it
+// follows, and the agent then hangs with nothing running.
+func (a *fakeAgent) turnLateToolUpdate(ctx context.Context, p acpsdk.PromptRequest) (acpsdk.PromptResponse, error) {
+	tool := acpsdk.ToolCallId("late-1")
+	for _, u := range []acpsdk.SessionUpdate{
+		{ToolCall: &acpsdk.SessionUpdateToolCall{SessionUpdate: "tool_call", ToolCallId: tool, Title: "ls", Status: acpsdk.ToolCallStatusInProgress}},
+		{ToolCallUpdate: &acpsdk.SessionToolCallUpdate{SessionUpdate: "tool_call_update", ToolCallId: tool, Status: acpsdk.PatchSet(acpsdk.ToolCallStatusCompleted)}},
+		{ToolCallUpdate: &acpsdk.SessionToolCallUpdate{SessionUpdate: "tool_call_update", ToolCallId: tool, Title: acpsdk.PatchSet("ls -la")}},
+	} {
+		if err := sendUpdate(ctx, currentConn, p.SessionId, u); err != nil {
+			return acpsdk.PromptResponse{}, err
+		}
+	}
+	<-make(chan struct{})
+	return acpsdk.PromptResponse{}, nil
 }
 
 // turnE2E drives the end-to-end supervision scenarios documented on the
@@ -399,6 +427,9 @@ func (a *fakeAgent) LoadSession(ctx context.Context, p acpsdk.LoadSessionRequest
 				return acpsdk.LoadSessionResponse{}, err
 			}
 		}
+		return acpsdk.LoadSessionResponse{}, nil
+	case "resume-stop-die":
+		a.sessions[string(p.SessionId)] = a.behavior
 		return acpsdk.LoadSessionResponse{}, nil
 	case "resume-missing":
 		return acpsdk.LoadSessionResponse{}, acpsdk.NewRequestError(-32002, "Resource not found", map[string]string{"sessionId": string(p.SessionId)})

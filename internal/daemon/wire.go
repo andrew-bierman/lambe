@@ -465,6 +465,9 @@ func (r *harnessRunner) newDriver(req symphony.TurnRequest) (harness.Driver, err
 	}
 	env := agentEnvironment(overlay, cfg.Git)
 	model := req.Harness.Model
+	if req.AgentMark != "" {
+		env = append(env, proc.AgentRunEnv+"="+req.AgentMark)
+	}
 	stderr := agentStderr{log: logging.Default().With("session", sess)}
 	if r.workflow != nil {
 		wf := r.workflow()
