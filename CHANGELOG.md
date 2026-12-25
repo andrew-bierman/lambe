@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Stopping the daemon while it cleans up a finished run on a worker host no longer leaves that run's workspace there for good. The cleanup gets up to 10 seconds to finish.
 - A workspace whose creation or removal was cut short, by a daemon crash or a file that cannot be deleted, is created again with `after_create` instead of being reused half-finished.
 - A run whose gate printed several megabytes of output is restored after a restart. Its checkpoint used to be written but was too large to read back.
 - Worker hosts: arguments containing backslashes arrive intact with a fish login shell, an `ssh` client killed on the daemon's machine counts as a lost connection, a process record truncated by a host crash no longer blocks its workspace, and a host whose account cannot run commands is offline.
