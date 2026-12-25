@@ -285,7 +285,7 @@ func (m *WorkspaceManager) RunHook(ctx context.Context, name HookName, dir, comm
 		defer func() { _ = os.Remove(record) }()
 		argv = []string{"sh", "-c", hookLauncher, record, command}
 	}
-	out, err := proc.RunCommand(hookCtx, dir, argv...)
+	out, err := proc.RunCommandTail(hookCtx, dir, argv...)
 	if ctx.Err() != nil {
 		return fmt.Errorf("hook %s canceled: %w", name, ctx.Err())
 	}
