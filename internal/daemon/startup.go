@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -11,7 +10,6 @@ import (
 	"time"
 
 	"github.com/andrew-bierman/lambe/internal/config"
-	"github.com/andrew-bierman/lambe/internal/gate"
 	"github.com/andrew-bierman/lambe/internal/symphony"
 	"github.com/andrew-bierman/lambe/internal/tracker"
 )
@@ -77,6 +75,12 @@ func (d *Daemon) startLoop(runCtx context.Context, primary tracker.Tracker, view
 		b.loop.DispatchLabels = cfg.Labels
 		if err := b.wireRoutes(cfg.Workflows); err != nil {
 			return nil, err
+		}
+		if !d.opts.SymphonyProfile {
+			// The Symphony profile is defined by WORKFLOW.md alone.
+			if err := b.wireOverrides(cfg.Workflows); err != nil {
+				return nil, err
+			}
 		}
 	}
 	b.wireObservers()
@@ -157,8 +161,7 @@ func (b *loopBuilder) newLoop() error {
 	return b.wireHosts(filtered)
 }
 
-// wireRoutes loads each named workflow, installs the gate-spec hook, and
-// starts watchers for route workflows distinct from the main one.
+// wireRoutes loads each named workflow, and starts watchers for route workflows distinct from the main one.
 func (b *loopBuilder) wireRoutes(routes []config.NamedWorkflow) error {
 	if len(routes) == 0 {
 		return nil
@@ -176,7 +179,6 @@ func (b *loopBuilder) wireRoutes(routes []config.NamedWorkflow) error {
 		}
 		l.WorkflowRoutes[route.Label] = routeLoader
 	}
-	l.PrepareWorkflow = b.prepareWorkflow(routes)
 	for label, routeLoader := range l.WorkflowRoutes {
 		if routeLoader == b.loader {
 			continue
@@ -192,33 +194,6 @@ func (b *loopBuilder) wireRoutes(routes []config.NamedWorkflow) error {
 		}()
 	}
 	return nil
-}
-
-// prepareWorkflow returns the loop's PrepareWorkflow hook: it names the
-// workflow after its route and attaches the completion-gate spec loaded from
-// the route's gate directory (default: the tracker's formula directory).
-func (b *loopBuilder) prepareWorkflow(routes []config.NamedWorkflow) func(string, symphony.Workflow) (symphony.Workflow, error) {
-	return func(label string, wf symphony.Workflow) (symphony.Workflow, error) {
-		dir := b.primaryConfig.FormulasDir()
-		for _, route := range routes {
-			if route.Label == label {
-				wf.Name = route.Name
-				if route.GateDir != "" {
-					dir = route.GateDir
-				}
-				break
-			}
-		}
-		specs, err := gate.LoadDir(dir)
-		if err != nil {
-			return wf, err
-		}
-		if len(specs) == 0 {
-			return wf, fmt.Errorf("no completion gates in %s", dir)
-		}
-		wf.GateSpec, err = json.Marshal(specs)
-		return wf, err
-	}
 }
 
 // wireObservers connects the loop to the live projection and the gate

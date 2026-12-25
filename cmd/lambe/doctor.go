@@ -171,7 +171,7 @@ func diagnose(ctx context.Context, e doctorEnv, configFile string) []checkResult
 
 	stores := cfg.Stores(os.Hostname)
 	rs = append(rs, checkStores(stores, func(store *config.Config) []checkResult {
-		return append([]checkResult{checkWorkflow(store)}, checkTracker(ctx, store)...)
+		return append([]checkResult{checkWorkflow(store), checkOverrides(store)}, checkTracker(ctx, store)...)
 	})...)
 	// Every Beads store uses the same bd, and one probe shows its latency.
 	if i := slices.IndexFunc(stores, usesBeads); i >= 0 {
@@ -402,9 +402,27 @@ func checkBDLatency(ctx context.Context, e doctorEnv, cfg *config.Config) []chec
 	return []checkResult{r}
 }
 
+// checkConfiguredHarnesses checks the harnesses runs would really start on. A
+// store whose overrides do not resolve is checked by its configuration; the
+// overrides check reports the rest.
+func checkConfiguredHarnesses(cfg *config.Config) error {
+	for _, store := range cfg.Stores(os.Hostname) {
+		_, plans, err := planRuns(store)
+		if err != nil {
+			err = daemon.CheckHarness(store)
+		} else {
+			err = daemon.CheckRuns(store, plans, nil)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func checkHarness(cfg *config.Config) checkResult {
 	r := checkResult{Name: "harness"}
-	if err := daemon.CheckHarness(cfg); err != nil {
+	if err := checkConfiguredHarnesses(cfg); err != nil {
 		r.Status, r.Detail = statusFail, err.Error()
 		r.Fix = "install the agent or change `harness` in the config; a service needs it on the unit's PATH too"
 		return r
@@ -610,7 +628,7 @@ func checkService(ctx context.Context, e doctorEnv, configPath string, cfg *conf
 		if cfg == nil || unitPATH == "" {
 			return r
 		}
-		for _, name := range cfg.Harnesses() {
+		for _, name := range storeHarnesses(cfg) {
 			one := *cfg
 			one.Harness = name
 			argv, err := daemon.HarnessCommand(&one)

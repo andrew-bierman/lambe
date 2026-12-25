@@ -1,0 +1,215 @@
+package symphony
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+)
+
+// Reasons and history kept in a checkpoint are bounded so a noisy provider
+// cannot grow the file.
+const (
+	maxFailoverReason  = 512
+	maxFailoverHistory = 20
+)
+
+// HarnessChoice is one entry of a run's harness chain.
+type HarnessChoice struct {
+	Name string `json:"name"`
+	// Model is passed to the agent; empty keeps the agent's own default.
+	Model string `json:"model,omitempty"`
+}
+
+// String renders the choice as "harness" or "harness (model)". Failover state
+// is keyed by it, so two models on one harness are separate choices.
+func (h HarnessChoice) String() string {
+	if h.Model == "" {
+		return h.Name
+	}
+	return h.Name + " (" + h.Model + ")"
+}
+
+// RunSettings are the resolved per-run settings that WORKFLOW.md and its
+// override layers control beyond the Symphony fields. They are pinned with
+// the workflow at claim time. Zero values inherit the daemon configuration.
+type RunSettings struct {
+	// Harnesses is the primary harness followed by its fallbacks, in order.
+	Harnesses []HarnessChoice `json:"harnesses,omitempty"`
+	// Env holds KEY=value entries added to the agent's environment.
+	Env            []string      `json:"env,omitempty"`
+	SilenceTimeout time.Duration `json:"silence_timeout,omitempty"`
+	TurnTimeout    time.Duration `json:"turn_timeout,omitempty"`
+	ProbeWindow    time.Duration `json:"probe_window,omitempty"`
+	// MaxRetryBackoff caps the failure backoff, ahead of the live workflow's.
+	MaxRetryBackoff  time.Duration `json:"max_retry_backoff,omitempty"`
+	AttemptCap       int           `json:"attempt_cap,omitempty"`
+	GateCheckTimeout time.Duration `json:"gate_check_timeout,omitempty"`
+}
+
+// HarnessChecker is an optional AgentRunner seam. It reports why a harness
+// cannot be launched here, so failover can pass over it.
+type HarnessChecker interface {
+	HarnessAvailable(choice HarnessChoice) error
+}
+
+// FailoverEvent records one switch between harnesses.
+type FailoverEvent struct {
+	At     time.Time `json:"at"`
+	From   string    `json:"from"`
+	To     string    `json:"to"`
+	Until  time.Time `json:"limited_until"`
+	Reason string    `json:"reason,omitempty"`
+}
+
+// failover is a session's position in its harness chain. One round tries each
+// harness at most once; a round ends when a turn succeeds, a new attempt
+// starts, or every harness is limited and the task is deferred. That bound is
+// what keeps a chain of exhausted providers from looping.
+type failover struct {
+	Active HarnessChoice `json:"active,omitzero"`
+	// Reselect asks for a fresh choice at the start of the next run.
+	Reselect bool                 `json:"reselect,omitempty"`
+	Tried    []string             `json:"tried,omitempty"`
+	Limited  map[string]time.Time `json:"limited,omitempty"`
+	History  []FailoverEvent      `json:"history,omitempty"`
+}
+
+func (w *Workflow) harnessChain() []HarnessChoice {
+	if w == nil || w.Run == nil {
+		return nil
+	}
+	return w.Run.Harnesses
+}
+
+// selectHarness picks the harness for a starting run: the current one unless
+// a new round is due, else the first in the chain that is neither limited nor
+// unavailable, else the one whose limit ends first. It reports whether the
+// choice changed.
+func (f *failover) selectHarness(chain []HarnessChoice, now time.Time, available func(HarnessChoice) error) bool {
+	if len(chain) == 0 || (!f.Reselect && f.Active.Name != "") {
+		return false
+	}
+	previous := f.Active
+	f.Reselect, f.Tried = false, nil
+	f.Active = f.pick(chain, now, available)
+	return previous.Name != "" && previous != f.Active
+}
+
+func (f *failover) pick(chain []HarnessChoice, now time.Time, available func(HarnessChoice) error) HarnessChoice {
+	soonest := chain[0]
+	for i, choice := range chain {
+		until := f.Limited[choice.String()]
+		if until.After(now) {
+			if until.Before(f.Limited[soonest.String()]) {
+				soonest = choice
+			}
+			continue
+		}
+		// The primary was checked at claim; let it report its own failure.
+		if i == 0 || available(choice) == nil {
+			return choice
+		}
+	}
+	return soonest
+}
+
+// trip marks the active harness limited and moves to the next one in order
+// that has not been tried this round, is not still limited, and passes
+// available. It returns false when none is left.
+func (f *failover) trip(chain []HarnessChoice, until, now time.Time, reason string, available func(HarnessChoice) error, skipped func(HarnessChoice, error)) (HarnessChoice, bool) {
+	from := f.Active.String()
+	if f.Limited == nil {
+		f.Limited = map[string]time.Time{}
+	}
+	f.Limited[from] = until
+	f.Tried = append(f.Tried, from)
+	for _, choice := range chain {
+		key := choice.String()
+		if slices.Contains(f.Tried, key) || f.Limited[key].After(now) {
+			continue
+		}
+		if err := available(choice); err != nil {
+			skipped(choice, err)
+			f.Tried = append(f.Tried, key)
+			continue
+		}
+		reason = strings.ToValidUTF8(reason[:min(len(reason), maxFailoverReason)], "")
+		f.History = append(f.History, FailoverEvent{At: now.UTC(), From: from, To: key, Until: until.UTC(), Reason: reason})
+		f.History = f.History[max(0, len(f.History)-maxFailoverHistory):]
+		f.Active = choice
+		return choice, true
+	}
+	return HarnessChoice{}, false
+}
+
+// exhausted ends the round and returns when the first limited harness of the
+// chain is due back.
+func (f *failover) exhausted(chain []HarnessChoice, now time.Time) time.Time {
+	var wake time.Time
+	for _, choice := range chain {
+		if until := f.Limited[choice.String()]; until.After(now) && (wake.IsZero() || until.Before(wake)) {
+			wake = until
+		}
+	}
+	f.Reselect, f.Tried = true, nil
+	// A limit that has lapsed or is about to must still leave a pause.
+	if floor := now.Add(minFailoverPause); wake.Before(floor) {
+		wake = floor
+	}
+	return wake
+}
+
+// minFailoverPause separates two rounds over a fully limited chain.
+const minFailoverPause = time.Minute
+
+// describe lists the chain's limits for logs and the tracker's defer reason.
+func (f *failover) describe(chain []HarnessChoice, now time.Time) string {
+	parts := make([]string, 0, len(chain))
+	for _, choice := range chain {
+		state := "unavailable"
+		if until := f.Limited[choice.String()]; until.After(now) {
+			state = "limited until " + until.UTC().Format(time.RFC3339)
+		}
+		parts = append(parts, choice.String()+" "+state)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// harnessAvailable asks the runner whether a harness can be launched; a
+// runner without the seam accepts every choice.
+func (l *Loop) harnessAvailable(choice HarnessChoice) error {
+	if checker, ok := l.Runner.(HarnessChecker); ok {
+		return checker.HarnessAvailable(choice)
+	}
+	return nil
+}
+
+// limitReached handles a provider limit on a run with fallbacks. It returns
+// true when the worker switched harness and scheduled the replay; otherwise
+// until and reason describe the deferral to make.
+func (w *worker) limitReached(s *session, res TurnResult) (switched bool, until time.Time, reason string) {
+	l, now := w.loop, time.Now()
+	until, reason = res.WakeAt, res.Output
+	if until.IsZero() {
+		until = now.Add(DefaultDeferHorizon)
+	}
+	chain := s.wf.harnessChain()
+	if len(chain) < 2 || w.interrupted {
+		return false, until, reason
+	}
+	from := s.failover.Active.String()
+	next, ok := s.failover.trip(chain, until, now, res.Output, l.harnessAvailable, func(choice HarnessChoice, err error) {
+		l.Log.Warn("fallback harness unavailable; skipping it", "issue", s.issue.ID, "harness", choice.String(), "error", err)
+	})
+	if !ok {
+		limits := s.failover.describe(chain, now)
+		until = s.failover.exhausted(chain, now)
+		l.Log.Warn("every harness in the fallback chain is limited; deferring", "issue", s.issue.ID, "limits", limits, "wake_at", until.UTC().Format(time.RFC3339))
+		return false, until, fmt.Sprintf("no harness available (%s): %s", limits, cmp.Or(res.Output, "provider limit"))
+	}
+	l.Log.Warn("harness limit reached; failing over", "issue", s.issue.ID, "attempt", s.attempt,
+		"from", from, "to", next.String(), "limited_until", until.UTC().Format(time.RFC3339), "reason", res.Output)
+	return true, until, reason
+}

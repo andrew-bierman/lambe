@@ -15,25 +15,34 @@ import (
 	"github.com/andrew-bierman/lambe/internal/harness/acp"
 )
 
-func chooseInitHarness(in *bufio.Reader, out io.Writer) (string, config.ACP, error) {
+// initHarnessNames lists the choices in the order they are preferred.
+func initHarnessNames() []string {
 	names := acp.Agents()
 	slices.Sort(names)
-	names = append(append([]string{"pi"}, names...), "codex-app-server", "claude", "agy")
+	return append(append([]string{"pi"}, names...), "codex-app-server", "claude", "agy")
+}
+
+// detectInitHarnesses returns the choices whose executable is on PATH.
+func detectInitHarnesses() ([]string, error) {
 	var detected []string
-	for _, name := range names {
+	for _, name := range initHarnessNames() {
 		harness, opts := initHarnessChoice(name)
 		argv, err := daemon.HarnessCommand(&config.Config{Harness: harness, ACP: opts})
 		if err != nil {
-			return "", config.ACP{}, err
+			return nil, err
 		}
 		if _, err := exec.LookPath(argv[0]); err == nil {
 			detected = append(detected, name)
 		}
 	}
+	return detected, nil
+}
 
+func chooseInitHarness(detected []string, in *bufio.Reader, out io.Writer) (string, config.ACP, error) {
+	names := initHarnessNames()
 	fallback := "pi"
 	if len(detected) == 0 {
-		say(out, "No known agent executables found on PATH. Install a harness before running Lambe.\n")
+		say(out, "No known agent executables found on PATH. Choose one, and init prints how to install it.\n")
 	} else {
 		say(out, "Detected agent harnesses: %s\n", strings.Join(detected, ", "))
 		fallback = detected[0]
@@ -82,6 +91,13 @@ func chooseInitTracker(cwd string, in *bufio.Reader, out io.Writer) ([]string, e
 	default:
 		return nil, fmt.Errorf("unknown task store choice %q", answer)
 	}
+}
+
+// chooseInitOverrides asks whether to write a starter overrides.yaml.
+func chooseInitOverrides(path string, in *bufio.Reader, out io.Writer) bool {
+	say(out, "Write a starter %s for personal settings such as fallback harnesses? [y/N] ", path)
+	answer := strings.ToLower(initAnswer(in, "n"))
+	return answer == "y" || answer == "yes"
 }
 
 func initAnswer(in *bufio.Reader, fallback string) string {

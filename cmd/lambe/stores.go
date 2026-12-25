@@ -63,6 +63,7 @@ func newMux(cfg *config.Config, configPath string) (*daemon.Mux, error) {
 		WireStore: func(store *config.Config) func(*daemon.Assembly) error {
 			return daemon.DefaultWire(store, "", store.Actor)
 		},
+		LoadOverrides: daemon.LoadOverrides,
 		Preflight: func(store *config.Config) error {
 			if err := requireLocalTracker(store); err != nil {
 				return err
@@ -70,7 +71,14 @@ func newMux(cfg *config.Config, configPath string) (*daemon.Mux, error) {
 			if err := requireWorkflowFile(store.WorkflowPath); err != nil {
 				return err
 			}
-			return requireGates(store)
+			if err := requireGates(store); err != nil {
+				return err
+			}
+			_, plans, err := planRuns(store)
+			if err != nil {
+				return err
+			}
+			return checkRuns(store, plans)
 		},
 	})
 }

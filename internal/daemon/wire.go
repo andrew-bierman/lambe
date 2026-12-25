@@ -5,6 +5,7 @@ package daemon
 // symphony AgentRunner seam, and the verified-completion gate runner.
 // DefaultWire is the Options.Wire implementation the lambe binary installs.
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -12,6 +13,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -281,6 +283,10 @@ func (r *harnessRunner) RunTurn(ctx context.Context, req symphony.TurnRequest) (
 	if origin == "" {
 		origin = backend // saved by a version that did not record it, on this host
 	}
+	if req.Harness.Model != "" {
+		// Another model starts over instead of inheriting the conversation.
+		backend += "@" + req.Harness.Model
+	}
 	if req.Host != symphony.LocalHost {
 		// Saved conversations live on the host that held them.
 		backend += "@" + req.Host
@@ -509,7 +515,12 @@ func (r *harnessRunner) newDriver(req symphony.TurnRequest, agent *remoteAgent) 
 	}
 	profile := cfg.Profile(name)
 	persist := r.persistFor(req.SessionID)
-	env := agentEnvironment(profile.Env, cfg.Git)
+	overlay := profile.Env
+	if req.Run != nil {
+		overlay = append(slices.Clone(overlay), req.Run.Env...)
+	}
+	env := agentEnvironment(overlay, cfg.Git)
+	model := req.Harness.Model
 	if req.AgentMark != "" {
 		env = append(env, proc.AgentRunEnv+"="+req.AgentMark)
 	}
@@ -543,7 +554,7 @@ func (r *harnessRunner) newDriver(req symphony.TurnRequest, agent *remoteAgent) 
 		if err != nil {
 			return nil, err
 		}
-		return pidrv.New(pidrv.Options{Path: argv[0], Args: argv[1:], Wrap: wrap, SessionID: sess, Dir: dir, Env: env, Logger: logging.Default(), Stderr: stderr, Persist: persist, SilenceAfter: silenceTimeout(cfg), MaxRun: turnTimeout(cfg), ProbeWindow: cfg.Supervisor.ProbeWindow}), nil
+		return pidrv.New(pidrv.Options{Path: argv[0], Args: slices.Concat(argv[1:], modelArgs(profile.Driver, model)), Wrap: wrap, SessionID: sess, Dir: dir, Env: env, Logger: logging.Default(), Stderr: stderr, Persist: persist, SilenceAfter: silenceTimeout(cfg), MaxRun: turnTimeout(cfg), ProbeWindow: cfg.Supervisor.ProbeWindow}), nil
 	}
 	var argv []string
 	var err error
@@ -560,14 +571,14 @@ func (r *harnessRunner) newDriver(req symphony.TurnRequest, agent *remoteAgent) 
 	}
 	if protocol, ok := streamProtocols[profile.Driver]; ok {
 		return clistream.New(clistream.Options{
-			Protocol: protocol, Argv: argv, Wrap: wrap, Dir: dir, Env: env, SessionID: req.ThreadID,
+			Protocol: protocol, Argv: slices.Concat(argv, modelArgs(profile.Driver, model)), Wrap: wrap, Dir: dir, Env: env, SessionID: req.ThreadID,
 			Stderr: stderr, Persist: persist, SilenceAfter: silenceTimeout(cfg), MaxRun: turnTimeout(cfg),
 		})
 	}
 	argv = wrap(argv)
 	if profile.Driver == "codex-app-server" {
 		return appserver.New(appserver.Options{
-			Argv: argv, Dir: dir, CWD: cwd, Env: env, ThreadID: req.ThreadID, ReadTimeout: readTimeout,
+			Argv: argv, Dir: dir, CWD: cwd, Env: env, ThreadID: req.ThreadID, Model: model, ReadTimeout: readTimeout,
 			Stderr: stderr, Persist: persist, SilenceAfter: silenceTimeout(cfg), MaxRun: turnTimeout(cfg),
 		})
 	}
@@ -794,31 +805,49 @@ func CheckHarness(cfg *config.Config) error {
 	// With worker.local: false agents only run on worker hosts.
 	remoteOnly := !cfg.Worker.Local && len(cfg.WorkerHosts()) > 0
 	for _, name := range cfg.Harnesses() {
-		one := *cfg
-		one.Harness = name
 		if remoteOnly {
+			one := *cfg
+			one.Harness = name
 			if _, err := HarnessCommand(&one); err != nil {
 				return err
 			}
 			continue
 		}
-		argv, err := launchCommand(&one)
-		if err != nil {
-			return err
-		}
-		if len(one.Profile(name).Command) > 0 {
-			continue
-		}
-		if err := checkAdapterRuntime(argv); err != nil {
+		if err := checkOneHarness(cfg, name); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// harnessFor resolves the harness for one issue: a named workflow's harness
-// override when the issue carries that workflow's label, else the daemon's.
+// harnessFor resolves the harness for one turn and the configuration to run it
+// with, including the run's pinned supervision limits.
 func (r *harnessRunner) harnessFor(req symphony.TurnRequest) (string, *config.Config) {
+	name, cfg := r.configuredHarness(req)
+	if req.Harness.Name == "" && req.Run == nil {
+		return name, cfg
+	}
+	var one config.Config
+	if cfg != nil {
+		one = *cfg
+	}
+	if req.Harness.Name != "" {
+		name = req.Harness.Name
+		one.Harness = name
+	} else if cfg == nil {
+		one.Harness = name
+	}
+	if run := req.Run; run != nil {
+		one.Supervisor.SilenceTimeout = cmp.Or(run.SilenceTimeout, one.Supervisor.SilenceTimeout)
+		one.Supervisor.TurnTimeout = cmp.Or(run.TurnTimeout, one.Supervisor.TurnTimeout)
+		one.Supervisor.ProbeWindow = cmp.Or(run.ProbeWindow, one.Supervisor.ProbeWindow)
+	}
+	return name, &one
+}
+
+// configuredHarness is a named workflow's harness when the issue carries that
+// workflow's label, else the daemon's.
+func (r *harnessRunner) configuredHarness(req symphony.TurnRequest) (string, *config.Config) {
 	if r.cfg == nil {
 		return r.name, nil
 	}

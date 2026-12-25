@@ -44,6 +44,7 @@ gitmoji + conventional commits: `✨ feat: ...`, `🐛 fix: ...`, `📝 docs: ..
 
 - `cmd/lambe` — the single binary: `lambe run | status | version`
 - `internal/config` — configuration loading, precedence, env flattening
+- `internal/overrides` — run-setting override layers (files and flags) and their merge
 - `internal/logging` — structured logging
 - `internal/proc` — process supervision primitives
 - `internal/testchild` — test-only child process helper

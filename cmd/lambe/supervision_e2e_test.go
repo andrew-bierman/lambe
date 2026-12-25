@@ -263,15 +263,15 @@ func (r *supervisionRig) addIssue(key, title string) string {
 	return issue.ID
 }
 
-// start launches one daemon life and returns its command.
-func (r *supervisionRig) start(life string) *exec.Cmd {
+// start launches one daemon life with extra flags and returns its command.
+func (r *supervisionRig) start(life string, flags ...string) *exec.Cmd {
 	r.t.Helper()
 	logFile, err := os.Create(filepath.Join(r.root, life+".log")) // #nosec G304 -- temp dir
 	if err != nil {
 		r.t.Fatal(err)
 	}
 	r.t.Cleanup(func() { _ = logFile.Close() })
-	cmd := exec.Command(lambeBin, "run", "-config", r.cfg) // #nosec G204 -- binary built by this test
+	cmd := exec.Command(lambeBin, append([]string{"run", "-config", r.cfg}, flags...)...) // #nosec G204 -- binary built by this test
 	cmd.Dir, cmd.Env = r.root, r.env
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

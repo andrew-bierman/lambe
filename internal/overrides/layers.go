@@ -1,0 +1,359 @@
+package overrides
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/knadh/koanf/parsers/yaml"
+
+	"github.com/andrew-bierman/lambe/internal/symphony"
+)
+
+// File is a parsed overrides.yaml.
+type File struct {
+	Global   *Settings
+	Projects map[string]*Scope
+	Stores   map[string]*Scope
+	Roles    map[string]*Settings
+}
+
+// Scope is the settings of one project or store, or of a whole
+// .lambe.local.yaml, with optional settings per role inside it.
+type Scope struct {
+	Settings *Settings
+	Roles    map[string]*Settings
+}
+
+// Target identifies what a run belongs to.
+type Target struct {
+	// Store is the tracker's configured name.
+	Store string
+	// Dir is the store's directory. A project is matched by this path or by
+	// its last element.
+	Dir string
+	// Role is the named workflow that routed the task; empty without one.
+	Role string
+}
+
+// Layer is one named source of settings.
+type Layer struct {
+	Name     string
+	Settings *Settings
+}
+
+// Layers is an immutable snapshot of every override source.
+type Layers struct {
+	// Flags holds the `lambe run` override flags.
+	Flags *Settings
+	User  *File
+	Local *Scope
+}
+
+// Stack returns the layers that apply to target, lowest precedence first.
+// base holds the layers below every override: configuration and WORKFLOW.md.
+func (l Layers) Stack(target Target, base ...Layer) []Layer {
+	out := slices.Clone(base)
+	add := func(name string, s *Settings) {
+		if s != nil {
+			out = append(out, Layer{name, s})
+		}
+	}
+	scope := func(name string, s *Scope, roles bool) {
+		switch {
+		case s == nil:
+		case !roles:
+			add(name, s.Settings)
+		case target.Role != "":
+			add(name+" roles."+target.Role, s.Roles[target.Role])
+		}
+	}
+	scope(LocalFileName, l.Local, false)
+	scope(LocalFileName, l.Local, true)
+	if f := l.User; f != nil {
+		projectKey, project := matchProject(f.Projects, target.Dir)
+		projectName, storeName := "overrides.yaml projects."+projectKey, "overrides.yaml stores."+target.Store
+		store := f.Stores[target.Store]
+		add("overrides.yaml global", f.Global)
+		scope(projectName, project, false)
+		scope(storeName, store, false)
+		if target.Role != "" {
+			add("overrides.yaml roles."+target.Role, f.Roles[target.Role])
+		}
+		scope(projectName, project, true)
+		scope(storeName, store, true)
+	}
+	add("flags", l.Flags)
+	return out
+}
+
+// matchProject finds the section for dir; a full path beats a bare name.
+func matchProject(projects map[string]*Scope, dir string) (string, *Scope) {
+	if dir == "" {
+		return "", nil
+	}
+	dir = canonical(dir)
+	for _, key := range slices.Sorted(maps.Keys(projects)) {
+		if strings.ContainsRune(key, filepath.Separator) {
+			if path, err := expandHome(key); err == nil && canonical(path) == dir {
+				return key, projects[key]
+			}
+		}
+	}
+	name := filepath.Base(dir)
+	return name, projects[name]
+}
+
+func canonical(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
+	return path
+}
+
+// Merge folds layers, lowest precedence first, into one Settings and names
+// the layer that supplied each field.
+func Merge(layers []Layer) (Settings, map[string]string) {
+	var m Settings
+	from := map[string]string{}
+	for _, layer := range layers {
+		s, name := layer.Settings, layer.Name
+		if s == nil {
+			continue
+		}
+		if s.Harness != nil && (m.Harness == nil || *m.Harness != *s.Harness) {
+			// A model name belongs to the harness it was chosen for.
+			m.Model = nil
+			delete(from, "model")
+		}
+		set(&m.Harness, s.Harness, from, "harness", name)
+		set(&m.Model, s.Model, from, "model", name)
+		set(&m.Fallback, s.Fallback, from, "fallback_harness", name)
+		set(&m.MaxTurns, s.MaxTurns, from, "max_turns", name)
+		set(&m.MaxRetryBackoff, s.MaxRetryBackoff, from, "agent.max_retry_backoff_ms", name)
+		set(&m.HookTimeout, s.HookTimeout, from, "hooks.timeout_ms", name)
+		set(&m.GateCheckTimeout, s.GateCheckTimeout, from, "gates.check_timeout", name)
+		set(&m.SilenceTimeout, s.SilenceTimeout, from, "supervisor.silence_timeout", name)
+		set(&m.TurnTimeout, s.TurnTimeout, from, "supervisor.turn_timeout", name)
+		set(&m.ProbeWindow, s.ProbeWindow, from, "supervisor.probe_window", name)
+		set(&m.AttemptCap, s.AttemptCap, from, "supervisor.attempt_cap", name)
+		if s.GateDir != nil || s.GateChecks != nil {
+			m.GateDir, m.GateChecks = s.GateDir, s.GateChecks
+			from["gates"] = name
+		}
+		for hook, command := range s.Hooks {
+			if m.Hooks == nil {
+				m.Hooks = map[symphony.HookName]string{}
+			}
+			m.Hooks[hook] = command
+			from["hooks."+string(hook)] = name
+		}
+		for key, value := range s.Env {
+			if m.Env == nil {
+				m.Env = map[string]string{}
+			}
+			m.Env[key] = value
+			from["env."+key] = name
+		}
+	}
+	return m, from
+}
+
+func set[T any](dst **T, src *T, from map[string]string, field, layer string) {
+	if src != nil {
+		*dst = src
+		from[field] = layer
+	}
+}
+
+// Chain returns the primary harness and its fallbacks in order. Repeats are
+// dropped, and a fallback that names the primary harness without a model is
+// the primary itself.
+func (s Settings) Chain() []symphony.HarnessChoice {
+	var primary symphony.HarnessChoice
+	if s.Harness != nil {
+		primary.Name = *s.Harness
+	}
+	if s.Model != nil {
+		primary.Model = *s.Model
+	}
+	chain := []symphony.HarnessChoice{primary}
+	if s.Fallback == nil {
+		return chain
+	}
+	for _, choice := range *s.Fallback {
+		if (choice.Name == primary.Name && choice.Model == "") || slices.Contains(chain, choice) {
+			continue
+		}
+		chain = append(chain, choice)
+	}
+	return chain
+}
+
+// ParseFile parses overrides.yaml content; dir anchors its relative paths.
+func ParseFile(content []byte, dir string, env symphony.EnvLookup) (*File, error) {
+	raw, err := parseYAML(content)
+	if err != nil {
+		return nil, err
+	}
+	d := decoder{dir: dir, env: env}
+	f := &File{}
+	for _, key := range slices.Sorted(maps.Keys(raw)) {
+		value := raw[key]
+		if value == nil {
+			continue // a section with every entry commented out
+		}
+		switch key {
+		case "global":
+			section, ok := value.(fields)
+			if !ok {
+				return nil, errors.New("global must be a mapping")
+			}
+			f.Global, err = d.settings(key, section)
+		case "projects":
+			f.Projects, err = d.scopes(key, value)
+		case "stores":
+			f.Stores, err = d.scopes(key, value)
+		case "roles":
+			f.Roles, err = d.roles(key, value)
+		default:
+			err = unknown(key, "global", "projects", "stores", "roles")
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return f, nil
+}
+
+// ParseLocal parses .lambe.local.yaml content: settings at the top level for
+// the whole repository, and an optional roles mapping.
+func ParseLocal(content []byte, dir string, env symphony.EnvLookup) (*Scope, error) {
+	raw, err := parseYAML(content)
+	if err != nil {
+		return nil, err
+	}
+	return decoder{dir: dir, env: env}.scope("", raw)
+}
+
+// FromWorkflow decodes the settings Lambe adds to WORKFLOW.md front matter.
+func FromWorkflow(wf *symphony.Workflow, dir string) (*Settings, error) {
+	s, err := decoder{dir: dir, expanded: true}.settings("", wf.Extensions)
+	if err != nil {
+		return nil, fmt.Errorf("WORKFLOW.md: %w", err)
+	}
+	return s, nil
+}
+
+// FromFlags decodes KEY=VALUE pairs whose keys are dotted settings paths,
+// such as "harness=claude" or "supervisor.turn_timeout=2h". A value that
+// starts with [ or { is YAML; anything else is taken literally.
+func FromFlags(pairs []string, dir string, env symphony.EnvLookup) (*Settings, error) {
+	if len(pairs) == 0 {
+		return nil, nil
+	}
+	root := fields{}
+	for _, pair := range pairs {
+		key, text, ok := strings.Cut(pair, "=")
+		if !ok || key == "" {
+			return nil, fmt.Errorf("override %q must be KEY=VALUE", pair)
+		}
+		var value any = text
+		if strings.HasPrefix(text, "[") || strings.HasPrefix(text, "{") {
+			parsed, err := parseYAML([]byte("value: " + text))
+			if err != nil {
+				return nil, fmt.Errorf("override %s: %w", key, err)
+			}
+			value = parsed["value"]
+		}
+		parts := strings.Split(key, ".")
+		node := root
+		for _, part := range parts[:len(parts)-1] {
+			next, ok := node[part].(fields)
+			if !ok {
+				if _, taken := node[part]; taken {
+					return nil, fmt.Errorf("override %s conflicts with an earlier override of %s", key, part)
+				}
+				next = fields{}
+				node[part] = next
+			}
+			node = next
+		}
+		node[parts[len(parts)-1]] = value
+	}
+	s, err := decoder{dir: dir, env: env}.settings("", root)
+	if err != nil {
+		return nil, fmt.Errorf("override: %w", err)
+	}
+	return s, nil
+}
+
+func (d decoder) scopes(at string, value any) (map[string]*Scope, error) {
+	out := map[string]*Scope{}
+	err := each(at, value, func(key, where string, value any) error {
+		section, ok := value.(fields)
+		if !ok {
+			return fmt.Errorf("%s must be a mapping", where)
+		}
+		scope, err := d.scope(where, section)
+		out[key] = scope
+		return err
+	})
+	return out, err
+}
+
+func (d decoder) scope(at string, raw fields) (*Scope, error) {
+	scope := &Scope{}
+	own := maps.Clone(raw)
+	if roles, ok := own["roles"]; ok {
+		delete(own, "roles")
+		if roles != nil {
+			var err error
+			if scope.Roles, err = d.roles(join(at, "roles"), roles); err != nil {
+				return nil, err
+			}
+		}
+	}
+	var err error
+	scope.Settings, err = d.settings(at, own)
+	return scope, err
+}
+
+func (d decoder) roles(at string, value any) (map[string]*Settings, error) {
+	out := map[string]*Settings{}
+	err := each(at, value, func(key, where string, value any) error {
+		section, ok := value.(fields)
+		if !ok {
+			return fmt.Errorf("%s must be a mapping", where)
+		}
+		s, err := d.settings(where, section)
+		out[key] = s
+		return err
+	})
+	return out, err
+}
+
+func parseYAML(content []byte) (fields, error) {
+	if len(content) > symphony.MaxWorkflowBytes {
+		return nil, fmt.Errorf("file is larger than %d bytes", symphony.MaxWorkflowBytes)
+	}
+	return yaml.Parser().Unmarshal(content)
+}
+
+func expandHome(path string) (string, error) {
+	if path != "~" && !strings.HasPrefix(path, "~/") {
+		return path, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, strings.TrimPrefix(path, "~")), nil
+}

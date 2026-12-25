@@ -208,6 +208,9 @@ type Config struct {
 	// behavior. On a shared tracker this keeps lambe's workflow isolated
 	// from other agents' tasks.
 	Labels []string
+	// Overrides holds the KEY=VALUE run settings given to `lambe run`. They
+	// outrank every file and survive a configuration reload.
+	Overrides []string
 }
 
 // Options controls where Load reads overrides from. Env and Flags are
@@ -457,7 +460,7 @@ func Load(opts Options) (*Config, error) {
 			gateDir = filepath.Join(filepath.Dir(opts.File), gateDir)
 		}
 		workflowHarness := strings.TrimSpace(raw.String("harness"))
-		if !cfg.hasHarness(workflowHarness) && workflowHarness != "" {
+		if !cfg.HasHarness(workflowHarness) && workflowHarness != "" {
 			return nil, fmt.Errorf("workflow %q: harness must be pi, codex, acp, codex-app-server, claude, agy, or a configured profile; got %q", name, workflowHarness)
 		}
 		workflowNames[name], workflowLabels[label] = true, true
@@ -702,7 +705,7 @@ func validate(cfg *Config) []error {
 	if !validIdentityToken(cfg.Actor) {
 		errs = append(errs, fmt.Errorf("actor must not contain whitespace or control characters, got %q", cfg.Actor))
 	}
-	if !cfg.hasHarness(cfg.Harness) {
+	if !cfg.HasHarness(cfg.Harness) {
 		errs = append(errs, fmt.Errorf("harness must be pi, codex, acp, codex-app-server, claude, agy, or a configured profile; got %q", cfg.Harness))
 	}
 	if strings.ContainsFunc(cfg.Git.Name, unicode.IsControl) {

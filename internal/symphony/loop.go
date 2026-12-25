@@ -68,6 +68,10 @@ type TurnRequest struct {
 	Host      string
 	Workspace string
 	Revision  Revision
+	// Harness is the chain entry to run; empty uses the runner's default.
+	Harness HarnessChoice
+	// Run holds the pinned per-run settings; nil inherits everything.
+	Run *RunSettings
 	// AgentMark, when set, must reach the agent process as proc.AgentRunEnv.
 	// It is private: never log it.
 	AgentMark string `json:"-"`
@@ -118,6 +122,9 @@ type GateRequest struct {
 	Revision  Revision
 	GateSpec  json.RawMessage
 	Output    string
+	// CheckTimeout and AttemptCap override the evaluator's own when positive.
+	CheckTimeout time.Duration
+	AttemptCap   int
 }
 
 // GateVerdict is the three-valued gate outcome.
@@ -533,6 +540,8 @@ type session struct {
 	// a permanent gate condition is escalated to a human instead of retrying
 	// forever (issue #18).
 	gateErrors int
+	// failover is the run's position in its harness chain.
+	failover failover
 	// agentMark is the private marker exported to every agent of this session,
 	// so recovery can recognize processes that outlived their group leader.
 	agentMark string
@@ -665,6 +674,9 @@ func (l *Loop) failureDelay(s *session) time.Duration {
 		return l.FailureDelay(attempt)
 	}
 	retryCap := l.RetryCap
+	if retryCap <= 0 && s.wf != nil && s.wf.Run != nil {
+		retryCap = s.wf.Run.MaxRetryBackoff
+	}
 	if retryCap <= 0 {
 		wf := s.wf
 		if loader, _ := l.workflowLoader(s.issue); loader != nil {
@@ -1223,11 +1235,16 @@ func (w *worker) runAttempt(ctx, daemonCtx context.Context, s *session, nextAtte
 		}
 		s.attempt++
 		s.turn = 0
+		s.failover.Reselect = true
 	}
 	if s.agentMark == "" && l.CheckpointDir != "" {
 		s.agentMark = rand.Text()
 	}
 	wf := s.wf
+	if s.failover.selectHarness(wf.harnessChain(), time.Now(), l.harnessAvailable) {
+		// Another harness cannot continue the previous one's conversation.
+		s.turn = 0
+	}
 	var spaces Workspaces
 	var ws *Workspace
 	for {
@@ -1368,6 +1385,8 @@ func (w *worker) runTurn(ctx, daemonCtx context.Context, s *session, spaces Work
 		Host:          s.host,
 		Workspace:     ws.Dir,
 		Revision:      wf.Revision,
+		Harness:       s.failover.Active,
+		Run:           wf.Run,
 		AgentMark:     s.agentMark,
 	})
 	w.interrupted = ctx.Err() != nil
@@ -1401,11 +1420,16 @@ func (w *worker) runTurn(ctx, daemonCtx context.Context, s *session, spaces Work
 	}
 
 	if res.Exit == TurnDeferred {
-		until := res.WakeAt
-		if until.IsZero() {
-			until = time.Now().Add(DefaultDeferHorizon)
+		switched, until, reason := w.limitReached(s, res)
+		if switched {
+			// Replay the task from its full prompt on the next harness,
+			// inside the same attempt.
+			l.closeRunnerSession(ctx, s.issue.ID)
+			s.turn = 0
+			w.schedule(s, RetryContinuation, l.ContinuationDelay)
+			return true
 		}
-		if err := l.Tracker.Defer(ctx, s.issue.ID, until, "runner deferred turn: "+res.Output); err != nil {
+		if err := l.Tracker.Defer(ctx, s.issue.ID, until, "runner deferred turn: "+reason); err != nil {
 			log.Error("defer failed, falling back to failure retry", "error", err)
 			w.schedule(s, RetryFailure, l.failureDelay(s))
 			return true
@@ -1428,6 +1452,8 @@ func (w *worker) runTurn(ctx, daemonCtx context.Context, s *session, spaces Work
 		w.schedule(s, RetryFailure, l.failureDelay(s))
 		return true
 	}
+
+	s.failover.Tried = nil
 
 	if res.Settled && !l.SymphonyProfile {
 		return w.evaluateGate(ctx, s, res.Output, log)
@@ -1559,7 +1585,7 @@ func (w *worker) evaluateGate(ctx context.Context, s *session, output string, lo
 		w.schedule(s, RetryGate, l.ContinuationDelay)
 		return true
 	}
-	outcome, gerr := l.Gates.Evaluate(ctx, GateRequest{
+	req := GateRequest{
 		Issue:     s.issue,
 		Attempt:   s.attempt,
 		Host:      s.host,
@@ -1567,7 +1593,11 @@ func (w *worker) evaluateGate(ctx context.Context, s *session, output string, lo
 		Revision:  s.wf.Revision,
 		GateSpec:  s.wf.GateSpec,
 		Output:    output,
-	})
+	}
+	if run := s.wf.Run; run != nil {
+		req.CheckTimeout, req.AttemptCap = run.GateCheckTimeout, run.AttemptCap
+	}
+	outcome, gerr := l.Gates.Evaluate(ctx, req)
 	if ctx.Err() != nil && (gerr != nil || outcome.Verdict == GateErr) {
 		// The evaluation was cut short by shutdown or reconciliation, so the
 		// error says nothing about the gate. Retry it later without counting

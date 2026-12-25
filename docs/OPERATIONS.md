@@ -431,6 +431,10 @@ Both CLIs retry short limits themselves before they report one. `agy` does so
 without printing anything, so keep `supervisor.silence_timeout` above five
 minutes when you use it.
 
+To continue on another harness instead of waiting, set `fallback_harness`. The
+task is deferred only when every harness in the list is limited or unavailable.
+See [Failover](OVERRIDES.md#failover).
+
 ## Needs-human
 
 A work item lands in needs-human when:

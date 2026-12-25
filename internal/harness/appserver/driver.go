@@ -42,6 +42,8 @@ type Options struct {
 	Stderr io.Writer
 	// ThreadID resumes a previously persisted thread when supplied.
 	ThreadID string
+	// Model selects the thread's model; empty keeps the Codex default.
+	Model string
 	// ApprovalPolicy overrides Codex policy for thread and turn requests.
 	ApprovalPolicy json.RawMessage
 	// ThreadSandbox sets Codex sandbox mode at thread startup.
