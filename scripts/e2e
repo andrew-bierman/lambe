@@ -77,10 +77,15 @@ def require_no_tracker_above(scratch):
     """Refuse a scratch directory from which bd could reach a real tracker.
 
     bd walks up from its working directory until it finds .beads, so a scratch
-    directory under a home that has one would run these tests against it.
+    directory under a home that has one would run these tests against it. Any bd
+    command leaves its usage telemetry in ~/.beads; that alone is not a tracker.
     """
+    telemetry = {"eventsData", "machine-id"}
     for directory in (scratch, *scratch.parents):
-        if os.path.lexists(directory / ".beads"):
+        beads = directory / ".beads"
+        if not os.path.lexists(beads):
+            continue
+        if beads.is_symlink() or not beads.is_dir() or not set(os.listdir(beads)) <= telemetry:
             raise RuntimeError(
                 f"{directory / '.beads'} is a real tracker above the scratch directory {scratch}; "
                 "set LAMBE_E2E_ROOT to a directory outside it, such as /var/tmp/lambe-e2e"
