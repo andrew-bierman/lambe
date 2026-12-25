@@ -35,9 +35,10 @@ type ControlAdapter struct {
 // Compile-time check that ControlAdapter satisfies the MCP control seam.
 var _ mcp.Control = (*ControlAdapter)(nil)
 
-// SpawnRun registers a new supervised run: the issue is ensured in the
-// tracker (idempotent) and a pending run is recorded under the issue id as
-// its handle. The next tick dispatches it. It returns immediately.
+// SpawnRun registers a new supervised run: an existing issue is used as it is,
+// any other spec.IssueID is ensured in the tracker as a creation key
+// (idempotent), and a pending run is recorded with the id of the tracker's
+// issue as its handle. The next tick dispatches it. It returns immediately.
 //
 // Depth authority lives here, not in the client: spec.Depth is the calling
 // context's depth, and the run's effective depth is derived as spec.Depth+1
@@ -66,15 +67,24 @@ func (a *ControlAdapter) SpawnRun(ctx context.Context, spec mcp.RunSpec) (mcp.Ru
 	if title == "" {
 		title = "lambe run " + spec.IssueID
 	}
-	if _, err := a.Tracker.EnsureIssue(ctx, spec.IssueID, tracker.IssueSpec{
-		Title:    firstLine(title),
-		Priority: 2,
-		Metadata: map[string]string{"lambe_spawn_depth": fmt.Sprintf("%d", runDepth)},
-	}); err != nil {
-		return mcp.RunHandle{}, fmt.Errorf("ensure issue %s: %w", spec.IssueID, err)
+	issue, exists, err := lookupIssue(ctx, a.Tracker, spec.IssueID)
+	if err != nil {
+		return mcp.RunHandle{}, fmt.Errorf("look up issue %s: %w", spec.IssueID, err)
 	}
-	a.Registry.Register(spec.IssueID, "issues", spec.Prompt, spec.Workspace, runDepth)
-	return mcp.NewRunHandle(spec.IssueID), nil
+	if !exists {
+		// The tracker derives the issue's id from the key, usually by adding
+		// its prefix.
+		issue, err = a.Tracker.EnsureIssue(ctx, spec.IssueID, tracker.IssueSpec{
+			Title:    firstLine(title),
+			Priority: 2,
+			Metadata: map[string]string{"lambe_spawn_depth": fmt.Sprintf("%d", runDepth)},
+		})
+		if err != nil {
+			return mcp.RunHandle{}, fmt.Errorf("ensure issue %s: %w", spec.IssueID, err)
+		}
+	}
+	a.Registry.Register(issue.ID, "issues", spec.Prompt, spec.Workspace, runDepth)
+	return mcp.NewRunHandle(issue.ID), nil
 }
 
 // RunStatus returns the run's current typed snapshot.
