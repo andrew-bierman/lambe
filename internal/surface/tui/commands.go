@@ -403,7 +403,7 @@ func openDirectoryShell(path string) tea.Cmd {
 	shell := cmp.Or(os.Getenv("SHELL"), "/bin/sh")
 	cmd := exec.Command(shell) // #nosec G204 G702 -- launch the user's configured shell without interpolating arguments.
 	cmd.Dir = path
-	return tea.ExecProcess(cmd, func(err error) tea.Msg { return commandResult{err: err} })
+	return runForeground(cmd)
 }
 
 type agentSessionMsg struct {

@@ -732,6 +732,24 @@ func (l *Loader) Reload() error {
 	return nil
 }
 
+// watchTarget also watches the directory of the file behind a symlinked
+// workflow, where an edit leaves the link itself untouched. It returns that
+// file's name, or "" when the workflow is not a link that resolves.
+func (l *Loader) watchTarget(watcher *fsnotify.Watcher) string {
+	info, err := os.Lstat(l.path)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return ""
+	}
+	target, err := filepath.EvalSymlinks(l.path)
+	if err != nil {
+		return ""
+	}
+	if err := watcher.Add(filepath.Dir(target)); err != nil {
+		l.log.Warn("cannot watch the file behind the workflow link", "path", target, "error", err)
+	}
+	return filepath.Base(target)
+}
+
 // Watch polls the workflow directory for changes to the configured file and
 // reloads (debounced). It blocks until ctx is done or the watcher fails.
 func (l *Loader) Watch(ctx context.Context) error {
@@ -744,6 +762,7 @@ func (l *Loader) Watch(ctx context.Context) error {
 	if err := watcher.Add(dir); err != nil {
 		return fmt.Errorf("watch %s: %w", dir, err)
 	}
+	target := l.watchTarget(watcher)
 	// The file may have changed between the initial load and the watch above
 	// (startup recovery sits in between); Reload logs its own failures.
 	_ = l.Reload()
@@ -763,7 +782,8 @@ func (l *Loader) Watch(ctx context.Context) error {
 			if !ok {
 				return nil
 			}
-			if filepath.Base(ev.Name) != filepath.Base(l.path) || ev.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename|fsnotify.Remove) == 0 {
+			name := filepath.Base(ev.Name)
+			if (name != filepath.Base(l.path) && name != target) || ev.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename|fsnotify.Remove) == 0 {
 				continue
 			}
 			if !pending {
@@ -772,9 +792,10 @@ func (l *Loader) Watch(ctx context.Context) error {
 			}
 		case <-debounce.C:
 			pending = false
-			if err := l.Reload(); err != nil {
-				continue
-			}
+			// The link may point elsewhere now. Watch the new target before
+			// reading it, so that no edit falls in between.
+			target = l.watchTarget(watcher)
+			_ = l.Reload()
 		}
 	}
 }

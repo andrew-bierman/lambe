@@ -213,7 +213,7 @@ func LoadFormulas(dir string) ([]Formula, error) {
 // trigger: they return an error so the caller logs the trigger
 // unavailable instead of materializing work on every tick.
 func TriggerFired(ctx context.Context, f Formula) (bool, error) {
-	if _, err := proc.RunCommand(ctx, filepath.Dir(f.Path), "sh", "-lc", f.Command); err != nil {
+	if err := proc.WaitCommand(ctx, filepath.Dir(f.Path), "sh", "-lc", f.Command); err != nil {
 		if ctx.Err() != nil {
 			return false, fmt.Errorf("trigger %s unavailable: %w", f.Name, ctx.Err())
 		}
@@ -1072,12 +1072,29 @@ func (l *Loop) claimAndStart(ctx context.Context, issue tracker.Issue, s *sessio
 	return nil
 }
 
+// releaseClaim gives a claim back to the tracker. It succeeds when there is
+// nothing left to give back: another actor owns the issue, or it was deleted.
+func (l *Loop) releaseClaim(ctx context.Context, id string) error {
+	err := l.Tracker.Release(ctx, id)
+	if err == nil || errors.Is(err, tracker.ErrNotOwner) {
+		return nil
+	}
+	// Trackers report a deleted issue as an ordinary failure, which no retry
+	// would ever get past.
+	if present, readErr := refreshIssueStates(ctx, l.Tracker, []string{id}); readErr == nil {
+		if _, found := present[id]; !found {
+			return nil
+		}
+	}
+	return err
+}
+
 func (l *Loop) releasePendingClaim(ctx context.Context) error {
 	pending := l.pendingClaimRelease
 	if pending == nil {
 		return nil
 	}
-	if err := l.Tracker.Release(ctx, pending.id); err != nil && !errors.Is(err, tracker.ErrNotOwner) {
+	if err := l.releaseClaim(ctx, pending.id); err != nil {
 		return fmt.Errorf("release %s after its claim became ineligible for dispatch: %w", pending.id, err)
 	}
 	if pending.previous == nil {
@@ -1293,6 +1310,9 @@ func (w *worker) runAttempt(ctx, daemonCtx context.Context, s *session, nextAtte
 		Number:    s.attempt,
 	}); err != nil {
 		log.Error("record attempt failed; not prompting agent", "error", err)
+		if !l.SymphonyProfile {
+			spaces.RunAfterRun(daemonCtx, ws.Dir, wf.Hooks)
+		}
 		w.schedule(s, RetryContinuation, l.ContinuationDelay)
 		return
 	}
@@ -1367,6 +1387,9 @@ func (w *worker) runTurn(ctx, daemonCtx context.Context, s *session, spaces Work
 	s.started = true
 	if err := l.saveCheckpoint(s, checkpointRunning, nil); err != nil {
 		log.Error("checkpoint failed; not prompting agent", "error", err)
+		if !l.SymphonyProfile {
+			spaces.RunAfterRun(daemonCtx, ws.Dir, wf.Hooks)
+		}
 		s.turn--
 		s.started = startedBefore
 		w.schedule(s, RetryContinuation, l.ContinuationDelay)
@@ -1556,7 +1579,7 @@ func (l *Loop) workspaceManager(wf *Workflow, log *slog.Logger) WorkspaceManager
 func (l *Loop) releaseSession(ctx context.Context, s *session, reason string) bool {
 	l.closeRunnerSession(ctx, s.issue.ID)
 	l.releaseRemoteAgent(ctx, s, remoteStopTimeout)
-	if err := l.Tracker.Release(ctx, s.issue.ID); err != nil && !errors.Is(err, tracker.ErrNotOwner) {
+	if err := l.releaseClaim(ctx, s.issue.ID); err != nil {
 		l.issueLog(s.issue).Warn("claim release failed; preserving continuation", "error", err)
 		return false
 	}

@@ -18,6 +18,10 @@ import (
 	"github.com/andrew-bierman/lambe/internal/tracker"
 )
 
+// unreadableSuffix is added to the name of a checkpoint set aside because it
+// could not be used, so that nothing overwrites it.
+const unreadableSuffix = ".unreadable"
+
 // ErrWorkspaceRootChanged prevents restarting saved work under a different root.
 var ErrWorkspaceRootChanged = errors.New("workspace root differs from saved checkpoint")
 
@@ -244,7 +248,7 @@ func (l *Loop) discoverLegacy(ctx context.Context) error {
 		l.recoveryScan = false
 		return nil
 	}
-	issues, err := l.Tracker.Dispatchable(ctx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusInProgress}})
+	issues, err := l.Tracker.Dispatchable(ctx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusInProgress}, Unlimited: true})
 	if err != nil {
 		return err
 	}
@@ -264,7 +268,15 @@ func (l *Loop) discoverLegacy(ctx context.Context) error {
 		// An older installation cannot safely reconstruct a missing conversation.
 		saved := checkpoint{Version: 1, Phase: checkpointLegacy, Issue: issue, Workflow: l.Loader.Current(), Key: issue.ID, BlockedSince: time.Now()}
 		l.recovery[issue.ID] = saved
-		if _, err := os.Stat(l.checkpointPath(issue.ID)); os.IsNotExist(err) {
+		path := l.checkpointPath(issue.ID)
+		if _, err := l.readCheckpoint(path); err != nil {
+			if !os.IsNotExist(err) {
+				// It may hold the only copy of the conversation.
+				if err := os.Rename(path, path+unreadableSuffix); err != nil {
+					return fmt.Errorf("set unusable checkpoint aside: %w", err)
+				}
+				l.Log.Warn("unusable checkpoint set aside", "issue", issue.ID, "path", path+unreadableSuffix, "error", err)
+			}
 			if err := l.writeCheckpoint(saved); err != nil {
 				return err
 			}

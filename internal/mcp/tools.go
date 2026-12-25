@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"time"
@@ -176,7 +177,8 @@ func (s *Server) spawn(ctx context.Context, _ *mcp.CallToolRequest, args spawnAr
 	if err != nil {
 		st = RunStatus{State: StatePending}
 	}
-	out := spawnResult{Handle: handle.String(), IssueID: args.IssueID, Status: st.State.String()}
+	// The tracker may have created the issue under another id.
+	out := spawnResult{Handle: handle.String(), IssueID: cmp.Or(st.IssueID, args.IssueID), Status: st.State.String()}
 	if out.Status == "" {
 		out.Status = StatePending.String()
 	}

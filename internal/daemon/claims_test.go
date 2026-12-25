@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -248,4 +249,62 @@ func TestBackoffSkipsStaysBounded(t *testing.T) {
 			t.Errorf("backoffSkips(%d) = %d, want %d", tt.slow, got, tt.want)
 		}
 	}
+}
+
+// cappedTracker answers like a backend with a default row cap, such as the
+// in-tree br-sqlite adapter: 200 rows unless the query is unlimited.
+type cappedTracker struct{ *fakeTracker }
+
+func (c cappedTracker) Dispatchable(ctx context.Context, q tracker.DispatchQuery) ([]tracker.Issue, error) {
+	issues, err := c.fakeTracker.Dispatchable(ctx, q)
+	slices.SortFunc(issues, func(a, b tracker.Issue) int { return strings.Compare(a.ID, b.ID) })
+	if !q.Unlimited && len(q.IDs) == 0 && len(issues) > 200 {
+		issues = issues[:200]
+	}
+	return issues, err
+}
+
+// On a hub where other hosts hold more claims than the row cap, this daemon's
+// own claim sorts past it and must still be seen by every claim read.
+func TestClaimReadsSeePastTheBackendRowCap(t *testing.T) {
+	const actor, mine = "lambe@test", "z-mine"
+	tr := cappedTracker{newFakeTracker()}
+	for i := range 200 {
+		id := fmt.Sprintf("a-%03d", i)
+		tr.issues[id] = tracker.Issue{ID: id, Status: tracker.StatusInProgress, Assignee: "lambe@other"}
+		id = fmt.Sprintf("d-%03d", i)
+		tr.issues[id] = tracker.Issue{ID: id, Status: tracker.StatusOpen}
+	}
+	tr.issues[mine] = tracker.Issue{ID: mine, Status: tracker.StatusInProgress, Assignee: actor}
+	tr.attempts[mine] = []tracker.Attempt{{SessionID: mine, Number: 1, PGID: 4242}}
+	tr.issues["z-later"] = tracker.Issue{ID: "z-later", Status: tracker.StatusOpen}
+	tr.attempts["z-later"] = []tracker.Attempt{{SessionID: "z-later", Number: 1, WakeAt: time.Now().Add(time.Hour)}}
+
+	t.Run("heartbeat", func(t *testing.T) {
+		beatRound(t.Context(), tr, actor, nil, nil, slog.New(slog.DiscardHandler), time.Minute)
+		if got := tr.heartbeatLog(); !slices.Equal(got, []string{mine}) {
+			t.Fatalf("beats = %v, want %s", got, mine)
+		}
+	})
+	t.Run("recovery", func(t *testing.T) {
+		orphans, err := TrackerOrphans{Tracker: tr}.Orphans(t.Context())
+		if err != nil || len(orphans) != 1 || orphans[0].SessionID != mine {
+			t.Fatalf("orphans = %+v, err %v", orphans, err)
+		}
+	})
+	t.Run("claims list", func(t *testing.T) {
+		root := t.TempDir()
+		cfg := &config.Config{Trackers: []config.Tracker{{Name: "t", Path: root}}}
+		writeOrphanCheckpoint(t, CheckpointDir(root, cfg), mine, filepath.Join(root, "absent"))
+		claims, err := ListOrphanClaims(t.Context(), tr, root, cfg)
+		if err != nil || len(claims) != 1 || claims[0].Issue != mine {
+			t.Fatalf("claims = %+v, err %v", claims, err)
+		}
+	})
+	t.Run("status", func(t *testing.T) {
+		rep, err := buildReport(t.Context(), tr, nil)
+		if err != nil || len(rep.Active) != 201 || len(rep.Deferred) != 1 {
+			t.Fatalf("active = %d, deferred = %+v, err %v; want 201 and z-later", len(rep.Active), rep.Deferred, err)
+		}
+	})
 }

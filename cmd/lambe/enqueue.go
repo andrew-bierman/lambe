@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -55,13 +54,20 @@ func runEnqueue(args []string, out io.Writer) error {
 		return err
 	}
 	ctx := context.Background()
-	plan, err := enqueue.Prepare(ctx, cfg, local, id, *name)
+	run, err := planWorkflow(cfg, *name)
+	if err != nil {
+		return err
+	}
+	plan, err := enqueue.Prepare(ctx, cfg, local, id, *name, run.Gates)
 	if err != nil {
 		return err
 	}
 	chosen := plan.Workflow
 	if *apply && plan.WouldAdd {
 		if err := local.AddWorkflowLabel(ctx, id, chosen.Label); err != nil {
+			return err
+		}
+		if err := enqueue.Confirm(ctx, cfg, local, plan); err != nil {
 			return err
 		}
 	}
@@ -75,7 +81,7 @@ func runEnqueue(args []string, out io.Writer) error {
 		}
 		return json.NewEncoder(out).Encode(result)
 	}
-	if _, err := fmt.Fprintf(out, "%s  %s\nWorkflow: %s\nInstructions: %s\nHarness: %s\nGates: %s\n", id, terminalText(plan.Issue.Title), chosen.Name, chosen.Path, cmp.Or(chosen.Harness, cfg.Harness), plan.GateDir); err != nil {
+	if _, err := fmt.Fprintf(out, "%s  %s\nWorkflow: %s\nInstructions: %s\nHarness: %s\nGates: %s\n", id, terminalText(plan.Issue.Title), chosen.Name, chosen.Path, run.Settings.Chain()[0], gateSource(run, plan.GateDir)); err != nil {
 		return err
 	}
 	if !*apply {
@@ -84,6 +90,28 @@ func runEnqueue(args []string, out io.Writer) error {
 	}
 	_, err = fmt.Fprintf(out, "Queued %s with %s\n", id, chosen.Label)
 	return err
+}
+
+// planWorkflow resolves the settings and gates a run on the named workflow would
+// get from the override files on disk.
+func planWorkflow(cfg *config.Config, name string) (daemon.RunPlan, error) {
+	set, err := daemon.LoadOverrides(cfg)
+	if err != nil {
+		return daemon.RunPlan{}, fmt.Errorf("%w: %w", enqueue.ErrInvalid, err)
+	}
+	return daemon.PlanWorkflow(cfg, set.Layers(), name)
+}
+
+// gateSource says where a run's completion gates come from; dir is the
+// configured directory.
+func gateSource(run daemon.RunPlan, dir string) string {
+	switch source := run.Sources["gates"]; {
+	case run.Settings.GateChecks != nil:
+		return fmt.Sprintf("%d check(s) from %s", len(run.Gates), source)
+	case run.Settings.GateDir != nil:
+		return fmt.Sprintf("%s (from %s)", *run.Settings.GateDir, source)
+	}
+	return dir
 }
 
 type enqueueResult struct {

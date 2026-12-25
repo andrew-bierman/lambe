@@ -288,15 +288,16 @@ func (c *client) shutdown(ctx context.Context) error {
 		}
 	}
 	_ = c.output.Close()
-	select {
-	case <-c.waitEnd:
-	case <-ctx.Done():
-		return ctx.Err()
+	// The group is gone, but a process that left it can hold stderr open, which
+	// delays the reap by up to the wait delay whatever the caller's deadline.
+	reap := time.NewTimer(proc.DefaultWaitDelay + 2*time.Second)
+	defer reap.Stop()
+	for _, end := range []chan struct{}{c.waitEnd, c.readEnd} {
+		select {
+		case <-end:
+		case <-reap.C:
+			return fmt.Errorf("app-server process group %d was not reaped", c.pgid)
+		}
 	}
-	select {
-	case <-c.readEnd:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return nil
 }

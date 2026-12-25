@@ -88,7 +88,7 @@ func rexBlockSpan(data []byte) (start, end int, ok bool) {
 func rexInitBlock(dir string, binds []string) string {
 	var b strings.Builder
 	b.WriteString(rexInitBegin + "\n")
-	fmt.Fprintf(&b, "dofile(%s)\n", strconv.Quote(filepath.Join(dir, rexShimName)))
+	fmt.Fprintf(&b, "dofile(%s)\n", luaString(filepath.Join(dir, rexShimName)))
 	for _, line := range binds {
 		b.WriteString(line + "\n")
 	}

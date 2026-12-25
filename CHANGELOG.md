@@ -92,6 +92,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Rex shell client passes `--autostart=false` on every call, reports the exit code and stderr of a failed `rex` command, and gives sanitized or truncated run ids a hash suffix so distinct runs no longer share one status record.
 - A workspace hook cancelled by shutdown is reported as canceled, not as a timeout.
 - The state API answers 405 with an `Allow` header for every wrong method on a known endpoint, including `PUT`, `PATCH`, `DELETE`, and `POST /api/v1/{issue}`, which previously answered 404.
+- An issue deleted, blocked or deferred while its agent works is let go. The daemon used to retry the release until it was restarted, and in rare cases stopped starting new work.
+- `after_run` also runs when a run is aborted between `before_run` and the agent, so a lock shared by the two hooks no longer blocks the retry.
+- A session checkpoint that cannot be used after a restart is kept as `<issue>.json.unreadable` instead of being overwritten.
+- Editing the file behind a symlinked `WORKFLOW.md` reloads the workflow.
+- A workspace hook left running by a killed daemon is stopped before the next daemon uses or removes that workspace (Linux; other systems log a warning).
+- Edits to a gate formula apply from the next claim with the default workflow, without a restart or a `WORKFLOW.md` change. Runs already claimed keep the gates they started with, and a formula that does not parse now blocks new claims instead of failing after the agent has run.
+- A gate that finishes after another host claimed the issue, or after someone closed it, no longer moves that issue to needs-human.
+- Hooks and shell gates that print very large output no longer use unbounded memory. Only the last 1 MiB is kept.
+- Heartbeats, recovery, `lambe claims list` and `lambe status` see every claim when the tracker caps the rows it returns.
+- A gate rejection recorded after an interrupted write is no longer lost, temporary snapshot files left by a killed daemon are removed at the next start, and run history that cannot be read at startup is logged.
+- Stopping `lambe run` while it opens its tracker exits 0, and stopping it no longer waits up to 30 seconds for a final status read.
+- br-sqlite: issues reopened after needs-human are picked up again, and a resumed attempt keeps its recorded agent process, so recovery after a crash can stop it.
+- ACP agents that send updates very quickly, or replay a long history when a session resumes, no longer lose their connection. An agent that exits between turns is replaced even if a process it started still holds its output open.
+- Cancelling a run or stopping the daemon gives Claude Code and agy time to save the conversation before they are killed.
+- The Codex app-server harness no longer kills a turn at `supervisor.silence_timeout` while a tool call is running, and replaces a server that exited even if its stderr is still held open. Symphony's stall timeout is unchanged.
+- When pi exits before accepting a prompt, the run reports the exit status and is retried. A run cancelled at that point stops pi.
+- `lambe tui` always exits on `SIGTERM` or `SIGINT`; it could hang with the terminal in raw mode. Ctrl-C in an editor or shell opened from it no longer closes the dashboard.
+- Commands no longer query the terminal's colors at startup, which stalled every command for five seconds on terminals that do not answer.
+- `lambe global` reads queues larger than 1 MiB, such as stores with thousands of blocked tasks.
+- `lambe mcp` exits 0 when `SIGTERM` or `SIGINT` stops it. `lambe_spawn` returns the tracker's real issue ID and uses an existing issue instead of creating a duplicate, a prompt with a very long first line no longer makes it fail, and `lambe_cancel` fails when it has no process to stop instead of reporting the run as canceled.
+- `lambe enqueue`, the enqueue API and the dashboard's Move use the completion gates that override files set, and `lambe doctor` counts them. `lambe enqueue` shows the harness that will run, and fails when another client gave the task a different workflow at the same time.
+- An `--override` with a mapping no longer discards earlier flags for the same section.
+- Configuration that was silently ignored is now an error: a second YAML document in a config file, a user config that is a dangling symlink, and `lambe init --project` in the home directory. A `supervisor.tick_seconds` too large to represent is rejected instead of crashing the daemon.
+- `lambe setup rex` writes valid Lua for directories with unusual Unicode characters, and `lambe service install` keeps a custom `XDG_CONFIG_HOME` in the systemd unit.
+- Bash and zsh completion complete partly typed subcommands, `lambe help` topics, flags after an argument, and file names with spaces.
 
 ## [0.15.1] - 2026-12-08
 

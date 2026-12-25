@@ -205,6 +205,8 @@ func TestGrandchildHoldsPipeWaitDelay(t *testing.T) {
 	child := start(t, testchild.BehaviorGrandchildHoldsPipe, func(o *proc.Options) {
 		o.WaitDelay = waitDelay
 	})
+	// Nothing else ends the grandchild, which sleeps forever in the group.
+	t.Cleanup(func() { _ = proc.Kill(child.Pgid(), syscall.SIGKILL) })
 	go func() { _ = collectFrames(t, child.Frames()) }()
 
 	begin := time.Now()

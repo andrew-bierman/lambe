@@ -59,10 +59,10 @@ const (
 const (
 	maxDescriptorBytes = 64 << 10
 	maxErrorBodyBytes  = 64 << 10
-	// maxBodyBytes bounds a 2xx body: generous headroom over the largest
-	// bounded response the daemon serves (100 history entries), still a
-	// hard cap.
-	maxBodyBytes = 1 << 20
+	// maxBodyBytes bounds a 2xx body. The queue lists every blocked task, so
+	// a large task store legitimately exceeds a megabyte. The cap equals
+	// remote.MaxOutputBytes, which bounds the same rows read over SSH or Rex.
+	maxBodyBytes = 8 << 20
 )
 
 // Descriptor is the decode target for one daemon's published discovery

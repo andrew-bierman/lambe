@@ -278,7 +278,14 @@ func (m *WorkspaceManager) RunHook(ctx context.Context, name HookName, dir, comm
 	m.Log.Info("workspace hook started", "hook", name, "dir", dir)
 	hookCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	out, err := proc.RunCommand(hookCtx, dir, "sh", "-lc", command)
+	argv := []string{"sh", "-lc", command}
+	if record, err := recordHook(dir); err != nil {
+		m.Log.Warn("cannot record workspace hook; a killed daemon would leave it running", "hook", name, "dir", dir, "error", err)
+	} else {
+		defer func() { _ = os.Remove(record) }()
+		argv = []string{"sh", "-c", hookLauncher, record, command}
+	}
+	out, err := proc.RunCommandTail(hookCtx, dir, argv...)
 	if ctx.Err() != nil {
 		return fmt.Errorf("hook %s canceled: %w", name, ctx.Err())
 	}

@@ -35,9 +35,10 @@ type ControlAdapter struct {
 // Compile-time check that ControlAdapter satisfies the MCP control seam.
 var _ mcp.Control = (*ControlAdapter)(nil)
 
-// SpawnRun registers a new supervised run: the issue is ensured in the
-// tracker (idempotent) and a pending run is recorded under the issue id as
-// its handle. The next tick dispatches it. It returns immediately.
+// SpawnRun registers a new supervised run: an existing issue is used as it is,
+// any other spec.IssueID is ensured in the tracker as a creation key
+// (idempotent), and a pending run is recorded with the id of the tracker's
+// issue as its handle. The next tick dispatches it. It returns immediately.
 //
 // Depth authority lives here, not in the client: spec.Depth is the calling
 // context's depth, and the run's effective depth is derived as spec.Depth+1
@@ -66,15 +67,24 @@ func (a *ControlAdapter) SpawnRun(ctx context.Context, spec mcp.RunSpec) (mcp.Ru
 	if title == "" {
 		title = "lambe run " + spec.IssueID
 	}
-	if _, err := a.Tracker.EnsureIssue(ctx, spec.IssueID, tracker.IssueSpec{
-		Title:    firstLine(title),
-		Priority: 2,
-		Metadata: map[string]string{"lambe_spawn_depth": fmt.Sprintf("%d", runDepth)},
-	}); err != nil {
-		return mcp.RunHandle{}, fmt.Errorf("ensure issue %s: %w", spec.IssueID, err)
+	issue, exists, err := lookupIssue(ctx, a.Tracker, spec.IssueID)
+	if err != nil {
+		return mcp.RunHandle{}, fmt.Errorf("look up issue %s: %w", spec.IssueID, err)
 	}
-	a.Registry.Register(spec.IssueID, "issues", spec.Prompt, spec.Workspace, runDepth)
-	return mcp.NewRunHandle(spec.IssueID), nil
+	if !exists {
+		// The tracker derives the issue's id from the key, usually by adding
+		// its prefix.
+		issue, err = a.Tracker.EnsureIssue(ctx, spec.IssueID, tracker.IssueSpec{
+			Title:    firstLine(title),
+			Priority: 2,
+			Metadata: map[string]string{"lambe_spawn_depth": fmt.Sprintf("%d", runDepth)},
+		})
+		if err != nil {
+			return mcp.RunHandle{}, fmt.Errorf("ensure issue %s: %w", spec.IssueID, err)
+		}
+	}
+	a.Registry.Register(issue.ID, "issues", spec.Prompt, spec.Workspace, runDepth)
+	return mcp.NewRunHandle(issue.ID), nil
 }
 
 // RunStatus returns the run's current typed snapshot.
@@ -105,9 +115,9 @@ func (a *ControlAdapter) RunOutput(_ context.Context, handle mcp.RunHandle) (mcp
 	return mcp.RunOutput{Tail: run.Tail}, nil
 }
 
-// CancelRun requests a best-effort cancel: the run is marked canceled and,
-// when a live process group is recorded, the bounded kill ladder runs
-// against it.
+// CancelRun stops a live run's recorded process group with the bounded kill
+// ladder and marks the run canceled. A run it cannot stop is an error and
+// keeps its state.
 func (a *ControlAdapter) CancelRun(_ context.Context, handle mcp.RunHandle) (mcp.CancelResult, error) {
 	run, ok := a.Registry.Lookup(handle.String())
 	if !ok {
@@ -115,6 +125,9 @@ func (a *ControlAdapter) CancelRun(_ context.Context, handle mcp.RunHandle) (mcp
 	}
 	if !runLive(run.State) {
 		return mcp.CancelResult{State: run.State, Outcome: run.Outcome}, nil
+	}
+	if run.PGID <= 0 && !run.ProjectionOnly {
+		return mcp.CancelResult{}, fmt.Errorf("run %q was not canceled: no agent process is recorded here, and a daemon can still run its issue; change its tracker state to stop it", handle.String())
 	}
 	if run.ProjectionOnly {
 		return mcp.CancelResult{}, fmt.Errorf("run %q is owned by the supervisor; change its tracker state to stop it", handle.String())
@@ -125,6 +138,7 @@ func (a *ControlAdapter) CancelRun(_ context.Context, handle mcp.RunHandle) (mcp
 			log = slog.Default()
 		}
 		log.Warn("cancel: group termination reported an error", "run", handle.String(), "error", err)
+		return mcp.CancelResult{}, fmt.Errorf("run %q was not canceled: %w", handle.String(), err)
 	}
 	a.Registry.MarkCanceled(handle.String())
 	return mcp.CancelResult{State: mcp.StateCanceled, Outcome: "canceled by caller"}, nil
@@ -153,5 +167,11 @@ func (a *ControlAdapter) ListRuns(context.Context) ([]mcp.RunInfo, error) {
 // firstLine reduces a prompt to its first line for an issue title.
 func firstLine(s string) string {
 	line, _, _ := strings.Cut(s, "\n")
-	return line
+	if len(line) <= maxTitleBytes {
+		return line
+	}
+	return strings.ToValidUTF8(line[:maxTitleBytes-len("…")], "") + "…"
 }
+
+// maxTitleBytes is the longest issue title bd accepts.
+const maxTitleBytes = 500

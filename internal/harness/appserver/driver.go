@@ -55,7 +55,10 @@ type Options struct {
 	// ReadTimeout bounds an individual protocol request.
 	ReadTimeout time.Duration
 	// SilenceAfter bounds how long a turn may go without protocol activity.
-	// Zero uses the default; a negative value disables the silence timer.
+	// Zero uses the default; a negative value disables the silence timer. A
+	// running tool call does not count as silence, unless TurnSilenceAfter is
+	// set: Symphony, which sets it, defines its stall timeout without that
+	// exemption.
 	SilenceAfter time.Duration
 	// TurnSilenceAfter bounds how long an active turn may go without any
 	// valid app-server frame. Non-positive values disable this transport timer.
@@ -90,6 +93,8 @@ type turn struct {
 	ready       bool
 	finished    bool
 	result      chan harness.Outcome
+	started     time.Time
+	tools       map[string]struct{} // tool calls in flight
 	watchdog    *proc.Watchdog
 	transport   *proc.Watchdog
 	queued      []frame
@@ -302,7 +307,7 @@ func (d *Driver) begin(ctx context.Context, text string) (*client, *turn, error)
 		d.mu.Unlock()
 		return nil, nil, errors.New("app-server cannot start a concurrent turn")
 	}
-	t := &turn{result: make(chan harness.Outcome, 1)}
+	t := &turn{result: make(chan harness.Outcome, 1), tools: make(map[string]struct{})}
 	d.active = t
 	d.mu.Unlock()
 
@@ -333,9 +338,8 @@ func (d *Driver) begin(ctx context.Context, text string) (*client, *turn, error)
 	turnEvent := harness.TurnStartedEvent{
 		SessionID: d.stats.TurnSessionID(), ThreadID: threadID, TurnID: t.id, PGID: c.pgid,
 	}
-	t.watchdog = proc.NewWatchdog(d.opts.MaxRun, d.opts.SilenceAfter, func(reason proc.ExpiryReason) {
-		d.expire(c, t, reason.String())
-	})
+	t.started = time.Now()
+	d.arm(c, t, d.opts.MaxRun)
 	if d.opts.TurnSilenceAfter > 0 {
 		t.transport = proc.NewWatchdog(0, d.opts.TurnSilenceAfter, func(proc.ExpiryReason) {
 			d.expire(c, t, "transport silence")
@@ -359,6 +363,32 @@ func (d *Driver) onTraffic(c *client) {
 	if t := d.active; d.client == c && t != nil && t.transport != nil && !t.finished {
 		t.transport.FrameSeen()
 	}
+}
+
+// arm starts the turn's watchdog with maxRun left to go. Caller holds d.mu.
+func (d *Driver) arm(c *client, t *turn, maxRun time.Duration) {
+	t.watchdog = proc.NewWatchdog(maxRun, d.opts.SilenceAfter, func(reason proc.ExpiryReason) {
+		if reason != proc.ReasonSilence || !d.toolRunning(c, t) {
+			d.expire(c, t, reason.String())
+		}
+	})
+}
+
+// toolRunning reports whether a tool call excuses the turn's silence, and if so
+// rearms the watchdog: a long build prints nothing, so only MaxRun bounds it.
+func (d *Driver) toolRunning(c *client, t *turn) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.opts.TurnSilenceAfter > 0 || len(t.tools) == 0 || t.finished {
+		return false
+	}
+	t.watchdog.Stop()
+	remaining := time.Duration(0)
+	if d.opts.MaxRun > 0 {
+		remaining = max(time.Millisecond, d.opts.MaxRun-time.Since(t.started))
+	}
+	d.arm(c, t, remaining)
+	return true
 }
 
 // expire reports the watchdog kill, then shuts the server down in order. A

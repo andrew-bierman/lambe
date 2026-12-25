@@ -86,7 +86,7 @@ func TestBdHubCloseGuardMapping(t *testing.T) {
 			name: "success writes guarded close then the reason comment", body: `echo '{}'`, reason: "gate green",
 			wantCalls: []string{
 				"update bd-1 --json --if-assignee me --status closed",
-				"comment bd-1 gate green",
+				"comment bd-1 -- gate green",
 			},
 		},
 		{
@@ -111,7 +111,7 @@ func TestBdHubCloseGuardMapping(t *testing.T) {
 		{
 			name: "comment failure after close is surfaced", reason: "r", wantErr: true,
 			body:      `if [ "$1" = comment ]; then echo "comment boom" >&2; exit 1; fi; echo '{}'`,
-			wantCalls: []string{"update bd-1 --json --if-assignee me --status closed", "comment bd-1 r"},
+			wantCalls: []string{"update bd-1 --json --if-assignee me --status closed", "comment bd-1 -- r"},
 		},
 	}
 	for _, tc := range tests {
@@ -140,9 +140,9 @@ func TestBdHubNeedsHumanFallsBackToBlockedAndStampsMetadata(t *testing.T) {
 	got := calls()
 	meta := "--set-metadata lambe_last_gate_output=last out --set-metadata lambe_needs_human_reason=why"
 	want := []string{
-		"update bd-1 --json --status needs-human " + meta,
-		"update bd-1 --json --status blocked " + meta,
-		"comment bd-1 lambe gate escalated this issue to needs-human: why.\nLast gate output:\nlast out",
+		"update bd-1 --json --if-assignee lambe@test --if-status in_progress --status needs-human " + meta,
+		"update bd-1 --json --if-assignee lambe@test --if-status in_progress --status blocked " + meta,
+		"comment bd-1 -- lambe gate escalated this issue to needs-human: why.\nLast gate output:\nlast out",
 	}
 	// The comment body spans lines, which the one-call-per-line log splits.
 	if strings.Join(got, "|") != strings.ReplaceAll(strings.Join(want, "|"), "\n", "|") {

@@ -61,6 +61,8 @@ const (
 	// scriptBacklogExit writes more events than the driver's event stream
 	// buffers, settles, and exits at once.
 	scriptBacklogExit = "backlog-exit"
+	// scriptPromptExit exits with status 3 instead of answering the prompt.
+	scriptPromptExit = "prompt-exit"
 	// stepsPrefix marks a script given as steps; see runSteps.
 	stepsPrefix = "steps:"
 	// quietToolRuntime is how long the fake tool runs without any output.
@@ -182,6 +184,9 @@ func runFake(script string) {
 				fakeLog("PROTOCOL-VIOLATION prompt-during-streaming")
 				respond(cmd.ID, false, "agent is streaming: prompt requires streamingBehavior", nil)
 				continue
+			}
+			if script == scriptPromptExit {
+				os.Exit(3)
 			}
 			if script == scriptSlowAck {
 				// Hold the prompt call in flight long enough for the

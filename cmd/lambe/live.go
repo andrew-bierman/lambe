@@ -92,7 +92,7 @@ func runLive(args []string, useTUI bool, in io.Reader, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		ctx, stop := tui.SignalContext(context.Background())
 		defer stop()
 		return tui.RunSnapshot(ctx, snapshot, alive)
 	}
@@ -113,7 +113,7 @@ func runLive(args []string, useTUI bool, in io.Reader, out io.Writer) error {
 	path := daemon.LivePath(daemon.DefaultStateDir(), cfg)
 
 	if useTUI {
-		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		ctx, stop := tui.SignalContext(context.Background())
 		defer stop()
 		// The combined dashboard spans stores that may reuse issue IDs, so it
 		// gets no store to act on: task actions and queue readiness, which

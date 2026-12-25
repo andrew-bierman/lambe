@@ -25,17 +25,38 @@ type Plan struct {
 	WouldAdd bool
 }
 
-// Prepare validates a workflow and an issue before changing the tracker.
-func Prepare(ctx context.Context, cfg *config.Config, tr tracker.Tracker, id, name string) (Plan, error) {
-	return prepare(ctx, cfg, tr, id, name, false)
+// Prepare validates a workflow and an issue before changing the tracker. The
+// caller resolves the workflow's completion gates, which override files can
+// replace; without any, Prepare loads the configured directory.
+func Prepare(ctx context.Context, cfg *config.Config, tr tracker.Tracker, id, name string, gates []gate.Spec) (Plan, error) {
+	return prepare(ctx, cfg, tr, id, name, gates, false)
 }
 
-// PrepareMove checks the destination while allowing an existing workflow label.
-func PrepareMove(ctx context.Context, cfg *config.Config, tr tracker.Tracker, id, name string) (Plan, error) {
-	return prepare(ctx, cfg, tr, id, name, true)
+// PrepareMove is Prepare for a task that may already have another
+// workflow's label.
+func PrepareMove(ctx context.Context, cfg *config.Config, tr tracker.Tracker, id, name string, gates []gate.Spec) (Plan, error) {
+	return prepare(ctx, cfg, tr, id, name, gates, true)
 }
 
-func prepare(ctx context.Context, cfg *config.Config, tr tracker.Tracker, id, name string, move bool) (Plan, error) {
+// Confirm checks, after the workflow label was added, that no other client
+// routed the same task elsewhere in the meantime. Trackers cannot guard the
+// write itself, and the daemon skips a task with several workflow labels.
+func Confirm(ctx context.Context, cfg *config.Config, tr tracker.Tracker, plan Plan) error {
+	issues, err := tr.Dispatchable(ctx, tracker.DispatchQuery{IDs: []string{plan.Issue.ID}, Statuses: []tracker.Status{tracker.StatusOpen}})
+	if err != nil {
+		return fmt.Errorf("task %s was labeled %q, but reading it back failed: %w", plan.Issue.ID, plan.Workflow.Label, err)
+	}
+	for _, issue := range issues { // none: the task was already claimed
+		for _, route := range cfg.Workflows {
+			if route.Label != plan.Workflow.Label && slices.Contains(issue.Labels, route.Label) {
+				return fmt.Errorf("task %s was given workflow label %q at the same time as %q; it is skipped until one of them is removed", issue.ID, route.Label, plan.Workflow.Label)
+			}
+		}
+	}
+	return nil
+}
+
+func prepare(ctx context.Context, cfg *config.Config, tr tracker.Tracker, id, name string, gates []gate.Spec, move bool) (Plan, error) {
 	if id == "" || strings.HasPrefix(id, "-") {
 		return Plan{}, fmt.Errorf("%w: invalid task ID %q", ErrInvalid, id)
 	}
@@ -65,11 +86,12 @@ func prepare(ctx context.Context, cfg *config.Config, tr tracker.Tracker, id, na
 		}
 	}
 	dir := cmp.Or(chosen.GateDir, cfg.Trackers[0].FormulasDir())
-	specs, err := gate.LoadDir(dir)
-	if err != nil {
-		return Plan{}, fmt.Errorf("%w: completion gates invalid: %w", ErrInvalid, err)
+	if len(gates) == 0 {
+		if gates, err = gate.LoadDir(dir); err != nil {
+			return Plan{}, fmt.Errorf("%w: completion gates invalid: %w", ErrInvalid, err)
+		}
 	}
-	if len(specs) == 0 {
+	if len(gates) == 0 {
 		return Plan{}, fmt.Errorf("%w: no completion gate configured in %s; add a [gate] table with a check that proves completion before starting Lambe", ErrInvalid, dir)
 	}
 	return Plan{Issue: issues[0], Workflow: chosen, GateDir: dir, WouldAdd: !slices.Contains(issues[0].Labels, chosen.Label)}, nil

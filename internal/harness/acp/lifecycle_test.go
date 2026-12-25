@@ -2,6 +2,7 @@ package acp_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -79,9 +80,16 @@ func TestConcurrentStartsSpawnOneAgent(t *testing.T) {
 // TestAgentExitBetweenTurnsReconnects pins that an agent that exits after a
 // settled turn is replaced on the same conversation for the next one.
 func TestAgentExitBetweenTurnsReconnects(t *testing.T) {
+	t.Run("exited", func(t *testing.T) { testReconnect(t, "resume-stop-die") })
+	// Its stdout then stays open for a while after the exit.
+	t.Run("exited leaving a child", func(t *testing.T) { testReconnect(t, "resume-stop-die-child") })
+}
+
+func testReconnect(t *testing.T, behavior string) {
+	t.Helper()
 	var spawns atomic.Int32
 	var first atomic.Int32
-	drv, _ := newDriver(t, "resume-stop-die", func(o *acp.Options) {
+	drv, _ := newDriver(t, behavior, func(o *acp.Options) {
 		o.Persist = func(pgid int, _ string) error {
 			if spawns.Add(1) == 1 {
 				first.Store(int32(pgid)) //nolint:gosec // G115: pids fit in 32 bits
@@ -95,7 +103,7 @@ func TestAgentExitBetweenTurnsReconnects(t *testing.T) {
 		t.Fatalf("first turn = %+v, %v", out, err)
 	}
 	before, _ := drv.SessionStats(ctx)
-	pollUntil(t, "agent to exit", func() bool { return !groupAlive(int(first.Load())) })
+	pollUntil(t, "agent to exit", func() bool { return errors.Is(syscall.Kill(int(first.Load()), 0), syscall.ESRCH) })
 	out, err := drv.Run(ctx, "two")
 	if err != nil || out.Kind != harness.OutcomeSettled {
 		t.Fatalf("turn after the agent exited = %+v, %v", out, err)

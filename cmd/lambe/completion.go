@@ -86,6 +86,19 @@ func topCommands(order []string, specs map[string]completionSpec) []string {
 	return names
 }
 
+// groupWords lists the commands that have subcommands, with a space around
+// each name so a shell pattern can match one of them.
+func groupWords(order []string, specs map[string]completionSpec) string {
+	var b strings.Builder
+	b.WriteByte(' ')
+	for _, name := range order {
+		if len(specs[name].subs) > 0 {
+			b.WriteString(name + " ")
+		}
+	}
+	return b.String()
+}
+
 // completionScript returns the completion script for shell.
 func completionScript(shell string) (string, error) {
 	order, specs := completionSpecs()
@@ -124,7 +137,7 @@ func bashCompletion(order []string, specs map[string]completionSpec) string {
 			seen[f.name] = true
 			switch {
 			case f.file:
-				fmt.Fprintf(&b, "    %s) COMPREPLY=( $(compgen -f -- \"$cur\") ); return ;;\n", f.name)
+				fmt.Fprintf(&b, "    %s) local IFS=$'\\n'; compopt -o filenames 2>/dev/null; COMPREPLY=( $(compgen -f -- \"$cur\") ); return ;;\n", f.name)
 			case len(f.values) > 0:
 				fmt.Fprintf(&b, "    %s) COMPREPLY=( $(compgen -W %q -- \"$cur\") ); return ;;\n", f.name, strings.Join(f.values, " "))
 			default:
@@ -133,9 +146,14 @@ func bashCompletion(order []string, specs map[string]completionSpec) string {
 		}
 	}
 	b.WriteString("  esac\n  page=\"$cmd\"\n")
-	b.WriteString("  if [[ -n \"${COMP_WORDS[2]}\" && \"${COMP_WORDS[2]}\" != -* ]]; then page=\"$cmd ${COMP_WORDS[2]}\"; fi\n")
+	// Only a finished second word of a group selects a page: "service in" is
+	// still being typed, and the second word of "run WORKFLOW.md" is an argument.
+	fmt.Fprintf(&b, "  if (( COMP_CWORD > 2 )) && [[ %q == *\" $cmd \"* ]]; then page=\"$cmd ${COMP_WORDS[2]}\"; fi\n", groupWords(order, specs))
 	b.WriteString("  case \"$page\" in\n")
 	for _, name := range order {
+		if name == "help" {
+			continue // completed from the command list below
+		}
 		spec := specs[name]
 		words := flagNames(spec.flags)
 		if !strings.Contains(name, " ") && len(spec.subs) > 0 {
@@ -158,9 +176,13 @@ func zshCompletion(order []string, specs map[string]completionSpec) string {
 		fmt.Fprintf(&b, "    '%s:%s'\n", n, zshQuote(specs[n].summary))
 	}
 	b.WriteString("  )\n  if (( CURRENT == 2 )); then\n    _describe -t commands 'lambe command' commands\n    return\n  fi\n")
-	b.WriteString("  page=\"${words[2]}\"\n  if [[ -n \"${words[3]}\" && \"${words[3]}\" != -* && $CURRENT -gt 3 ]]; then page=\"${words[2]} ${words[3]}\"; fi\n")
+	fmt.Fprintf(&b, "  page=\"${words[2]}\"\n  if [[ $CURRENT -gt 3 && %q == *\" $page \"* ]]; then page=\"$page ${words[3]}\"; fi\n", groupWords(order, specs))
 	b.WriteString("  case \"$page\" in\n")
 	for _, name := range order {
+		if name == "help" {
+			b.WriteString("    \"help\")\n      _describe -t commands 'lambe command' commands ;;\n")
+			continue
+		}
 		spec := specs[name]
 		fmt.Fprintf(&b, "    %q)\n", name)
 		if !strings.Contains(name, " ") && len(spec.subs) > 0 {

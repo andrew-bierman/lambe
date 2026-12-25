@@ -3,6 +3,8 @@ package daemon
 import (
 	"context"
 	"errors"
+	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -11,6 +13,7 @@ import (
 	"github.com/andrew-bierman/lambe/internal/mcp"
 	"github.com/andrew-bierman/lambe/internal/proc"
 	"github.com/andrew-bierman/lambe/internal/surface/rex"
+	"github.com/andrew-bierman/lambe/internal/tracker"
 )
 
 func TestControlAdapterSpawnRegistersRun(t *testing.T) {
@@ -232,4 +235,63 @@ func (s *syncBuffer) String() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.b.String()
+}
+
+// The tracker prefixes the key it is given. Every later call must work with
+// the id of the issue that exists, and a caller naming an existing issue must
+// get a run on that issue instead of a second one.
+func TestControlAdapterSpawnUsesTheRealIssue(t *testing.T) {
+	if os.Getenv("LAMBE_TEST_BD") != "1" {
+		t.Skip("set LAMBE_TEST_BD=1 for real tracker")
+	}
+	ctx, dir := t.Context(), t.TempDir()
+	init := exec.Command("bd", "init", "--prefix", "q", "--non-interactive")
+	init.Dir = dir
+	if out, err := init.CombinedOutput(); err != nil {
+		t.Fatalf("bd init: %v: %s", err, out)
+	}
+	tr, err := tracker.NewLocal("", dir, "lambe@test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctl := &ControlAdapter{Registry: NewRunRegistry(nil, nil), Tracker: tr}
+	for _, requested := range []string{"sp1", "q-sp1"} {
+		h, err := ctl.SpawnRun(ctx, mcp.RunSpec{IssueID: requested, Prompt: "p"})
+		if err != nil {
+			t.Fatalf("spawn %s: %v", requested, err)
+		}
+		if h.String() != "q-sp1" {
+			t.Errorf("spawn %s: handle = %q, want q-sp1", requested, h)
+		}
+		if st, err := ctl.RunStatus(ctx, mcp.NewRunHandle("q-sp1")); err != nil || st.IssueID != "q-sp1" {
+			t.Errorf("status after spawning %s = %+v, %v", requested, st, err)
+		}
+	}
+	issues, err := tr.Dispatchable(ctx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusOpen}, Unlimited: true})
+	if err != nil || len(issues) != 1 || issues[0].ID != "q-sp1" {
+		t.Errorf("open issues = %+v, %v; want only q-sp1", issues, err)
+	}
+	// The first line becomes the title, which bd limits.
+	for id, prompt := range map[string]string{"long": strings.Repeat("a", 501), "wide": strings.Repeat("é", 501)} {
+		if _, err := ctl.SpawnRun(ctx, mcp.RunSpec{IssueID: id, Prompt: prompt}); err != nil {
+			t.Errorf("spawn with a %d-byte first line: %.200v", len(prompt), err)
+		}
+	}
+}
+
+// Nothing here can stop a run that has no process recorded: its issue is open
+// and a daemon may be running it, so the cancel must fail, not claim success.
+func TestControlAdapterCancelRefusesWhatItCannotStop(t *testing.T) {
+	t.Parallel()
+	ctl := &ControlAdapter{Registry: NewRunRegistry(nil, nil), Tracker: newFakeTracker()}
+	h, err := ctl.SpawnRun(t.Context(), mcp.RunSpec{IssueID: "run-1", Prompt: "p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := ctl.CancelRun(t.Context(), h); err == nil {
+		t.Errorf("cancel = %+v, want an error", res)
+	}
+	if st, err := ctl.RunStatus(t.Context(), h); err != nil || st.State != mcp.StatePending {
+		t.Errorf("status after the refused cancel = %+v, %v; want pending", st, err)
+	}
 }

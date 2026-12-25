@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/x/term"
 
 	"github.com/andrew-bierman/lambe/internal/daemon"
+	_ "github.com/andrew-bierman/lambe/internal/surface/termquery" // must run before Bubble Tea's init
 	"github.com/andrew-bierman/lambe/internal/tracker"
 )
 
@@ -70,7 +71,9 @@ func run(ctx context.Context, model *Model) error {
 }
 
 // programOptions are the options the dashboard's program always runs with;
-// tests append their own input and output.
+// tests append their own input and output. ctx is the only thing that reports
+// signals: with Bubble Tea's own handler as well, a signal that ended the loop
+// through ctx first left that handler, and then the process, waiting forever.
 func programOptions(ctx context.Context) []tea.ProgramOption {
-	return []tea.ProgramOption{tea.WithContext(ctx), tea.WithAltScreen(), tea.WithMouseCellMotion()}
+	return []tea.ProgramOption{tea.WithContext(ctx), tea.WithoutSignalHandler(), tea.WithAltScreen(), tea.WithMouseCellMotion()}
 }

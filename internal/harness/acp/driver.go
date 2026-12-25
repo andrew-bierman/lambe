@@ -228,15 +228,13 @@ func (d *Driver) start(ctx context.Context) error {
 	d.mu.Lock()
 	old := d.client
 	if old != nil {
-		select {
-		case <-old.Done():
-			d.client = nil
-			if d.sessionID != "" {
-				d.opts.SessionID = d.sessionID
-			}
-		default:
+		if !old.ended() {
 			d.mu.Unlock()
 			return nil
+		}
+		d.client = nil
+		if d.sessionID != "" {
+			d.opts.SessionID = d.sessionID
 		}
 	}
 	d.mu.Unlock()
@@ -354,19 +352,75 @@ func (d *Driver) Prompt(ctx context.Context, text string) error {
 	return d.submitTurn(ctx, client, sessionID, text)
 }
 
+// steerRefusal is how long Steer waits for the agent to refuse a message sent
+// into a running turn.
+const steerRefusal = time.Second
+
 // Steer sends additional user input mid-turn. ACP has no dedicated steering
 // method, so this submits a second session/prompt on the same session; agents
 // typically queue it against the in-flight turn. It never races a streaming
 // agent into protocol errors because prompts are per-session, not per-run.
+//
+// The answer to that prompt can take as long as the turn, and giving up on it
+// would cancel the turn. While a Run is active, Steer therefore reports only a
+// prompt refusal; a later failure becomes a [harness.DiagnosticEvent]. With no
+// Run active it waits for the answer, bounded by CallTimeout.
 func (d *Driver) Steer(ctx context.Context, text string) error {
 	client, sessionID, err := d.ensureStarted(ctx)
 	if err != nil {
 		return err
 	}
+	d.mu.Lock()
+	running := d.streaming
+	d.mu.Unlock()
 	cctx, cancel := context.WithTimeout(ctx, d.opts.CallTimeout)
 	defer cancel()
-	_, err = client.prompt(cctx, sessionID, text)
-	return err
+	if !running {
+		return await(cctx, func() error {
+			_, err := client.prompt(cctx, sessionID, text)
+			return err
+		})
+	}
+	answered, abandoned := make(chan error), make(chan struct{})
+	defer close(abandoned)
+	go func() { //nolint:gosec // G118: deliberate; ending this request's context would cancel the turn.
+		_, err := client.prompt(context.Background(), sessionID, text)
+		select {
+		case answered <- err:
+			return
+		case <-abandoned:
+		}
+		select {
+		case <-client.Done(): // the Run reports a lost agent
+		default:
+			if err != nil {
+				d.emit(harness.DiagnosticEvent{Message: "steering message failed: " + err.Error()})
+			}
+		}
+	}()
+	timer := time.NewTimer(steerRefusal)
+	defer timer.Stop()
+	select {
+	case err := <-answered:
+		return err
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// await runs call, which may block on an agent that has stopped reading stdin,
+// but no longer than ctx allows. A call left behind ends with the process.
+func await(ctx context.Context, call func() error) error {
+	done := make(chan error, 1)
+	go func() { done <- call() }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Abort asks the agent to abort its current operation via the session/cancel
@@ -387,7 +441,7 @@ func (d *Driver) Abort(ctx context.Context) error {
 	}
 	cctx, cancel := context.WithTimeout(ctx, d.opts.CallTimeout)
 	defer cancel()
-	err := client.cancel(cctx, sessionID)
+	err := await(cctx, func() error { return client.cancel(cctx, sessionID) })
 	if err != nil && turn != nil {
 		d.mu.Lock()
 		if d.result == turn {

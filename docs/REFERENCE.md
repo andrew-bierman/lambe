@@ -179,7 +179,8 @@ Startup checks every harness a workflow names before claiming work. A saved
 conversation stays with the harness that created it.
 Their instructions, hooks, and completion gates are saved in the run
 checkpoint at claim time. Edits apply to new runs. When `gate_dir` is omitted,
-the workflow uses the primary tracker's formula directory.
+the workflow uses the primary tracker's formula directory. The default workflow
+works the same way.
 
 ## Watching agent work
 

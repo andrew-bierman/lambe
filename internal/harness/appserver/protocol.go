@@ -94,6 +94,7 @@ type update struct {
 	turnIdentity
 	Turn turnStatus `json:"turn"`
 	Item struct {
+		ID   string `json:"id"`
 		Type string `json:"type"`
 		Text string `json:"text"`
 	} `json:"item"`
@@ -204,6 +205,14 @@ func (d *Driver) onUpdate(c *client, msg frame) error {
 	if t.watchdog != nil && matchesTurn {
 		t.watchdog.FrameSeen()
 	}
+	if matchesTurn && isTool(n.Item.Type) {
+		switch msg.Method {
+		case "item/started":
+			t.tools[n.Item.ID] = struct{}{}
+		case "item/completed":
+			delete(t.tools, n.Item.ID)
+		}
+	}
 	usageUpdated := msg.Method == "thread/tokenUsage/updated" && matchesTurn
 	if usageUpdated {
 		total := n.TokenUsage.Total
@@ -278,13 +287,23 @@ func (d *Driver) complete(c *client, t *turn, status turnStatus) {
 	}
 }
 
+// isTool reports whether a thread item of this type is a tool call.
+func isTool(itemType string) bool {
+	switch itemType {
+	case "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch":
+		return true
+	default:
+		return false
+	}
+}
+
 func (d *Driver) item(c *client, method string, n update) {
-	switch n.Item.Type {
-	case "agentMessage":
+	switch {
+	case n.Item.Type == "agentMessage":
 		if method == "item/completed" {
 			d.emit(c, harness.MessageCompletedEvent{Role: "assistant", Text: n.Item.Text})
 		}
-	case "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch":
+	case isTool(n.Item.Type):
 		if method == "item/started" {
 			d.emit(c, harness.ToolExecutionStartedEvent{ToolName: n.Item.Type})
 		} else {

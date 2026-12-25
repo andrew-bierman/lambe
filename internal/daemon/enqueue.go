@@ -81,7 +81,11 @@ func (d *Daemon) enqueue(ctx context.Context, req httpstate.EnqueueRequest, key 
 			return d.finishEnqueue(path, *saved)
 		}
 	}
-	plan, err := enqueue.Prepare(ctx, cfg, tr, req.Issue, req.Workflow)
+	var plan enqueue.Plan
+	run, err := PlanWorkflow(cfg, d.opts.Overrides.Layers(), req.Workflow)
+	if err == nil {
+		plan, err = enqueue.Prepare(ctx, cfg, tr, req.Issue, req.Workflow, run.Gates)
+	}
 	if errors.Is(err, enqueue.ErrInvalid) {
 		return empty, httpstate.ErrEnqueueInvalid
 	}

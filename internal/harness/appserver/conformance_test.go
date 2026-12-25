@@ -10,9 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -299,6 +301,43 @@ var scenarios = map[string]func(*server){
 		s.startTurn()
 		s.line("%s", s.completed("paused"))
 		s.drain()
+	},
+	// One tool call that stays quiet well past a short silence window.
+	"quiet-tool": func(s *server) {
+		s.handshake()
+		s.startTurn()
+		item := func(method string) {
+			s.line(`{"method":%q,"params":{"threadId":"thread","turnId":"turn-1","item":{"type":"commandExecution","id":"call-1"}}}`, method)
+		}
+		item("item/started")
+		time.Sleep(1500 * time.Millisecond)
+		item("item/completed")
+		s.line("%s", s.completed("completed"))
+		s.drain()
+	},
+	// The tool finishes and the server then hangs.
+	"stall-after-tool": func(s *server) {
+		s.handshake()
+		s.startTurn()
+		for _, method := range []string{"item/started", "item/completed"} {
+			s.line(`{"method":%q,"params":{"threadId":"thread","turnId":"turn-1","item":{"type":"commandExecution","id":"call-1"}}}`, method)
+		}
+		s.drain()
+	},
+	// The server exits between turns while a process outside its group still
+	// holds the stderr it inherited.
+	"exit-leaving-child": func(s *server) {
+		s.line(`{"id":%s,"result":{"userAgent":"fake"}}`, s.expect("initialize").ID)
+		s.expect("initialized")
+		s.line(`{"id":%s,"result":{"thread":{"id":"thread"}}}`, s.read().ID) // thread/start or thread/resume
+		s.startTurn()
+		child := exec.Command("sleep", "8")
+		child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		child.Stderr = os.Stderr
+		if err := child.Start(); err != nil {
+			panic(err)
+		}
+		s.line("%s", s.completed("completed"))
 	},
 	"telemetry": func(s *server) {
 		s.handshake()
