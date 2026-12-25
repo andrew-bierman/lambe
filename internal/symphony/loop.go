@@ -1066,7 +1066,7 @@ func (l *Loop) claimAndStart(ctx context.Context, issue tracker.Issue, s *sessio
 		return nil
 	}
 	l.sessions[claimed.ID] = s
-	l.Log.Info("issue claimed", "issue", claimed.ID, "revision", s.wf.Revision)
+	l.issueLog(claimed).Info("issue claimed", "revision", s.wf.Revision)
 	slot.handOff()
 	l.start(ctx, s, kind, host)
 	return nil
