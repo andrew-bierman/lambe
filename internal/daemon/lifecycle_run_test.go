@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -589,4 +590,42 @@ func TestRunStoppedDuringStartupExitsCleanly(t *testing.T) {
 		t.Error("the early stop was not logged")
 	}
 	requireLockFree(t, stateDir, cfg)
+}
+
+// lateReads counts tracker reads that would hold up a stopping daemon: those
+// started after the stop with a context the stop did not cancel.
+type lateReads struct {
+	*fakeTracker
+	stopped atomic.Bool
+	late    atomic.Int64
+}
+
+func (l *lateReads) Dispatchable(ctx context.Context, q tracker.DispatchQuery) ([]tracker.Issue, error) {
+	if l.stopped.Load() && ctx.Err() == nil {
+		l.late.Add(1)
+	}
+	return l.fakeTracker.Dispatchable(ctx, q)
+}
+
+// The state API is gone by the time the daemon joins its workers, so nothing
+// can read another report. Building one kept a stop waiting on the tracker for
+// up to the whole shutdown bound.
+func TestShutdownDoesNotReadTheTracker(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	cfg := stateAPIConfig(t.TempDir(), true)
+	logs := &syncBuffer{}
+	tr := &lateReads{fakeTracker: newFakeTracker()}
+	opts := testDaemonOptions(stateDir, cfg, logs)
+	opts.Wire = func(a *Assembly) error { a.Trackers = []tracker.Tracker{tr}; return nil }
+	stop, runDone := startTestDaemon(t, opts)
+	waitForLog(t, logs, daemonRunningMsg)
+	tr.stopped.Store(true) // before the stop, and long before the first tick
+	stop()
+	if err := waitRun(t, runDone); err != nil {
+		t.Fatal(err)
+	}
+	if n := tr.late.Load(); n != 0 {
+		t.Fatalf("shutdown started %d tracker reads", n)
+	}
 }

@@ -795,22 +795,18 @@ func (d *Daemon) awaitCycleLock(ctx context.Context) bool {
 	return locked
 }
 
-// closeLoop joins the loop's workers and refreshes the report one last time;
-// the caller holds the cycle mutex.
+// closeLoop joins the loop's workers; the caller holds the cycle mutex.
 func (d *Daemon) closeLoop(ctx context.Context) {
 	if closer, ok := d.loop.(interface{ Close(context.Context) error }); ok {
 		if err := closer.Close(ctx); err != nil {
 			d.log.Error("worker shutdown incomplete", "error", err)
 		}
 	}
-	if ctx.Err() == nil && d.opts.mux == nil {
-		d.refreshReport(ctx)
-	}
 }
 
 // reportRefreshTicks is the report-cache refresh cadence, in ticks: with
-// the default 10s tick the cache refreshes about once a minute. Pokes and
-// shutdown always refresh immediately through the cycle's immediate path.
+// the default 10s tick the cache refreshes about once a minute. Pokes
+// always refresh immediately through the cycle's immediate path.
 const reportRefreshTicks = 6
 
 // tickCycle is the tick loop's body: one non-immediate cycle. The report
