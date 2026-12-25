@@ -121,6 +121,12 @@ the store when it changes. A new task is therefore noticed within about one
 tick. Busy stores are scanned every tick, and `supervisor.bd_max_concurrency`
 limits `bd` processes across all stores.
 
+As a reference point, one daemon over 100 empty stores on a workstation
+started no `bd` process in a 30-second idle window, and used 0.06 s of CPU in
+that window and 36 MB of memory. Opening a store takes several `bd` calls and
+only a few stores open at once, so those 100 took about 90 seconds to all come
+up; each is supervised as soon as it is open.
+
 Some changes do not touch that file. A quiet store notices them only at its
 next scan, up to `idle_poll` later:
 
