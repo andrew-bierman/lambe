@@ -295,13 +295,27 @@ func FromFlags(pairs []string, dir string, env symphony.EnvLookup) (*Settings, e
 			}
 			node = next
 		}
-		node[parts[len(parts)-1]] = value
+		assign(node, parts[len(parts)-1], value)
 	}
 	s, err := decoder{dir: dir, env: env}.settings("", root)
 	if err != nil {
 		return nil, fmt.Errorf("override: %w", err)
 	}
 	return s, nil
+}
+
+// assign sets node[key]. A mapping merges into one that earlier flags built, so
+// it replaces only the keys it names.
+func assign(node fields, key string, value any) {
+	section, isMapping := value.(fields)
+	existing, merge := node[key].(fields)
+	if !isMapping || !merge {
+		node[key] = value
+		return
+	}
+	for name, v := range section {
+		assign(existing, name, v)
+	}
 }
 
 func (d decoder) scopes(at string, value any) (map[string]*Scope, error) {
