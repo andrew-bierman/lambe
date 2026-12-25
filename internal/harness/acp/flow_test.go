@@ -39,6 +39,33 @@ func TestUpdateBurstKeepsTheConnection(t *testing.T) {
 	}
 }
 
+// TestSteerDoesNotWaitForTheTurn pins that steering a turn that outlasts
+// CallTimeout neither fails nor cancels that turn.
+func TestSteerDoesNotWaitForTheTurn(t *testing.T) {
+	t.Setenv("LAMBE_FAKE_QUIET", "2s")
+	drv, events := newDriver(t, "queue", func(o *acp.Options) {
+		o.CallTimeout = 500 * time.Millisecond
+		o.SilenceAfter = 30 * time.Second
+	})
+	// The handshake shares CallTimeout; a loaded machine may need a retry.
+	pollUntil(t, "agent to start", func() bool { return drv.Start(t.Context()) == nil })
+	done := make(chan harness.Outcome, 1)
+	go func() {
+		out, _ := drv.Run(t.Context(), "build")
+		done <- out
+	}()
+	waitEvent(t, events, 30*time.Second, func(e harness.Event) bool {
+		_, ok := e.(harness.ToolExecutionStartedEvent)
+		return ok
+	})
+	if err := drv.Steer(t.Context(), "also do x"); err != nil {
+		t.Errorf("Steer: %v", err)
+	}
+	if out := <-done; out.Kind != harness.OutcomeSettled || out.Aborted {
+		t.Fatalf("steered turn = %+v, want settled and not aborted", out)
+	}
+}
+
 // TestAbortReturnsWhenTheAgentStopsReading pins that Abort honors its context
 // while an earlier message is stuck in the agent's full stdin pipe.
 func TestAbortReturnsWhenTheAgentStopsReading(t *testing.T) {
