@@ -85,7 +85,7 @@ func (systemActions) Edit(dir string) tea.Cmd {
 	}
 	cmd := exec.Command(fields[0], append(fields[1:], dir)...) // #nosec G204 G702 -- the user's own $EDITOR, started by a key press.
 	cmd.Dir = dir
-	return tea.ExecProcess(cmd, func(err error) tea.Msg { return commandResult{err: err} })
+	return runForeground(cmd)
 }
 
 // workspaceDir validates a run's workspace before it is handed to an opener.
