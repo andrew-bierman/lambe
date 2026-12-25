@@ -239,3 +239,28 @@ func TestLegacyScanResumesAfterCancellation(t *testing.T) {
 		t.Fatal("resumed scan adopted a live session as a legacy claim")
 	}
 }
+
+// TestAgentGoneCountsMembersThatOutliveTheirLeader pins the fail-safe reading
+// after a daemon crash: a recorded group whose leader exited but whose members
+// still run is not "gone", so its claim must not lapse.
+func TestAgentGoneCountsMembersThatOutliveTheirLeader(t *testing.T) {
+	leader := exec.Command("sh", "-c", "sleep 30 & sleep 0.3")
+	leader.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := leader.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pgid := leader.Process.Pid
+	defer func() { _ = syscall.Kill(-pgid, syscall.SIGKILL) }()
+	identity, err := proc.ProcessIdentity(pgid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := leader.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	f := newFixture(t, "work {{ issue }}")
+	f.tr.attempts = []tracker.Attempt{{SessionID: "i-1", Number: 1, PGID: pgid, ProcessIdentity: identity}}
+	if gone, _ := AgentGone(t.Context(), f.tr, "i-1"); gone {
+		t.Fatal("surviving members reported as gone")
+	}
+}

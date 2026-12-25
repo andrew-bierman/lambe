@@ -7,7 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 
@@ -90,6 +93,9 @@ type GHChecker interface {
 type GhCLI struct {
 	// Bin is the gh binary path; empty means PATH lookup.
 	Bin string
+	// Dir is where gh runs; gh resolves the repository from it. Empty means
+	// the current directory.
+	Dir string
 	// Exec is the execution seam; nil uses OsExec.
 	Exec ExecFunc
 }
@@ -115,14 +121,18 @@ func (g *GhCLI) exec(ctx context.Context, argv ...string) (string, error) {
 	if fn == nil {
 		fn = OsExec
 	}
-	return fn(ctx, "", argv...)
+	return fn(ctx, g.Dir, argv...)
 }
 
-// CheckRun implements GHChecker: gh run view <ref> --json status,conclusion.
-// A completed run with conclusion success passes; failure, cancellation, or
-// a startup failure is red; anything else is pending. Execution errors
-// (missing gh, unreachable API) are infra failures.
+// CheckRun implements GHChecker. A numeric ref is one run, read with gh run
+// view; a commit SHA is judged by every run on that commit. A completed run
+// with conclusion success passes; failure, cancellation, or a startup failure
+// is red; anything else is pending. Execution errors (missing gh, unreachable
+// API) are infra failures.
 func (g *GhCLI) CheckRun(ctx context.Context, ref string) (GHResult, error) {
+	if !isAllDigits(ref) {
+		return g.checkCommit(ctx, ref)
+	}
 	out, err := g.exec(ctx, g.ghBin(), "run", "view", ref, "--json", "status,conclusion")
 	if err != nil {
 		return GHPending, fmt.Errorf("gh run view %s: %w", ref, err)
@@ -131,16 +141,58 @@ func (g *GhCLI) CheckRun(ctx context.Context, ref string) (GHResult, error) {
 	if err := unmarshalStrict(out, &run); err != nil {
 		return GHPending, fmt.Errorf("decode gh run %s: %w", ref, err)
 	}
+	return run.result(), nil
+}
+
+// maxCommitRuns is how many runs of one commit are read. A full page may hide
+// more, so it never certifies green.
+const maxCommitRuns = 100
+
+// checkCommit judges a commit by its workflow runs, because gh run view takes
+// only run ids. Any failed run is red. Otherwise every run must have finished,
+// with at least one success; skipped and neutral runs do not count either way,
+// and a commit without runs is still pending.
+func (g *GhCLI) checkCommit(ctx context.Context, sha string) (GHResult, error) {
+	out, err := g.exec(ctx, g.ghBin(), "run", "list", "--commit", sha, "--limit", strconv.Itoa(maxCommitRuns), "--json", "status,conclusion")
+	if err != nil {
+		return GHPending, fmt.Errorf("gh run list %s: %w", sha, err)
+	}
+	var runs []ghRunJSON
+	if err := unmarshalStrict(out, &runs); err != nil {
+		return GHPending, fmt.Errorf("decode gh runs for %s: %w", sha, err)
+	}
+	passed, pending := false, len(runs) >= maxCommitRuns
+	for _, run := range runs {
+		if run.Status == "completed" && (run.Conclusion == "skipped" || run.Conclusion == "neutral") {
+			continue
+		}
+		switch run.result() {
+		case GHFail:
+			return GHFail, nil
+		case GHPass:
+			passed = true
+		default:
+			pending = true
+		}
+	}
+	if passed && !pending {
+		return GHPass, nil
+	}
+	return GHPending, nil
+}
+
+// result maps one workflow run to its gate condition.
+func (run ghRunJSON) result() GHResult {
 	if run.Status != "completed" {
-		return GHPending, nil
+		return GHPending
 	}
 	switch run.Conclusion {
 	case "success":
-		return GHPass, nil
+		return GHPass
 	case "failure", "cancelled", "canceled", "timed_out", "startup_failure":
-		return GHFail, nil
+		return GHFail
 	default:
-		return GHPending, nil
+		return GHPending
 	}
 }
 
@@ -390,7 +442,7 @@ func (r *Runner) evaluateSpec(ctx context.Context, cfg Config, req symphony.Gate
 	}
 	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
-	verdict, out, infra := r.evaluateGH(ctx, cfg)
+	verdict, out, infra := r.evaluateGH(ctx, req.Workspace, cfg)
 	return verdict, out, infra, nil
 }
 
@@ -418,10 +470,10 @@ func (r *Runner) runShell(ctx context.Context, command string, req symphony.Gate
 }
 
 // evaluateGH judges a gh gate; its results are as for evaluateSpec.
-func (r *Runner) evaluateGH(ctx context.Context, cfg Config) (symphony.GateVerdict, string, bool) {
+func (r *Runner) evaluateGH(ctx context.Context, workspace string, cfg Config) (symphony.GateVerdict, string, bool) {
 	switch cfg.Kind {
 	case KindGhRun:
-		checker := r.ghChecker()
+		checker := r.ghChecker(workspace)
 		ref := cfg.Ref
 		if cfg.PR != "" {
 			// Judge the attempt's PR head, never a static branch ref.
@@ -434,7 +486,7 @@ func (r *Runner) evaluateGH(ctx context.Context, cfg Config) (symphony.GateVerdi
 		res, err := checker.CheckRun(ctx, ref)
 		return ghVerdict(res, err, "gh:run "+ref)
 	case KindGhPr:
-		res, err := r.ghChecker().CheckPR(ctx, cfg.PR)
+		res, err := r.ghChecker(workspace).CheckPR(ctx, cfg.PR)
 		return ghVerdict(res, err, "gh:pr "+cfg.PR)
 	default:
 		return symphony.GateErr, "unknown gate kind", true
@@ -456,10 +508,16 @@ func ghVerdict(res GHResult, err error, what string) (symphony.GateVerdict, stri
 	}
 }
 
-// ghChecker resolves the gh checker with its default.
-func (r *Runner) ghChecker() GHChecker {
+// ghChecker resolves the gh checker with its default: the gh CLI in the
+// attempt's checkout. A service manager starts the daemon outside any
+// repository, where gh cannot resolve a PR number, branch, or run. A
+// workspace that is not a checkout keeps the daemon's directory.
+func (r *Runner) ghChecker(workspace string) GHChecker {
 	if r.Gh == nil {
-		return &GhCLI{}
+		if _, err := os.Stat(filepath.Join(workspace, ".git")); workspace == "" || err != nil {
+			workspace = ""
+		}
+		return &GhCLI{Dir: workspace}
 	}
 	return r.Gh
 }
@@ -474,7 +532,14 @@ func (r *Runner) ghChecker() GHChecker {
 // treating the issue as terminal here.
 func (r *Runner) settleGreen(ctx context.Context, req symphony.GateRequest, output string) (symphony.GateOutcome, error) {
 	id := req.Issue.ID
-	if err := r.Hub.Close(ctx, id, r.Actor, "gate green"); err != nil {
+	err := r.Hub.Close(ctx, id, r.Actor, "gate green")
+	if errors.Is(err, ErrCloseComment) && ctx.Err() == nil {
+		// The issue is closed. Reporting a gate error would re-run the gate
+		// and could escalate, reopening finished work as needs-human.
+		r.Log.Warn("gate green close reason not recorded", "issue", id, "error", err)
+		err = nil
+	}
+	if err != nil {
 		if errors.Is(err, ErrCloseRace) {
 			status, serr := r.Hub.IssueStatus(ctx, id)
 			switch {
@@ -516,7 +581,7 @@ func (r *Runner) settleRed(ctx context.Context, req symphony.GateRequest, output
 		}
 		return symphony.GateOutcome{Verdict: symphony.GateRed, Output: output}, nil
 	}
-	body := fmt.Sprintf("lambe gate rejected attempt %d.\nGate output:\n%s", req.Attempt, output)
+	body := fmt.Sprintf("lambe gate rejected attempt %d.\nGate output:\n%s", req.Attempt, boundOutput(output))
 	if err := r.Hub.Comment(ctx, id, body); err != nil {
 		r.Log.Error("rejection comment failed", "issue", id, "error", err)
 	}

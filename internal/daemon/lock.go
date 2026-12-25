@@ -80,10 +80,12 @@ func (l *StateLock) Release() error {
 	if l == nil || l.file == nil {
 		return nil
 	}
+	// Remove the hint while still holding the lock: afterwards the file may
+	// already belong to the next instance.
+	_ = os.Remove(l.pidPath)
 	err := syscall.Flock(int(l.file.Fd()), syscall.LOCK_UN)
 	closeErr := l.file.Close()
 	l.file = nil
-	_ = os.Remove(l.pidPath)
 	if err != nil {
 		return fmt.Errorf("unlock %s: %w", l.path, err)
 	}

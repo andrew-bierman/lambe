@@ -18,6 +18,9 @@ type Progress struct {
 	Host string `json:",omitempty"`
 }
 
+// phaseClaimLost ends the projection of a run whose claim another owner took.
+const phaseClaimLost = "stopped: claim lost"
+
 func (l *Loop) progress(s *session, phase string, retry *Retry) {
 	if l.Observe == nil {
 		return

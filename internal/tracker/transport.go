@@ -57,6 +57,7 @@ type UpdateRequest struct {
 	ID          string
 	Claim       bool    // atomic claim (ignores IfAssignee)
 	IfAssignee  *string // guarded write; mismatch is bd exit 13
+	IfStatus    Status  // guarded write on the current status; empty is no guard
 	Assignee    string
 	Status      Status
 	Metadata    map[string]string
@@ -199,8 +200,14 @@ func (o BatchOp) Render() (string, error) {
 }
 
 // quoteBatchToken wraps a token in double quotes when it contains
-// whitespace, quotes, or backslashes, escaping the latter two.
+// whitespace, quotes, or backslashes, escaping the latter two. The grammar
+// is one command per line with no newline escape, so line breaks fold into
+// spaces: left in, they would fail the whole batch on every retry, or run
+// the rest of the text as its own command.
 func quoteBatchToken(tok string) string {
+	if strings.ContainsAny(tok, "\r\n") {
+		tok = strings.Join(strings.FieldsFunc(tok, func(r rune) bool { return r == '\r' || r == '\n' }), " ")
+	}
 	if !strings.ContainsAny(tok, " \t\"\\") {
 		return tok
 	}
