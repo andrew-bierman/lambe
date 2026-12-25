@@ -3,11 +3,14 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -110,9 +113,35 @@ func TestCLIInterruptInEditorKeepsTheDashboard(t *testing.T) {
 		c.waitFor("\x1b[?1049h") // the dashboard takes the screen again
 	}
 	must(t, c.cmd.Process.Signal(syscall.SIGINT))
-	c.waitFor("\x1b[?1049l") // and gives it back when it is interrupted itself
+	c.waitFor("\x1b[?1049l")  // and gives it back when it is interrupted itself
 	for open := true; open; { // until it exits
 		_, open = <-c.output
 	}
 	must(t, c.cmd.Wait())
+}
+
+// SIGTERM is how a client or service manager ends the server, not a failure.
+func TestCLIMCPEndsCleanlyOnSignal(t *testing.T) {
+	buildBinaries(t)
+	s := newCLIStore(t)
+	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT} {
+		cmd := exec.Command(lambeBin, "mcp", "--config", s.config) // #nosec G204 -- binary built by this test
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		in, err := cmd.StdinPipe()
+		must(t, err)
+		out, err := cmd.StdoutPipe()
+		must(t, err)
+		must(t, cmd.Start())
+		t.Cleanup(func() { _ = cmd.Process.Kill() })
+		_, err = io.WriteString(in, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"x","version":"1"}}}`+"\n")
+		must(t, err)
+		if _, err := bufio.NewReader(out).ReadString('\n'); err != nil {
+			t.Fatalf("no reply to initialize: %v", err)
+		}
+		must(t, cmd.Process.Signal(sig))
+		if err := cmd.Wait(); err != nil || strings.Contains(stderr.String(), "failed") {
+			t.Errorf("%v: %v, stderr %q; want a clean exit", sig, err, stderr.String())
+		}
+	}
 }

@@ -336,7 +336,11 @@ func runMCP(args []string) error {
 		return err
 	}
 	defer release()
-	return mcp.New(control, mcp.Options{Env: os.Environ()}).ServeStdio(ctx, os.Stdin, os.Stdout)
+	err = mcp.New(control, mcp.Options{Env: os.Environ()}).ServeStdio(ctx, os.Stdin, os.Stdout)
+	if ctx.Err() != nil {
+		return nil // a signal is how a client stops the server
+	}
+	return err
 }
 
 func requireLocalTracker(cfg *config.Config) error {
