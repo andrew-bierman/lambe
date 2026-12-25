@@ -9,8 +9,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -18,37 +21,38 @@ import (
 
 	"github.com/andrew-bierman/lambe/internal/config"
 	"github.com/andrew-bierman/lambe/internal/daemon"
+	"github.com/andrew-bierman/lambe/internal/hostqueue"
 	"github.com/andrew-bierman/lambe/internal/httpstate"
 	"github.com/andrew-bierman/lambe/internal/stateapi"
 )
 
-type globalQueue struct {
-	StateDir string `json:"state_dir"`
-	Instance string `json:"instance"`
-	Machine  string `json:"machine,omitempty"`
-	// ConfigPath is the config file the daemon loaded. ProjectDir is the
-	// project folder when that file is a project-level .lambe/config.yaml,
-	// and empty for a user-level or unknown config (the queue is then not
-	// tied to one folder; see docs/OPERATIONS.md).
-	ConfigPath string                  `json:"config_path,omitempty"`
-	ProjectDir string                  `json:"project_dir,omitempty"`
-	Rows       []httpstate.QueueRowDTO `json:"rows"`
-	Runs       []globalRun             `json:"runs,omitempty"`
-	Error      string                  `json:"error,omitempty"`
-}
-
-type globalRun struct {
-	ID       string `json:"id"`
-	Title    string `json:"title,omitempty"`
-	Phase    string `json:"phase"`
-	Attempt  int    `json:"attempt,omitempty"`
-	Workflow string `json:"workflow,omitempty"`
-}
+// globalQueue and globalRun are the elements of `lambe global --json`, shared
+// with the reader of other hosts' output.
+type (
+	globalQueue = hostqueue.Queue
+	globalRun   = hostqueue.Run
+)
 
 func runGlobal(args []string, out io.Writer) error {
+	return runGlobalWith(args, out, hostqueue.Dial)
+}
+
+// runGlobalWith is runGlobal with the way to reach other hosts injected.
+func runGlobalWith(args []string, out io.Writer, dial hostqueue.Dialer) error {
 	fs := flag.NewFlagSet("lambe global", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "print all discovered queues as JSON")
 	onlyProject := fs.Bool("project", false, "only queues of the project that holds the current directory")
+	allHosts := fs.Bool("all-hosts", false, "also query every configured host")
+	timeout := fs.Duration("timeout", hostqueue.DefaultTimeout, "longest wait for each host")
+	configFile := fs.String("config", "", configFlagHelp)
+	var hostNames []string
+	fs.Func("host", "also query this configured host (repeatable)", func(name string) error {
+		if name == "" {
+			return errors.New("host name must not be empty")
+		}
+		hostNames = append(hostNames, name)
+		return nil
+	})
 	var dirs []string
 	fs.Func("state-dir", "directory to discover (repeatable; defaults to the current Lambe state dir)", func(path string) error {
 		if path == "" {
@@ -63,12 +67,25 @@ func runGlobal(args []string, out io.Writer) error {
 	if err := noArgs(fs); err != nil {
 		return err
 	}
+	if *timeout <= 0 {
+		return usageError{fmt.Errorf("--timeout must be positive, got %s", *timeout)}
+	}
 	if len(dirs) == 0 {
 		dirs = append(dirs, daemon.DefaultStateDir())
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	queues, err := discoverQueues(ctx, dirs)
+	// Only a call that names hosts reads the config, so a broken one cannot
+	// stop a local listing.
+	var hosts []config.Host
+	if *allHosts || len(hostNames) > 0 {
+		if *onlyProject {
+			return usageError{errors.New("--project selects a folder on this machine; it cannot be combined with --host or --all-hosts")}
+		}
+		var err error
+		if hosts, err = selectHosts(*configFile, *allHosts, hostNames); err != nil {
+			return err
+		}
+	}
+	queues, err := collectQueues(dirs, hosts, hostqueue.Client{Timeout: *timeout, Dial: dial})
 	if err != nil {
 		return err
 	}
@@ -88,6 +105,12 @@ func runGlobal(args []string, out io.Writer) error {
 	say(table, "HOST\tINSTANCE\tSTATE DIRECTORY\tTASK\tSTATE\tTITLE\n")
 	for _, queue := range queues {
 		machine, instance, source := globalCell(queue.Machine), globalCell(queue.Instance), globalCell(queue.StateDir)
+		if queue.Host != "" {
+			machine = globalCell(queue.Host)
+		}
+		if queue.ErrorKind != "" { // the whole host, not one of its instances
+			instance, source = "—", "—"
+		}
 		if queue.Error != "" {
 			say(table, "%s\t%s\t%s\t—\tunavailable\t%s\n", machine, instance, source, globalCell(queue.Error))
 		} else if len(queue.Rows) == 0 && len(queue.Runs) == 0 {
@@ -96,7 +119,7 @@ func runGlobal(args []string, out io.Writer) error {
 		active := make(map[string]bool, len(queue.Runs))
 		for _, run := range queue.Runs {
 			active[run.ID] = true
-			say(table, "%s\t%s\t%s\t%s\t%s\t%s\n", machine, instance, source, globalCell(run.ID), run.Phase, run.Title)
+			say(table, "%s\t%s\t%s\t%s\t%s\t%s\n", machine, instance, source, globalCell(run.ID), globalCell(run.Phase), globalCell(run.Title))
 		}
 		for _, row := range queue.Rows {
 			id := globalCell(row.ID)
@@ -111,6 +134,88 @@ func runGlobal(args []string, out io.Writer) error {
 		}
 	}
 	return table.Flush()
+}
+
+// selectHosts returns the configured hosts a call asked for, in config order.
+func selectHosts(configFile string, all bool, names []string) ([]config.Host, error) {
+	cfg, path, err := loadConfig(configFile)
+	if err != nil {
+		return nil, err
+	}
+	if len(cfg.Hosts) == 0 {
+		where := "no config file was found"
+		if path != "" {
+			where = path + " has no hosts list"
+		}
+		return nil, usageError{fmt.Errorf("no hosts are configured: %s", where)}
+	}
+	known := make([]string, 0, len(cfg.Hosts))
+	var picked []config.Host
+	for _, host := range cfg.Hosts {
+		known = append(known, host.Name)
+		if all || slices.Contains(names, host.Name) {
+			picked = append(picked, host)
+		}
+	}
+	for _, name := range names {
+		if !slices.Contains(known, name) {
+			return nil, usageError{fmt.Errorf("unknown host %q; configured hosts: %s", name, strings.Join(known, ", "))}
+		}
+	}
+	return picked, nil
+}
+
+// collectQueues reads this machine's queues and those of hosts at the same
+// time. Local queues come first, then each host's in the given order.
+func collectQueues(dirs []string, hosts []config.Host, client hostqueue.Client) ([]globalQueue, error) {
+	ctx := context.Background()
+	remotes := make(chan []globalQueue, 1)
+	if len(hosts) > 0 {
+		// Transport clients run in their own process groups, so an interrupt
+		// at the terminal has to be passed on to them.
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		go func() { remotes <- client.Query(ctx, hosts) }()
+	} else {
+		remotes <- nil
+	}
+	localCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	queues, err := discoverQueues(localCtx, dirs)
+	if err != nil {
+		return nil, err
+	}
+	for _, queue := range <-remotes {
+		queues = append(queues, cleanRemoteQueue(queue))
+	}
+	if ctx.Err() != nil {
+		return nil, errors.New("interrupted")
+	}
+	return queues, nil
+}
+
+// cleanRemoteQueue strips terminal control characters from another host's
+// text, which a script may print straight from the JSON. Task IDs stay exact
+// because they are opaque keys; the table cleans them when it prints them.
+func cleanRemoteQueue(queue globalQueue) globalQueue {
+	for _, text := range []*string{
+		&queue.StateDir, &queue.Instance, &queue.Machine, &queue.ConfigPath, &queue.ProjectDir, &queue.Error,
+	} {
+		*text = terminalText(*text)
+	}
+	for i := range queue.Runs {
+		run := &queue.Runs[i]
+		run.Title, run.Phase, run.Workflow = globalCell(run.Title), globalCell(run.Phase), globalCell(run.Workflow)
+	}
+	for i := range queue.Rows {
+		row := &queue.Rows[i]
+		row.Title, row.Reason = terminalText(row.Title), terminalText(row.Reason)
+		for j := range row.Blockers {
+			row.Blockers[j].Title = terminalText(row.Blockers[j].Title)
+		}
+	}
+	return queue
 }
 
 // queuesOfCurrentProject keeps the queues whose daemon loaded this project's

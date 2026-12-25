@@ -88,8 +88,9 @@ examples:
   lambe run --config ./lambe.yaml
   lambe run --config ./lambe.yaml ./workflows/REVIEW.md
 `},
-	{"global", "show queues from local Lambe instances", `usage:
+	{"global", "show queues from Lambe instances here and on other hosts", `usage:
   lambe global [--json] [--project] [--state-dir DIR ...]
+  lambe global [--json] [--state-dir DIR ...] --all-hosts | --host NAME ... [--timeout DURATION] [--config FILE]
 
 Read active work from live snapshots and ready or blocked tasks from the
 state API under the selected state directories. Instances without a live
@@ -98,13 +99,25 @@ state API still show active work. This is the machine-wide view;
 .lambe/config.yaml. JSON queues carry config_path and, for
 project-level configs, project_dir.
 
+Other hosts are read only on request. --all-hosts and --host run each
+configured host's own 'lambe global' over its ssh or rex transport, so no
+credentials leave a host. Their queues follow the local ones in config order.
+A host that cannot be read is one unavailable row and the exit code stays 0.
+The config file is read only with these two flags.
+
 flags:
-  --json          emit queues as JSON
-  --project       only queues of the project that holds the current directory
-  --state-dir DIR search this state directory (repeatable, defaults to the current state directory)
+  --json              emit queues as JSON
+  --project           only queues of the project that holds the current directory (this machine only)
+  --state-dir DIR     search this state directory on this machine (repeatable, defaults to the current state directory)
+  --all-hosts         also query every host in the config's hosts list
+  --host NAME         also query this configured host (repeatable)
+  --timeout DURATION  longest wait for each host (default 10s)
+  --config FILE       ` + configFlagHelp + `
 
 examples:
   lambe global
+  lambe global --all-hosts
+  lambe global --host studio --timeout 20s --json
   lambe global --state-dir ~/.local/state/lambe --state-dir ~/work/queue-state
 `},
 	{"status", "print the morning report", `usage:

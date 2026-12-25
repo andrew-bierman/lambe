@@ -46,7 +46,8 @@ and [shared-store operation across machines](MULTI-MACHINE.md).
 ### One view across queues
 
 For a shared queue, one instance's queue view already spans its named
-workflows. For independent queues on one machine, run `lambe global`.
+workflows. For independent queues on one machine, run `lambe global`;
+for several machines see [Queues on other hosts](#queues-on-other-hosts).
 It groups active runs and queued tasks by supervisor instance and state
 directory. Enable `stateapi.enable` on a daemon to include its cached ready
 and blocked tasks. Active runs remain visible when queue readiness is
@@ -62,6 +63,51 @@ holds the current directory.
 `lambe global --json` emits those groups with readiness in `rows` and active
 work in `runs` when present. `lambe tui` connects to one instance at a time.
 See [state API discovery](api/state-api.md#discovery).
+
+### Queues on other hosts
+
+`lambe global` reads only this machine unless you ask for more. List the other
+machines under `hosts` in the config, then name them on the command line:
+
+```yaml
+hosts:
+  - name: studio
+    transport: ssh            # or rex
+    target: me@studio.local   # default: the name
+  - name: mini
+    transport: rex
+    state_dirs: ["~/.local/state/lambe", "~/work/queue-state"]
+    lambe: ~/bin/lambe        # default: lambe on the login PATH
+```
+
+```sh
+lambe global --all-hosts                  # this machine and every host
+lambe global --host studio --timeout 20s  # this machine and one host
+```
+
+Lambe runs each host's own `lambe global --json` over the transport. State API
+tokens and loopback ports stay on their host, and a queried host never queries
+others. SSH must work without a prompt (`ssh -o BatchMode=yes TARGET true`).
+The command runs under `sh -lc`, which reads `/etc/profile` and `~/.profile`
+but not zsh or bash startup files; set `lambe` to a path if the binary is not
+found. `state_dirs` belong to the remote machine, and `~/` is its home. The
+`--state-dir` flag affects only this machine, and `--project` cannot be combined
+with other hosts.
+
+Local queues print first, then each host's in config order, with the configured
+name in the HOST column. Hosts are read at the same time, up to 16 at once, and
+each has `--timeout` (default 10s) to answer. A host that is offline, slow, or
+has no usable `lambe` becomes one `unavailable` row with the reason. The other
+queues still print, and the exit code is still 0. Scripts that need every host
+should check for `error_kind` in the JSON. A reachable host with no live
+instances adds nothing.
+
+Queues are not deduplicated across hosts: `lambe global --json` carries no
+identity that proves two daemons are the same one. If two entries point at one
+machine, or an entry points at this one, its queues appear once per entry.
+
+A Rex host that times out can keep a small private directory under
+`~/.cache/lambe/remote`, because cleanup gets only two more seconds.
 
 ### Hundreds of repos
 

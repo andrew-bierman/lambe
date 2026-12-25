@@ -51,6 +51,7 @@ lambe run
 | `internal/gate` | Verified completion: gate definitions from formula TOML, the three-valued evaluator, escalation counters, tracker writeback. |
 | `internal/daemon` | Assembles everything: the instance lock, startup recovery of orphaned process groups, the tick loop, claim heartbeats, the live-run registry, status snapshots, orphan-claim handling. |
 | `internal/httpstate`, `internal/stateapi` | The opt-in, bearer-guarded read-only state API (server and Go client). Wire contract: [api/state-api.md](api/state-api.md). |
+| `internal/hostqueue` | Reads other hosts' queues for `lambe global` by running their own `lambe` over `internal/remote`. |
 | `internal/mcp` | MCP server over stdio exposing supervised runs as tool calls. It never owns run state; it proxies into the daemon's control stack. |
 | `internal/surface/tui`, `internal/surface/rex` | Terminal dashboard and Rex integration. Read-only views over the same snapshots. |
 | `internal/testchild`, `internal/testdolt` | Test helpers: a re-exec fake agent and an isolated Dolt server for multi-host tests. |
