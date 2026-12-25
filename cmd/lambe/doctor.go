@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -167,13 +168,16 @@ func diagnose(ctx context.Context, e doctorEnv, configFile string) []checkResult
 	}
 	add("config", statusOK, fmt.Sprintf("%s (harness %s)", path, cmpOr(cfg.Harness, "pi")), "")
 
-	rs = append(rs, checkWorkflow(cfg))
-	rs = append(rs, checkTracker(ctx, cfg)...)
-	if len(cfg.Trackers) != 0 && cfg.Trackers[0].Type != "command" {
+	stores := cfg.Stores(os.Hostname)
+	rs = append(rs, checkStores(stores, func(store *config.Config) []checkResult {
+		return append([]checkResult{checkWorkflow(store)}, checkTracker(ctx, store)...)
+	})...)
+	// Every Beads store uses the same bd, and one probe shows its latency.
+	if i := slices.IndexFunc(stores, usesBeads); i >= 0 {
 		bdResult := checkBD(ctx, e)
 		rs = append(rs, bdResult)
 		if bdResult.Status == statusOK {
-			rs = append(rs, checkBDLatency(ctx, e, cfg)...)
+			rs = append(rs, checkBDLatency(ctx, e, stores[i])...)
 		}
 	}
 	if len(cfg.WakeCommand) != 0 {
@@ -187,9 +191,11 @@ func diagnose(ctx context.Context, e doctorEnv, configFile string) []checkResult
 	rs = append(rs, checkHarness(cfg))
 	rs = append(rs, checkIdentity(e, cfg))
 	rs = append(rs, checkDaemon(e, cfg)...)
-	rs = append(rs, checkOrphanClaims(e, cfg)...)
+	rs = append(rs, checkOrphanClaims(e, stores)...)
 	rs = append(rs, checkService(ctx, e, path, cfg))
-	rs = append(rs, checkStateAPI(ctx, e, cfg))
+	rs = append(rs, checkStores(openStores(e, cfg, stores), func(store *config.Config) []checkResult {
+		return []checkResult{checkStateAPI(ctx, e, store)}
+	})...)
 	rs = append(rs, checkRex(ctx, e))
 	return rs
 }
@@ -217,10 +223,11 @@ func checkIdentity(e doctorEnv, cfg *config.Config) checkResult {
 		r.Fix = "set a distinct `machine:` (or LAMBE_MACHINE) in the config on every host"
 	}
 	var id string
-	if len(cfg.Trackers) != 0 && cfg.Trackers[0].Type != "command" {
+	stores := cfg.Stores(host)
+	if slices.ContainsFunc(stores, usesBeads) {
 		id = beadsNodeID(e)
 	}
-	if id != "" && sharedServer(cfg) {
+	if id != "" && slices.ContainsFunc(stores, sharedServer) {
 		warns = append(warns, fmt.Sprintf("bd node_id %q is set but the tracker uses a shared server: hosts are one replica, and a per-host node_id makes `bd reclaim` skip other hosts' leases", id))
 		r.Fix = strings.TrimSpace(r.Fix + " Unset node_id (BEADS_NODE_ID, ~/.config/bd/config.yaml) or use one value on every host.")
 	}
@@ -505,8 +512,8 @@ func checkDaemon(e doctorEnv, cfg *config.Config) []checkResult {
 			p.Detail += fmt.Sprintf("; past the %s stall threshold", stall)
 		}
 	}
-	rs = append(rs, p)
-	return append(rs, checkLoop(e, cfg, snap))
+	rs = append(rs, p, checkLoop(e, cfg, snap))
+	return append(rs, checkStoreStates(snap)...)
 }
 
 // checkLoop reads the loop heartbeat the daemon stamps on every cycle. A
@@ -657,15 +664,23 @@ func checkRex(ctx context.Context, e doctorEnv) checkResult {
 // checkOrphanClaims warns about recorded claims that recovery cannot resume.
 // It reads checkpoints only, so it costs no tracker call; it reports nothing
 // when there are none.
-func checkOrphanClaims(e doctorEnv, cfg *config.Config) []checkResult {
-	claims, err := symphony.ScanOrphanClaims(daemon.CheckpointDir(e.stateDir, cfg))
-	if err != nil || len(claims) == 0 {
-		return nil
+func checkOrphanClaims(e doctorEnv, stores []*config.Config) []checkResult {
+	var rs []checkResult
+	for _, cfg := range stores {
+		claims, err := symphony.ScanOrphanClaims(daemon.CheckpointDir(e.stateDir, cfg))
+		if err != nil || len(claims) == 0 {
+			continue
+		}
+		prefix, flag := "", ""
+		if len(stores) > 1 {
+			prefix, flag = cfg.Store+": ", " --store "+cfg.Store
+		}
+		rs = append(rs, checkResult{
+			Name:   "claims",
+			Status: statusWarn,
+			Detail: prefix + fmt.Sprintf("%d orphaned claim(s) with no continuation state; the oldest is %s (%s)", len(claims), claims[0].Issue, e.now().Sub(claims[0].Since).Round(time.Minute)),
+			Fix:    fmt.Sprintf("review with `lambe claims list%s`; release each with `lambe claims release%s ISSUE` once its agent is confirmed gone", flag, flag),
+		})
 	}
-	return []checkResult{{
-		Name:   "claims",
-		Status: statusWarn,
-		Detail: fmt.Sprintf("%d orphaned claim(s) with no continuation state; the oldest is %s (%s)", len(claims), claims[0].Issue, e.now().Sub(claims[0].Since).Round(time.Minute)),
-		Fix:    "review with `lambe claims list`; release each with `lambe claims release ISSUE` once its agent is confirmed gone",
-	}}
+	return rs
 }

@@ -49,7 +49,7 @@ func TestBareLiveViewUsesInitializedTrackerNamespace(t *testing.T) {
 	if err := runInit([]string{"-non-interactive"}, strings.NewReader(""), &out); err != nil {
 		t.Fatal(err)
 	}
-	cfg, _, err := parseCommon(nil)
+	cfg, _, err := loadConfig("")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestLogsJSONReportsDaemonLivenessAndMachine(t *testing.T) {
 	if err := runInit([]string{"-non-interactive"}, strings.NewReader(""), &out); err != nil {
 		t.Fatal(err)
 	}
-	cfg, _, err := parseCommon(nil)
+	cfg, _, err := loadConfig("")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestLogsIssueReadsArchivedRunsAndDedupes(t *testing.T) {
 	if err := runInit([]string{"-non-interactive"}, strings.NewReader(""), &out); err != nil {
 		t.Fatal(err)
 	}
-	cfg, _, err := parseCommon(nil)
+	cfg, _, err := loadConfig("")
 	if err != nil {
 		t.Fatal(err)
 	}

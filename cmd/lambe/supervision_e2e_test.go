@@ -31,6 +31,7 @@ var (
 	lambeBin  string
 	agentBin  string
 	piBin     string
+	cliBin    string
 	buildErr  error
 )
 
@@ -46,8 +47,12 @@ func buildBinaries(t *testing.T) {
 		lambeBin = filepath.Join(dir, "lambe")
 		agentBin = filepath.Join(dir, "fakeagent")
 		piBin = filepath.Join(dir, "fakepi")
+		cliBin = filepath.Join(dir, "fakecli")
 		for out, pkg := range map[string]string{
-			lambeBin: "./cmd/lambe", agentBin: "./internal/harness/acp/fakeagent", piBin: "./internal/harness/pi/fakepi",
+			lambeBin: "./cmd/lambe",
+			agentBin: "./internal/harness/acp/fakeagent",
+			piBin:    "./internal/harness/pi/fakepi",
+			cliBin:   "./internal/harness/clistream/fakecli",
 		} {
 			cmd := exec.Command("go", "build", "-o", out, pkg) // #nosec G204 -- fixed in-tree packages
 			cmd.Dir = "../.."
@@ -77,6 +82,8 @@ type supervisionRig struct {
 type rigOptions struct {
 	// harness is "acp" (the default) or "pi", each backed by its in-tree fake.
 	harness string
+	// harnessConfig, when set, supplies the harness section instead.
+	harnessConfig func() string
 	// gate is the shell completion gate.
 	gate string
 	// workflow is the WORKFLOW.md content; empty uses a one-line prompt.
@@ -103,6 +110,14 @@ const defaultSupervisor = `  tick_seconds: 1
 func newSupervisionRig(t *testing.T, gate string, extraEnv ...string) *supervisionRig {
 	t.Helper()
 	return newRig(t, rigOptions{gate: gate, env: extraEnv})
+}
+
+// newHarnessRig is newSupervisionRig with the harness section of the config
+// supplied by the test. It is a function because the fake agents' paths are
+// known only once they are built.
+func newHarnessRig(t *testing.T, harnessConfig func() string, gate string, extraEnv ...string) *supervisionRig {
+	t.Helper()
+	return newRig(t, rigOptions{harnessConfig: harnessConfig, gate: gate, env: extraEnv})
 }
 
 // newRig builds one deployment; see rigOptions.
@@ -153,6 +168,9 @@ func newRig(t *testing.T, opts rigOptions) *supervisionRig {
 	harness := fmt.Sprintf("harness: acp\nacp:\n  command: [%q, e2e]\n", agentBin)
 	if opts.harness == "pi" {
 		harness = fmt.Sprintf("harness: fakepi\nharnesses:\n  - name: fakepi\n    driver: pi\n    command: [%q]\n", piBin)
+	}
+	if opts.harnessConfig != nil {
+		harness = opts.harnessConfig()
 	}
 	if opts.machine != "" {
 		harness += fmt.Sprintf("machine: %q\n", opts.machine)

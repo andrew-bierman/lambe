@@ -20,6 +20,7 @@ import (
 	"github.com/andrew-bierman/lambe/internal/gate"
 	"github.com/andrew-bierman/lambe/internal/harness"
 	acpdrv "github.com/andrew-bierman/lambe/internal/harness/acp"
+	"github.com/andrew-bierman/lambe/internal/harness/clistream"
 	"github.com/andrew-bierman/lambe/internal/logging"
 	"github.com/andrew-bierman/lambe/internal/symphony"
 	"github.com/andrew-bierman/lambe/internal/tracker"
@@ -530,6 +531,9 @@ func TestHarnessCommandSelection(t *testing.T) {
 		{"pi", config.Config{Harness: "pi"}, []string{"pi"}},
 		{"codex", config.Config{Harness: "codex"}, []string{"codex-acp"}},
 		{"codex-app-server", config.Config{Harness: "codex-app-server"}, []string{"codex", "app-server"}},
+		{"claude", config.Config{Harness: "claude"}, []string{"claude"}},
+		{"agy", config.Config{Harness: "agy"}, []string{"agy"}},
+		{"profile command", config.Config{Harness: "careful", HarnessProfiles: map[string]config.HarnessProfile{"careful": {Driver: "claude", Command: []string{"claude", "--permission-mode", "auto"}}}}, []string{"claude", "--permission-mode", "auto"}},
 		{"gemini", config.Config{Harness: "acp", ACP: config.ACP{Agent: "gemini"}}, []string{"gemini", "--acp"}},
 		{"custom", config.Config{Harness: "acp", ACP: config.ACP{Command: []string{"my-agent", "argument with spaces"}}}, []string{"my-agent", "argument with spaces"}},
 	} {
@@ -923,5 +927,11 @@ func TestDefaultWireAppliesAttemptCap(t *testing.T) {
 				t.Errorf("attempt cap = %d, want %d", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestMissingStreamConversationIsReplaceable(t *testing.T) {
+	if !threadUnavailable(fmt.Errorf("start: %w", clistream.ErrSessionUnavailable)) {
+		t.Fatal("a deleted claude or agy conversation would block its task forever")
 	}
 }

@@ -127,6 +127,13 @@ func (m *Model) renderHeader() string {
 		segs = append(segs, fitSegment{on(dimStyle).Render("demo"), 4})
 	}
 	segs = append(segs, counts...)
+	if m.combined() {
+		style := dimStyle
+		if m.storeTrouble() != "" {
+			style = retryStyle
+		}
+		segs = append(segs, fitSegment{on(style).Render(m.storesLabel()), 3})
+	}
 	if m.readinessErr != nil && !m.showHistory {
 		segs = append(segs, fitSegment{on(retryStyle).Render("Queue unavailable"), 6})
 	}

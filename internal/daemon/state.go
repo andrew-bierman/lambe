@@ -513,6 +513,9 @@ func newStateAPIToken() (string, error) {
 type stateAPISurface struct {
 	server     *httpstate.Server
 	descriptor string
+	// unregister removes a multiplexed store's routes from the shared
+	// listener; nil when the surface owns its server.
+	unregister func()
 	// once makes shutdown idempotent: Run registers a deferred teardown
 	// for its startup-failure returns and the graceful path calls this
 	// again; the Once collapses them into one execution.
@@ -534,6 +537,9 @@ func (s *stateAPISurface) shutdown(ctx context.Context, log *slog.Logger) {
 			if err := os.Remove(s.descriptor); err != nil && !errors.Is(err, os.ErrNotExist) {
 				log.Warn("stateapi descriptor removal failed", "path", s.descriptor, "error", err)
 			}
+		}
+		if s.unregister != nil {
+			s.unregister()
 		}
 		if s.server != nil {
 			if err := s.server.Shutdown(ctx); err != nil {

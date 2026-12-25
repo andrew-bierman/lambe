@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 )
@@ -50,6 +51,10 @@ var ErrQueueWait = errors.New("bd call waited too long for a free subprocess slo
 type Limits struct {
 	// MaxConcurrent caps simultaneous bd subprocesses.
 	MaxConcurrent int
+	// MaxPerStore caps simultaneous bd subprocesses in one tracker
+	// directory, so a hung or slow store cannot take every slot from the
+	// others. Zero applies only MaxConcurrent.
+	MaxPerStore int
 	// Timeout bounds one read or heartbeat subprocess run (not its queue
 	// wait). Zero means DefaultCommandTimeout.
 	Timeout time.Duration
@@ -72,7 +77,7 @@ func SetLimits(l Limits) {
 	limitsMu.Lock()
 	limits = l
 	limitsMu.Unlock()
-	bdGate.setMax(l.maxConcurrent())
+	bdGate.setMax(l.maxConcurrent(), l.MaxPerStore)
 }
 
 func currentLimits() Limits {
@@ -141,21 +146,27 @@ func CallCounts() map[string]uint64 {
 }
 
 // gate is a counting semaphore whose waiters are served by lane priority,
-// first come first served within a lane.
+// first come first served within a lane. Waiters of a store that already
+// fills its per-store share are passed over, not blocked on.
 type gate struct {
-	mu     sync.Mutex
-	max    int
-	active int
-	queues [laneCount][]*waiter
+	mu       sync.Mutex
+	max      int
+	perStore int // zero means no per-store cap
+	active   int
+	stores   map[string]int
+	queues   [laneCount][]*waiter
 }
 
-type waiter struct{ granted chan struct{} }
+type waiter struct {
+	store   string
+	granted chan struct{}
+}
 
-func newGate(slots int) *gate { return &gate{max: slots} }
+func newGate(slots int) *gate { return &gate{max: slots, stores: map[string]int{}} }
 
-func (g *gate) setMax(n int) {
+func (g *gate) setMax(n, perStore int) {
 	g.mu.Lock()
-	g.max = n
+	g.max, g.perStore = n, perStore
 	g.grantLocked()
 	g.mu.Unlock()
 }
@@ -164,9 +175,13 @@ func (g *gate) setMax(n int) {
 func (g *gate) grantLocked() {
 	for g.active < g.max {
 		var next *waiter
-		for lane := range g.queues {
-			if q := g.queues[lane]; len(q) > 0 {
-				next, g.queues[lane] = q[0], q[1:]
+		for lane, q := range g.queues {
+			i := slices.IndexFunc(q, func(w *waiter) bool {
+				return g.perStore <= 0 || g.stores[w.store] < g.perStore
+			})
+			if i >= 0 {
+				next = q[i]
+				g.queues[lane] = slices.Delete(q, i, i+1)
 				break
 			}
 		}
@@ -174,21 +189,25 @@ func (g *gate) grantLocked() {
 			return
 		}
 		g.active++
+		g.stores[next.store]++
 		close(next.granted)
 	}
 }
 
-func (g *gate) release() {
+func (g *gate) release(store string) {
 	g.mu.Lock()
 	g.active--
+	if g.stores[store]--; g.stores[store] <= 0 {
+		delete(g.stores, store)
+	}
 	g.grantLocked()
 	g.mu.Unlock()
 }
 
-// acquire blocks for a slot in lane until ctx ends or maxWait elapses. The
-// returned func releases the slot.
-func (g *gate) acquire(ctx context.Context, lane Lane, maxWait time.Duration) (func(), error) {
-	w := &waiter{granted: make(chan struct{})}
+// acquire blocks for a slot in lane, on behalf of store, until ctx ends or
+// maxWait elapses. The returned func releases the slot.
+func (g *gate) acquire(ctx context.Context, lane Lane, store string, maxWait time.Duration) (func(), error) {
+	w := &waiter{store: store, granted: make(chan struct{})}
 	g.mu.Lock()
 	g.queues[lane] = append(g.queues[lane], w)
 	g.grantLocked()
@@ -199,7 +218,7 @@ func (g *gate) acquire(ctx context.Context, lane Lane, maxWait time.Duration) (f
 	var cause error
 	select {
 	case <-w.granted:
-		return g.release, nil
+		return func() { g.release(store) }, nil
 	case <-ctx.Done():
 		cause = ctx.Err()
 	case <-timer.C:
@@ -216,6 +235,6 @@ func (g *gate) acquire(ctx context.Context, lane Lane, maxWait time.Duration) (f
 	}
 	g.mu.Unlock()
 	// Granted in the instant before we could dequeue: give the slot back.
-	g.release()
+	g.release(store)
 	return nil, cause
 }

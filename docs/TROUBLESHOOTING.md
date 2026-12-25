@@ -41,7 +41,8 @@ Valid keys are in the [configuration reference](reference/config.md).
 
 Commands read the Beads tracker at the config's `trackers[0].path`. Run
 `bd init` in that project root, or fix the path (relative paths resolve from
-where you run the command). `lambe doctor` prints the path it tried.
+where you run the command). With `multiplex.enable` every tracker is read, and
+`--store NAME` picks one. `lambe doctor` prints the path it tried.
 
 ## bd missing
 

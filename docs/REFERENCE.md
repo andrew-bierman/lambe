@@ -32,6 +32,29 @@ stdio. Lambe launches `codex app-server` in the task workspace, requests a
 workspace-write sandbox and disables interactive approvals. An unattended
 turn that requests user input fails instead of waiting for a response.
 
+Select `harness: claude` for Claude Code or `harness: agy` for the Antigravity
+CLI. Lambe starts the CLI in the task workspace in its stream-json mode and
+keeps it open for the whole session. Sign in with the CLI itself first.
+
+Lambe adds no permission flags. The CLI's own settings decide what the agent
+may do, and a tool call that would need approval is denied because nobody is
+there to answer. Claude Code asks before most shell commands and edits by
+default, so an unattended task usually needs a wider policy. Set one in the
+CLI's settings or in a profile:
+
+```yaml
+harness: claude-auto
+harnesses:
+  - name: claude-auto
+    driver: claude
+    command: [claude, --permission-mode, auto]
+```
+
+Lambe appends the protocol and session flags to a custom `claude` or `agy`
+command. Leave out `--print`, `--input-format`, `--output-format`, `--resume`,
+`--session-id` and `--conversation`. Denied Claude Code calls appear in the run
+log as `permission auto-denied`.
+
 Other ACP agents can use a known agent name or an explicit argv:
 
 ```yaml
@@ -66,7 +89,8 @@ git:
   email: lambe-agent@example.com
 ```
 
-Each profile uses the `pi`, `codex`, `acp`, or `codex-app-server` driver. Omit `command` to
+Each profile uses the `pi`, `codex`, `acp`, `codex-app-server`, `claude`, or `agy`
+driver. Omit `command` to
 use the driver's default executable. A custom Pi command receives Lambe's
 RPC mode and session flags before extra arguments. A custom ACP command must
 speak ACP over stdin and stdout. Relative executable paths containing a slash
@@ -193,6 +217,13 @@ filtering available while disabling workspace, queue, and clipboard actions.
 The input limit is 4 MiB and 1,000 run and history entries combined.
 
 Pass the same `-config FILE` to these commands when using a custom configuration.
+
+When one daemon supervises [many stores](OPERATIONS.md#many-stores), these
+commands show all of them and name issues `STORE/ISSUE`; `--store NAME` narrows
+them to one store with plain issue IDs. The JSON snapshot then has a `Stores`
+list with each store's `Name`, `Instance`, `Path`, `State` (`starting`, `down`,
+`failing`, `idle`, `active` or `waiting`), `Active` run count, `Error` and
+`ScannedAt`.
 
 ### Shell completions
 
@@ -405,6 +436,9 @@ evaluation, and gate evaluation have separate control deadlines (half the silenc
 timeout, with a one-minute minimum). Tracker subprocesses also have a one-minute
 per-command bound. A gate timeout retries the gate on the same settled output;
 it does not consume another agent attempt.
+
+To supervise several trackers from one daemon, set `multiplex.enable`; see
+[many stores](OPERATIONS.md#many-stores).
 
 ## Keeping the daemon running
 

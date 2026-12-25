@@ -18,6 +18,7 @@ import (
 func runEnqueue(args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("lambe enqueue", flag.ContinueOnError)
 	cfgPath := flags.String("config", "", configFlagHelp)
+	store := storeFlag(flags)
 	name := flags.String("workflow", "", "named workflow to run")
 	apply := flags.Bool("apply", false, "add the workflow label to the task")
 	asJSON := flags.Bool("json", false, "print the preview or result as JSON")
@@ -40,6 +41,9 @@ func runEnqueue(args []string, out io.Writer) error {
 	}
 	cfg, err := config.Load(config.Options{File: path})
 	if err != nil {
+		return err
+	}
+	if cfg, err = requireStore(cfg, *store); err != nil {
 		return err
 	}
 	if err := requireLocalTracker(cfg); err != nil {

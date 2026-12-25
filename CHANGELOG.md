@@ -9,12 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- One daemon can supervise many independent task stores: set `multiplex.enable` to run every entry in `trackers`. Stores keep separate locks, actors, claims, checkpoints and workspaces, a broken store is retried while the others run, `multiplex.max_workers` caps agents across all of them, and quiet embedded Beads stores start no subprocess. See [Many stores](docs/OPERATIONS.md#many-stores), including what to drain before enabling it on existing stores.
+- `--store NAME` on `status`, `logs`, `tui`, `claims`, `enqueue` and `mcp` selects one store. Without it, `status`, `logs` and `tui` cover all stores, and `lambe doctor` checks each one.
+- `lambe run` warns when several trackers are configured but only the first is supervised.
+- Added `claude` (Claude Code) and `agy` (Antigravity) as built-in harnesses. Both run over the CLI's own stream-json mode with resumable sessions, steering, abort, usage stats, the silence and max-run watchdogs, and provider-limit detection. Select one with `harness:`, `workflows[].harness`, or a `harnesses[].driver` profile.
 - Added [ROADMAP.md](ROADMAP.md) summarizing shipped capabilities, upcoming milestones, and open decisions.
 - Expanded `scripts/e2e` and the `E2E` GitHub Actions workflow (now running with pinned `bd` and `LAMBE_TEST_BD=1`) to codify the QA walkthrough flows: `scripts/install.sh` resolution and API-blocked fallback, first run without and with a real Beads tracker (`init`, `doctor`, `enqueue`, `run`, `status`, `global`, `logs`, lock contention exit code 3, clean `SIGTERM`), `config`/`state-dir`, CLI exit-code matrix, README snapshot TUI in a real PTY, and `lambe mcp` handshake.
 
 ### Changed
 
 - A tracker path outside any git repository now uses only its own `.beads`. `bd` searches parent directories, so a path without a database silently read and wrote a parent's tracker, such as `~/.beads`. Point the config at the parent, or export `BEADS_DIR`, to share one on purpose. Git repositories, linked worktrees, and `.beads/redirect` work as before.
+- `lambe status` no longer reads queue readiness, which it never printed, so it makes fewer tracker calls.
 
 ### Fixed
 

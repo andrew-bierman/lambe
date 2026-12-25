@@ -40,6 +40,10 @@ func BearerAuth(token, host string) func(http.Handler) http.Handler {
 	}
 }
 
+// RequestToken returns the bearer token a request presents, or "". It does not
+// verify anything; BearerAuth does.
+func RequestToken(r *http.Request) string { return bearerToken(r.Header.Get("Authorization")) }
+
 // bearerToken extracts the credentials from a Bearer Authorization header.
 // Anything else — a missing header, another scheme, empty credentials —
 // yields the empty string, so every malformed shape is rejected through

@@ -28,13 +28,25 @@ lambe run
       tracker.Dispatchable()          Beads: ready, unclaimed, unblocked issues
         -> claim (lease, actor)       fenced by the Beads claim
         -> workspace + 4 hooks        sanitized per-issue directory
-        -> harness.Run()              Pi / ACP agent, typed event stream
+        -> harness.Run()              agent process, typed event stream
              watchdog: silence timeout -> probe -> kill ladder
         -> agent says done
         -> gate.Evaluate()            shell / gh:run / gh:pr -> green | red | error
              green: close the issue    red: record rejection, retry
       heartbeat claims, reconcile, retry queue (10s * 2^n)
   surfaces read the same state: status, logs/tui, MCP, Rex, HTTP state API
+```
+
+With `multiplex.enable`, `daemon.Mux` runs one such daemon per task store in a
+single process. It replaces their tick loops with one scheduler, which scans a
+store when it is busy, due, or its database changed, and it shares one worker
+budget and one state API listener between them.
+
+```
+lambe run
+  Mux  (combined lock, signals, scheduler, worker budget, combined snapshot)
+    store api: daemon with its own lock, actor, claims, checkpoints, workspaces
+    store web: ...
 ```
 
 ## Package map
@@ -47,7 +59,7 @@ lambe run
 | `internal/proc` | Process supervision primitives: spawn in its own process group, LF-strict JSONL frame reader, the SIGTERM -> grace -> SIGKILL ladder, the silence/max-run watchdog, process identity on macOS and Linux. |
 | `internal/tracker` | Typed interface to Beads through the `bd` binary (hub, repo and in-repo layouts): dispatchable work, claims and leases, wake timers, attempt and session records. |
 | `internal/symphony` | The Symphony-conformant core: WORKFLOW.md loader with hot reload, workspaces and hooks, strict prompt rendering, retry queue, reconciliation, checkpoints, the orchestration loop. Owns WORKFLOW.md semantics. |
-| `internal/harness` | The backend-agnostic agent contract (`driver.go`) and its drivers: `pi` (RPC) and `acp` (Agent Client Protocol, including Codex). |
+| `internal/harness` | The backend-agnostic agent contract (`driver.go`) and its drivers: `pi` (RPC), `acp` (Agent Client Protocol, including Codex), `appserver` (Codex app-server) and `clistream` (Claude Code and Antigravity over stream-json: one engine, one dialect per CLI). |
 | `internal/gate` | Verified completion: gate definitions from formula TOML, the three-valued evaluator, escalation counters, tracker writeback. |
 | `internal/daemon` | Assembles everything: the instance lock, startup recovery of orphaned process groups, the tick loop, claim heartbeats, the live-run registry, status snapshots, orphan-claim handling. |
 | `internal/httpstate`, `internal/stateapi` | The opt-in, bearer-guarded read-only state API (server and Go client). Wire contract: [api/state-api.md](api/state-api.md). |
@@ -73,6 +85,10 @@ lambe run
 - **Surfaces own nothing.** TUI, Rex, MCP and the dashboard render or proxy
   daemon state; none can mutate it except through the same control stack.
 
+- **Stores are isolated, not merged.** A multiplexed daemon composes complete
+  single-store daemons instead of teaching the loop about several trackers, so
+  the loop's guarantees hold per store and a broken store fails alone.
+
 ## Where state lives
 
 | What | Where |
@@ -81,6 +97,7 @@ lambe run
 | Pinned workflow, attempt, turn, thread, retry deadline | Checkpoints under the state directory (`lambe state-dir`) |
 | Per-issue workspaces | `workspace.root`, default under the state directory |
 | Instance lock and live state-API descriptor | State directory (`lambe.lock`, `live/`) |
+| Combined view of a multiplexed daemon | `live/` under the state directory, derived from each store's own snapshot |
 | Config | `~/Library/Application Support/lambe/config.yaml` (macOS), `$XDG_CONFIG_HOME/lambe/config.yaml` or `~/.config/lambe/config.yaml` (Linux) |
 
 ## Contributing a change

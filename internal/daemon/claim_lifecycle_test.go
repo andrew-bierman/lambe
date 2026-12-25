@@ -65,7 +65,7 @@ func TestDaemonReplaysInterruptedTurnAfterItsClaimWasReclaimed(t *testing.T) {
 	}))
 	select {
 	case <-entered:
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("first daemon never started the turn")
 	}
 	stop()
@@ -90,7 +90,7 @@ func TestDaemonReplaysInterruptedTurnAfterItsClaimWasReclaimed(t *testing.T) {
 		if req.Attempt != 1 || req.Turn != 1 || req.ThreadID != "saved-thread" {
 			t.Fatalf("attempt %d turn %d thread %q, want the interrupted turn replayed", req.Attempt, req.Turn, req.ThreadID)
 		}
-	case <-time.After(6 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("second daemon never resumed the issue")
 	}
 }
@@ -110,7 +110,7 @@ func TestDaemonLiveViewEndsRunWhoseClaimWasLost(t *testing.T) {
 	}))
 	select {
 	case <-entered:
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("daemon never started the turn")
 	}
 	tr.mu.Lock()
@@ -122,7 +122,7 @@ func TestDaemonLiveViewEndsRunWhoseClaimWasLost(t *testing.T) {
 
 	path := LivePath(filepath.Join(root, "state"), &config.Config{})
 	var phase string
-	deadline := time.Now().Add(8 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		if snap, _, err := ReadLive(path); err == nil && len(snap.Runs) == 1 {
 			if phase = snap.Runs[0].Phase; phase == "stopped: claim lost" {

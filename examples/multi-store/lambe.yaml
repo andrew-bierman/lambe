@@ -1,0 +1,24 @@
+# One daemon for many independent task stores.
+# Guide: docs/OPERATIONS.md#many-stores
+harness: pi
+
+multiplex:
+  enable: true      # supervise every tracker below, not only the first
+  max_workers: 6    # agents running at once across all stores
+  idle_poll: 5m     # longest a quiet store goes between scans
+
+# Used by every store without its own workflow_path. Leave it out to use
+# WORKFLOW.md in each store's directory.
+# workflow_path: /home/you/.config/lambe/WORKFLOW.md
+
+trackers:
+  - name: api       # names appear in actors, STORE/ISSUE ids and --store
+    type: repo
+    path: /home/you/code/api
+  - name: web
+    type: repo
+    path: /home/you/code/web
+    workflow_path: /home/you/code/web/agents/WORKFLOW.md
+  - name: ops
+    type: repo
+    path: /home/you/code/ops
