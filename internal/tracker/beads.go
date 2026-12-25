@@ -251,6 +251,11 @@ func (b *Beads) Release(ctx context.Context, id string) error {
 		if strings.Contains(exitText(err), "cannot unclaim closed issue") {
 			return fmt.Errorf("release %s: %w: issue is closed: %w", id, ErrNotOwner, err)
 		}
+		// Someone blocked, deferred, or deleted the issue meanwhile. bd only
+		// unclaims running or open work, so retrying can never succeed.
+		if text := exitText(err); strings.Contains(text, "no matching row") || strings.Contains(text, "no issue found") {
+			return fmt.Errorf("release %s: %w: issue was parked or deleted: %w", id, ErrNotOwner, err)
+		}
 		return fmt.Errorf("release %s: %w", id, err)
 	}
 	return nil
