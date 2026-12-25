@@ -60,6 +60,7 @@ gitmoji + conventional commits: `✨ feat: ...`, `🐛 fix: ...`, `📝 docs: ..
 - `internal/mcp` — MCP server surface exposing supervised runs as tool calls
 - `internal/httpstate` — read-only HTTP state API (Symphony §13.7)
 - `internal/surface/rex` — Rex terminal surface (presence detection, OSC status)
+- `internal/surface/termquery` — stops Bubble Tea from querying the terminal at startup
 
 ## Quality bar
 
