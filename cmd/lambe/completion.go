@@ -179,6 +179,10 @@ func zshCompletion(order []string, specs map[string]completionSpec) string {
 	fmt.Fprintf(&b, "  page=\"${words[2]}\"\n  if [[ $CURRENT -gt 3 && %q == *\" $page \"* ]]; then page=\"$page ${words[3]}\"; fi\n", groupWords(order, specs))
 	b.WriteString("  case \"$page\" in\n")
 	for _, name := range order {
+		if name == "help" {
+			b.WriteString("    \"help\")\n      _describe -t commands 'lambe command' commands ;;\n")
+			continue
+		}
 		spec := specs[name]
 		fmt.Fprintf(&b, "    %q)\n", name)
 		if !strings.Contains(name, " ") && len(spec.subs) > 0 {

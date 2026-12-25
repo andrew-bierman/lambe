@@ -99,3 +99,15 @@ for word in "${COMPREPLY[@]}"; do printf '%s\n' "$word"; done
 		}
 	}
 }
+
+// TestCLIZshCompletesHelpTopics checks the generated script's text, because CI
+// has no zsh to run it in.
+func TestCLIZshCompletesHelpTopics(t *testing.T) {
+	t.Parallel()
+	script, err := completionScript("zsh")
+	must(t, err)
+	_, page, _ := strings.Cut(script, "    \"help\")\n")
+	if action, _, _ := strings.Cut(page, ";;"); !strings.Contains(action, "_describe -t commands 'lambe command' commands") {
+		t.Errorf("lambe help completes with %q, want the command list", action)
+	}
+}
