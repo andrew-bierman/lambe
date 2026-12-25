@@ -38,8 +38,8 @@ type KeyInfo struct {
 
 // keyTable lists every key Load reads, in documentation order.
 var keyTable = []KeyInfo{
-	{Path: "harness", Type: "string", Default: "pi", Summary: "Agent backend: `pi`, `codex`, `acp`, `codex-app-server`, or a named harness profile.", kind: kindString},
-	{Path: "harnesses", Type: "list", Summary: "Named harness profiles with `name`, `driver` (`pi`, `codex`, `acp`, or `codex-app-server`), optional `command` argv, and optional `env` entries in `KEY=value` form.", kind: kindList},
+	{Path: "harness", Type: "string", Default: "pi", Summary: "Agent backend: `pi`, `codex`, `acp`, `codex-app-server`, `claude`, `agy`, or a named harness profile.", kind: kindString},
+	{Path: "harnesses", Type: "list", Summary: "Named harness profiles with `name`, `driver` (`pi`, `codex`, `acp`, `codex-app-server`, `claude`, or `agy`), optional `command` argv, and optional `env` entries in `KEY=value` form.", kind: kindList},
 	{Path: "machine", Type: "string", Default: "hostname's first label", Summary: "Dispatch affinity name for this host (`lambe/machine:<name>` labels). Must be distinct per host sharing a tracker.", kind: kindString},
 	{Path: "actor", Type: "string", Default: "`lambe@<machine>`", Summary: "Tracker identity stamped on claims and heartbeats. Every host sharing one tracker needs a distinct actor; `lambe doctor` prints the resolved value.", kind: kindString},
 	{Path: "workflow_path", Type: "string", Default: "first existing `WORKFLOW.md` candidate", Summary: "Explicit location of the default `WORKFLOW.md`. Relative paths are not resolved against the config file.", kind: kindString},

@@ -53,13 +53,13 @@ func loadHarnessProfiles(k *koanf.Koanf, configFile string) (map[string]HarnessP
 		driver, driverOK := item.Get("driver").(string)
 		if !nameOK || strings.TrimSpace(name) == "" || strings.ContainsFunc(name, unicode.IsSpace) ||
 			strings.ContainsFunc(name, unicode.IsControl) || validHarness(name) {
-			return nil, fmt.Errorf("harnesses[%d].name must be a non-empty name distinct from pi, codex, acp, and codex-app-server", i)
+			return nil, fmt.Errorf("harnesses[%d].name must be a non-empty name distinct from pi, codex, acp, codex-app-server, claude, and agy", i)
 		}
 		if _, exists := out[name]; exists {
 			return nil, fmt.Errorf("duplicate harness profile %q", name)
 		}
 		if !driverOK || !validHarness(driver) {
-			return nil, fmt.Errorf("harness %q: driver must be pi, codex, acp, or codex-app-server", name)
+			return nil, fmt.Errorf("harness %q: driver must be pi, codex, acp, codex-app-server, claude, or agy", name)
 		}
 		p := HarnessProfile{Driver: driver}
 		if raw := item.Get("command"); raw != nil {

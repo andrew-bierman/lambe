@@ -366,11 +366,24 @@ instead of silently using a default. Two knobs deserve a note here:
 ## Stalls and quiet tool calls
 
 `supervisor.silence_timeout` (default 10m) is how long an agent may emit
-nothing. A silent agent is probed (Pi) or killed (ACP) and the attempt is
+nothing. A silent agent is probed (Pi) or killed (every other harness) and the attempt is
 retried after the failure backoff (10s, doubling). A tool call that is still
 running does not count as silence, so a long build or test run is never
 mistaken for a stall; `supervisor.turn_timeout` (default 1h) still bounds the
 whole turn, tool calls included.
+
+## Provider limits with Claude Code and Antigravity
+
+A turn that fails on a provider limit is put back to wait without using up an
+attempt. Lambe reads Claude Code's structured fields first: the HTTP status,
+the error category, and the reset time of the rejected usage window. Error text
+is a fallback, and the only signal `agy` gives. Without a reset time Lambe
+waits 15 minutes. What the agent writes in its own messages is never treated
+as a limit.
+
+Both CLIs retry short limits themselves before they report one. `agy` does so
+without printing anything, so keep `supervisor.silence_timeout` above five
+minutes when you use it.
 
 ## Needs-human
 
