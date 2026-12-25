@@ -197,6 +197,26 @@ func TestSpawnReturnsFast(t *testing.T) {
 	}
 }
 
+// renamingControl creates issues under an id of its own, like a tracker that
+// adds its prefix.
+type renamingControl struct{ *fakeControl }
+
+func (r renamingControl) RunStatus(ctx context.Context, handle RunHandle) (RunStatus, error) {
+	st, err := r.fakeControl.RunStatus(ctx, handle)
+	st.IssueID = "q-iss-1"
+	return st, err
+}
+
+// TestSpawnReportsTheTrackersIssue: the result names the issue that exists, not
+// the id the caller asked for.
+func TestSpawnReportsTheTrackersIssue(t *testing.T) {
+	s := New(renamingControl{newFakeControl()}, Options{})
+	_, out, err := s.spawn(t.Context(), nil, spawnArgs{IssueID: "iss-1", Prompt: "p"})
+	if err != nil || out.IssueID != "q-iss-1" {
+		t.Errorf("spawn = %+v, %v; want issue q-iss-1", out, err)
+	}
+}
+
 // TestSpawnStatusErrorReportsPending: when the run registers successfully
 // but the immediate status read fails, lambe_spawn still succeeds and
 // reports the run as pending.
