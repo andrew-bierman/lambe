@@ -698,8 +698,10 @@ def handle_put_attempt(conn: sqlite3.Connection, params: dict) -> dict:
             INSERT INTO lambe_attempts(session_id, number, pgid, process_identity, wake_at)
             VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(session_id, number) DO UPDATE SET
-                pgid=excluded.pgid,
-                process_identity=excluded.process_identity,
+                -- Lambe re-records a resumed attempt without a process group;
+                -- the agent already recorded is still the one to recover.
+                pgid=CASE WHEN excluded.pgid > 0 THEN excluded.pgid ELSE pgid END,
+                process_identity=CASE WHEN excluded.pgid > 0 THEN excluded.process_identity ELSE process_identity END,
                 wake_at=excluded.wake_at
             """,
             (
