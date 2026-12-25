@@ -3,6 +3,7 @@ package gate_test
 import (
 	"errors"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/andrew-bierman/lambe/internal/gate"
@@ -54,5 +55,25 @@ func TestBdNeedsHumanLeavesOthersIssuesAlone(t *testing.T) {
 		if got, err := hub.IssueStatus(t.Context(), id); err != nil || got != tc.want {
 			t.Errorf("%s: status %s, %v, want %s", tc.name, got, err, tc.want)
 		}
+	}
+}
+
+func TestBdCommentMayStartWithADash(t *testing.T) {
+	if os.Getenv("LAMBE_TEST_BD") != "1" {
+		t.Skip("set LAMBE_TEST_BD=1 to run the bd integration test")
+	}
+	dir := t.TempDir()
+	runBd(t, dir, "init")
+	hub, err := gate.NewBdHub("", dir, "lambe-integration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := bdCreateIssue(t, dir, "commented")
+	const body = "--- FAIL: TestX"
+	if err := hub.Comment(t.Context(), id, body); err != nil {
+		t.Fatal(err)
+	}
+	if got := runBd(t, dir, "comments", id); !strings.Contains(got, body) {
+		t.Fatalf("comments = %q, want %q", got, body)
 	}
 }

@@ -131,7 +131,7 @@ func (h *BdHub) EnsureNeedsHumanStatus(ctx context.Context) error {
 
 // Comment implements Hub.
 func (h *BdHub) Comment(ctx context.Context, issue, body string) error {
-	return h.run(ctx, "comment", issue, body)
+	return h.run(ctx, "comment", issue, "--", body) // body may start with a dash
 }
 
 // Close implements Hub: a guarded status move to closed. bd reports a
