@@ -37,6 +37,20 @@ type RunPlan struct {
 	// Gates is the completion-gate snapshot; nil leaves the choice to the
 	// gate runner's own directory.
 	Gates []gate.Spec
+	// Stages is the workflow's stage graph with every stage's gates resolved.
+	Stages []symphony.Stage
+}
+
+// Harnesses lists the harnesses the plan's runs can use: the failover chain,
+// then those named by stages.
+func (p RunPlan) Harnesses() []symphony.HarnessChoice {
+	choices := p.Settings.Chain()
+	for _, stage := range p.Stages {
+		if stage.Harness.Name != "" && !slices.Contains(choices, stage.Harness) {
+			choices = append(choices, stage.Harness)
+		}
+	}
+	return choices
 }
 
 // PlanRuns resolves every route of a store from the files on disk. An
@@ -113,10 +127,60 @@ func planRun(cfg *config.Config, layers overrides.Layers, route config.NamedWork
 	if (plan.Settings.SilenceTimeout != nil || plan.Settings.TurnTimeout != nil) && turn <= silence {
 		return fail(fmt.Errorf("supervisor.turn_timeout (%s) must exceed silence_timeout (%s)", turn, silence))
 	}
+	if plan.Stages, err = planStages(cfg, filepath.Dir(route.Path), wf); err != nil {
+		return fail(err)
+	}
 	if plan.Gates, err = planGates(cfg, route, plan.Settings); err != nil {
 		return fail(fmt.Errorf("%w: %w", errGates, err))
 	}
 	return plan, nil
+}
+
+// planStages checks every stage's harness and snapshots its gates. A setting
+// that is wrong in any stage is reported before a gate directory that cannot
+// be loaded, which is an errGates.
+func planStages(cfg *config.Config, dir string, wf *symphony.Workflow) ([]symphony.Stage, error) {
+	stages := slices.Clone(wf.Stages) // the loaded workflow is shared
+	var unloaded error
+	for i := range stages {
+		stage := &stages[i]
+		fail := func(err error) error { return fmt.Errorf("stage %q: %w", stage.ID, err) }
+		if stage.Harness.Name != "" {
+			if err := checkChoice(cfg, stage.Harness); err != nil {
+				return nil, fail(err)
+			}
+		}
+		settings, err := overrides.FromStage(*stage, dir)
+		if err != nil {
+			return nil, fail(err)
+		}
+		specs := settings.GateChecks
+		if settings.GateDir != nil {
+			specs, err = gate.LoadDir(*settings.GateDir)
+			if err == nil && len(specs) == 0 {
+				err = fmt.Errorf("no completion gates in %s", *settings.GateDir)
+			}
+			if err != nil {
+				unloaded = cmp.Or(unloaded, fail(fmt.Errorf("%w: %w", errGates, err)))
+				continue
+			}
+		}
+		if specs == nil {
+			continue
+		}
+		if stage.GateSpec, err = json.Marshal(specs); err != nil {
+			return nil, fail(err)
+		}
+		stage.GateCheckTimeout = value(settings.GateCheckTimeout, 0)
+	}
+	return stages, unloaded
+}
+
+// CheckStages reports a stage of the workflow at path whose harness or gates
+// cannot be used. ParseWorkflow has already validated the graph itself.
+func CheckStages(cfg *config.Config, path string, wf *symphony.Workflow) error {
+	_, err := planStages(cfg, filepath.Dir(path), wf)
+	return err
 }
 
 // errGates marks a plan whose settings are valid but whose gates cannot load.
@@ -214,6 +278,7 @@ func (p RunPlan) apply(wf *symphony.Workflow) error {
 		run.Env = append(run.Env, key+"="+s.Env[key])
 	}
 	wf.Run = run
+	wf.Stages = p.Stages
 	if p.Gates != nil {
 		specs, err := json.Marshal(p.Gates)
 		if err != nil {
@@ -224,8 +289,8 @@ func (p RunPlan) apply(wf *symphony.Workflow) error {
 	return nil
 }
 
-// CheckRuns fails startup before claiming work when a route's primary harness
-// cannot be launched. An unavailable fallback only gets a warning, because
+// CheckRuns fails startup before claiming work when a route's primary harness,
+// or one a stage names, cannot be launched. An unavailable fallback only gets a warning, because
 // failover passes over it.
 func CheckRuns(cfg *config.Config, plans []RunPlan, warn func(harness string, err error)) error {
 	checked := map[string]bool{}
@@ -244,6 +309,15 @@ func CheckRuns(cfg *config.Config, plans []RunPlan, warn func(harness string, er
 				checked[choice.Name] = false
 				warn(choice.String(), err)
 			}
+		}
+		for _, stage := range plan.Stages {
+			if stage.Harness.Name == "" || checked[stage.Harness.Name] {
+				continue
+			}
+			if err := checkOneHarness(cfg, stage.Harness.Name); err != nil {
+				return fmt.Errorf("stage %q: %w", stage.ID, err)
+			}
+			checked[stage.Harness.Name] = true
 		}
 	}
 	return nil
@@ -354,6 +428,16 @@ func (b *loopBuilder) wireOverrides(routes []config.NamedWorkflow) error {
 			if checker, ok := d.asm.Runner.(symphony.HarnessChecker); ok {
 				if err := checker.HarnessAvailable(primary); err != nil {
 					return wf, err
+				}
+			}
+		}
+		if checker, ok := d.asm.Runner.(symphony.HarnessChecker); ok {
+			for _, stage := range plan.Stages {
+				if stage.Harness.Name == "" {
+					continue
+				}
+				if err := checker.HarnessAvailable(stage.Harness); err != nil {
+					return wf, fmt.Errorf("stage %q: %w", stage.ID, err)
 				}
 			}
 		}

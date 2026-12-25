@@ -13,6 +13,9 @@
 # Optional, for everyone who uses this file (docs/OVERRIDES.md):
 #   harness: claude
 #   fallback_harness: [agy, pi]   # tried in order at a provider limit
+#
+# Optional: `stages` splits the work into dependent agents
+# (docs/REFERENCE.md, "Multi-stage workflows").
 hooks:
   timeout_ms: 60000
   # Runs once, only when the workspace directory is first created.

@@ -106,8 +106,8 @@ gates:
 ```
 
 - Mappings merge key by key, so the example keeps the tracked `gates.dir`.
-  Lists, such as `gates.checks` and `fallback_harness`, replace the tracked
-  list whole. A key left empty keeps the tracked value.
+  Lists, such as `gates.checks`, `fallback_harness` and `stages`, replace the
+  tracked list whole. A key left empty keeps the tracked value.
 - Only the front matter is read. The prompt always comes from `WORKFLOW.md`;
   a local file with a prompt body is rejected.
 - Edits to either file reload from the next claim. A bad edit is logged and the
@@ -154,6 +154,9 @@ the file that sets it, or from the working directory for a flag.
   both. Gates can be replaced but not removed.
 - A layer that picks a different harness drops the model from the layers below
   it, because a model name belongs to the harness it was chosen for.
+- A `harness` on a [stage](REFERENCE.md#multi-stage-workflows) is not part of
+  these layers. It wins over every one of them for that stage, and
+  `fallback_harness` still applies after it.
 
 ## Models
 

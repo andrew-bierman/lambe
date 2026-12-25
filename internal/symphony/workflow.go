@@ -112,6 +112,9 @@ type Workflow struct {
 	Extensions map[string]any `json:"-"`
 	// Run holds the resolved per-run settings; nil inherits everything.
 	Run *RunSettings `json:",omitempty"`
+	// Stages is the multi-stage graph, in the order declared. Empty runs
+	// PromptBody as the single prompt.
+	Stages []Stage `json:",omitempty"`
 }
 
 // ExtensionKeys are the front-matter keys Lambe adds to the Symphony schema.
@@ -172,6 +175,10 @@ func ParseWorkflow(content []byte, env EnvLookup) (*Workflow, error) {
 	if err != nil {
 		return nil, err
 	}
+	stages, err := takeStages(raw, string(body), env, trackerSecrets)
+	if err != nil {
+		return nil, err
+	}
 	// Gate commands are shell text whose variables exist only when the gate
 	// runs, so they are kept as written.
 	gates, hasGates := raw["gates"]
@@ -204,6 +211,7 @@ func ParseWorkflow(content []byte, env EnvLookup) (*Workflow, error) {
 		HookTimeout:         DefaultHookTimeout,
 		MaxRetryBackoff:     DefaultRetryBackoff,
 		TrackerSecretEnv:    trackerSecrets,
+		Stages:              stages,
 		Revision:            Revision(hashContent(content)),
 	}
 

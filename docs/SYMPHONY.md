@@ -99,6 +99,9 @@ profile, with a real Codex binary and task provider, is still unverified.
   Lambe's config. Keep an existing key as an alias when introducing its
   upstream equivalent, read the upstream name first, and document the
   precedence. Example configurations should omit features they do not use.
+- **Stage graphs.** [`stages`](REFERENCE.md#multi-stage-workflows) in
+  `WORKFLOW.md` is a Lambe extension. The Symphony profile validates the graph
+  but ignores it, logs a warning at startup, and runs the prompt body as one agent.
 - **Optional spec features.** Lambe's own profile runs agents on
   [SSH worker hosts](MULTI-MACHINE.md#worker-hosts); the Symphony profile
   runs everything locally and does not claim that extension. Track

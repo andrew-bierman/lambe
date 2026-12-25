@@ -94,7 +94,7 @@ func requireAnyHarness(cfg *config.Config) error {
 func runHarnesses(plans []daemon.RunPlan) []string {
 	var names []string
 	for _, plan := range plans {
-		for _, choice := range plan.Settings.Chain() {
+		for _, choice := range plan.Harnesses() {
 			if !slices.Contains(names, choice.Name) {
 				names = append(names, choice.Name)
 			}

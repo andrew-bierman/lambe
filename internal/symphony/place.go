@@ -251,7 +251,7 @@ func (w *worker) leaveHost(ctx context.Context, s *session, to string, log *slog
 	l.closeRunnerSession(ctx, s.issue.ID)
 	s.agentLive = false
 	// This also covers the local client of a remote agent.
-	if err := l.stopRecordedAgent(ctx, s.issue.ID); err != nil {
+	if err := l.stopAgents(ctx, s.issue.ID, "", s.stages); err != nil {
 		return err
 	}
 	if _, err := l.spacesFor(s); err != nil {
@@ -267,6 +267,7 @@ func (w *worker) leaveHost(ctx context.Context, s *session, to string, log *slog
 	if s.started {
 		s.turn, s.gateErrors = 0, 0
 		s.thread, s.threadHarness, s.gateOutput = "", "", ""
+		s.stages = nil // their files are on the old host
 	}
 	s.host, s.workspace, s.started = to, "", false
 	return nil

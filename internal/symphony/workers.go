@@ -35,7 +35,14 @@ type worker struct {
 	state       string
 	interrupted bool
 	settling    atomic.Bool
+	// stageGates counts stage gate evaluations in progress. Unlike settling,
+	// they end while the worker goes on.
+	stageGates atomic.Int32
 }
+
+// settlingNow reports that the worker is in a tracker transition of its own,
+// which must not be canceled half-way.
+func (w *worker) settlingNow() bool { return w.settling.Load() || w.stageGates.Load() > 0 }
 
 func (l *Loop) capacity() int { return l.Loader.Current().MaxConcurrentAgents }
 
@@ -174,6 +181,9 @@ func (l *Loop) reconcileWorkers(ctx context.Context) {
 	for id, w := range l.active {
 		if w.stop == workerRunning {
 			ids = append(ids, id)
+		} else if !w.settlingNow() {
+			// It was spared for a stage gate that has finished since.
+			w.cancel()
 		}
 	}
 	present, err := refreshIssueStates(ctx, l.Tracker, ids)
@@ -195,7 +205,7 @@ func (l *Loop) reconcileWorkers(ctx context.Context) {
 		case issueMissing:
 			w.stop = workerMissing
 		}
-		if !w.settling.Load() {
+		if !w.settlingNow() {
 			w.cancel()
 		}
 	}
@@ -206,7 +216,7 @@ func (l *Loop) reconcileWorkers(ctx context.Context) {
 		}
 		if err := l.Tracker.Heartbeat(ctx, id); errors.Is(err, tracker.ErrNotOwner) {
 			// A worker can close or defer its own issue after reconciliation but before heartbeat.
-			if w.settling.Load() {
+			if w.settlingNow() {
 				issues, readErr := l.Tracker.Dispatchable(ctx, tracker.DispatchQuery{IDs: []string{id}, IncludeClosed: true})
 				if readErr != nil {
 					l.Log.Warn("settling ownership recheck unavailable; keeping worker", "issue", id, "error", readErr)

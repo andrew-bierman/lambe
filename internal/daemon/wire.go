@@ -466,7 +466,7 @@ func (r *harnessRunner) driverFor(ctx context.Context, req symphony.TurnRequest)
 			counter = rand.Text() // agy counts per process, not per conversation
 		}
 		sd.onEvent = func(ev harness.Event) {
-			r.live.event(req.SessionID, ev)
+			r.live.event(issueOf(req), ev)
 			if r.live.registry != nil {
 				r.live.registry.usage.observe(counter, ev)
 			}
@@ -542,7 +542,7 @@ func (r *harnessRunner) newDriver(req symphony.TurnRequest, agent *remoteAgent) 
 		cfg = &config.Config{Harness: name}
 	}
 	profile := cfg.Profile(name)
-	persist := r.persistFor(req.SessionID)
+	persist := recordAgent(req, r.persistFor(issueOf(req)))
 	overlay := profile.Env
 	if req.Run != nil {
 		overlay = append(slices.Clone(overlay), req.Run.Env...)
@@ -642,6 +642,28 @@ func (r *harnessRunner) persistFor(issueID string) func(pgid int, session string
 		return nil
 	}
 	return func(pgid int, _ string) error { return r.persist(issueID, pgid) }
+}
+
+// recordAgent adds the turn's own process record, if it has one, ahead of the
+// attempt's.
+func recordAgent(req symphony.TurnRequest, persist func(int, string) error) func(int, string) error {
+	if req.RecordAgent == nil {
+		return persist
+	}
+	return func(pgid int, session string) error {
+		if err := req.RecordAgent(pgid); err != nil || persist == nil {
+			return err
+		}
+		return persist(pgid, session)
+	}
+}
+
+// issueOf is the issue a turn belongs to. A stage has its own session id.
+func issueOf(req symphony.TurnRequest) string {
+	if req.Stage != "" {
+		return req.Issue.ID
+	}
+	return req.SessionID
 }
 
 // newAttemptPersister returns the persist seam DefaultWire installs: when

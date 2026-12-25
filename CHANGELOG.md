@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Multi-stage workflows: `stages` (or `dag`) in `WORKFLOW.md` splits an issue into a dependency graph of agents, each with its own prompt, harness and gates. Stages can run in parallel, read upstream output in their prompts, and keep completed work across retries and restarts. `lambe doctor` validates the graph, and now also checks the files of named workflows. See [Multi-stage workflows](docs/REFERENCE.md#multi-stage-workflows).
 - Untracked local overlays: `config.local.yaml` beside the config file layers over it (defaults < config file < local file < `LAMBE_*` environment), and `WORKFLOW.local.md` beside a `WORKFLOW.md` merges its front matter over the tracked workflow, so harness, model, gates and hooks can be changed per checkout without editing tracked files. Both must be private regular files; `--symphony` ignores `WORKFLOW.local.md`. See the [configuration reference](docs/reference/config.md) and [WORKFLOW.local.md](docs/OVERRIDES.md#workflowlocalmd).
 
 - Run settings (harness, model, turn limit, hooks, gates, agent environment and supervisor timeouts) can be overridden per project, store and role in `overrides.yaml`, per checkout in `.lambe.local.yaml`, in `WORKFLOW.md`, or with `lambe run` flags such as `--harness-override` and `--override KEY=VALUE`. File edits apply from the next claim without a restart. See [Overrides and failover](docs/OVERRIDES.md).

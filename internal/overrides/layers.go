@@ -261,6 +261,23 @@ func FromWorkflow(wf *symphony.Workflow, dir string) (*Settings, error) {
 	return s, nil
 }
 
+// FromStage decodes the gates mapping of one workflow stage, which has the same
+// schema as the top-level gates. The result sets only gate settings, and either
+// GateDir or GateChecks; it is empty for a stage without gates.
+func FromStage(stage symphony.Stage, dir string) (*Settings, error) {
+	s := &Settings{}
+	if len(stage.Gates) == 0 {
+		return s, nil
+	}
+	if err := (decoder{dir: dir, expanded: true}).gates(s, "gates", stage.Gates); err != nil {
+		return nil, err
+	}
+	if s.GateDir == nil && s.GateChecks == nil {
+		return nil, errors.New("gates needs dir or checks")
+	}
+	return s, nil
+}
+
 // FromFlags decodes KEY=VALUE pairs whose keys are dotted settings paths,
 // such as "harness=claude" or "supervisor.turn_timeout=2h". A value that
 // starts with [ or { is YAML; anything else is taken literally.
