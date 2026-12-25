@@ -82,16 +82,16 @@ func TestStoresLeavesOrdinaryConfigAlone(t *testing.T) {
 func TestMultiplexValidation(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	real := filepath.Join(dir, "real")
-	if err := os.Mkdir(real, 0o750); err != nil {
+	target := filepath.Join(dir, "target")
+	if err := os.Mkdir(target, 0o750); err != nil {
 		t.Fatal(err)
 	}
 	link := filepath.Join(dir, "link")
-	if err := os.Symlink(real, link); err != nil {
+	if err := os.Symlink(target, link); err != nil {
 		t.Fatal(err)
 	}
 	two := func(name, path string) string {
-		return "trackers:\n  - {name: one, type: repo, path: " + real + "}\n  - {name: " + name + ", type: repo, path: " + path + "}\n"
+		return "trackers:\n  - {name: one, type: repo, path: " + target + "}\n  - {name: " + name + ", type: repo, path: " + path + "}\n"
 	}
 	for _, tc := range []struct{ name, body, want string }{
 		{"valid", "multiplex: {enable: true}\n" + two("two", dir), ""},

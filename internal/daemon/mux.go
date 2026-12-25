@@ -472,8 +472,8 @@ func (s *muxStore) consider(ctx context.Context, now time.Time, boundary bool) t
 		if !s.hasSeen {
 			return s.due
 		}
-		print, ok := storeFingerprint(s.cfg.Trackers[0])
-		if ok && print == s.seen {
+		sum, ok := storeFingerprint(s.cfg.Trackers[0])
+		if ok && sum == s.seen {
 			return s.due
 		}
 		immediate = true
@@ -503,7 +503,7 @@ func (s *muxStore) scan(ctx context.Context, d *Daemon, immediate bool) {
 	// Read the fingerprint first: a write during the scan then differs from
 	// it and causes another scan, instead of being missed.
 	cfg := d.config()
-	print, signaled := storeFingerprint(cfg.Trackers[0])
+	sum, signaled := storeFingerprint(cfg.Trackers[0])
 	if ctx.Err() == nil {
 		for _, loader := range d.loaders {
 			_ = loader.Reload() // logs, and keeps the last good workflow
@@ -528,7 +528,7 @@ func (s *muxStore) scan(ctx context.Context, d *Daemon, immediate bool) {
 	now := time.Now()
 	s.mu.Lock()
 	s.scanning = false
-	s.seen, s.hasSeen = print, signaled
+	s.seen, s.hasSeen = sum, signaled
 	s.scanned, s.stamped, s.last, s.err = now, now, outcome.Activity, outcome.err
 	if immediate {
 		s.backoff = 0
