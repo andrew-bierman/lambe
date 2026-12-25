@@ -449,7 +449,7 @@ func serveBoardAgent(root string) error {
 			return err
 		}
 		plan := filepath.Join(root, "plan", issue)
-		steps, _ := os.ReadFile(plan) // #nosec G304 -- test-owned plan
+		steps, _ := os.ReadFile(plan) // #nosec G304 G703 -- test-owned plan
 		step, rest, _ := strings.Cut(string(steps), "\n")
 		if err := os.WriteFile(plan, []byte(rest), 0o600); err != nil { // #nosec G703 -- test-owned plan
 			return err
@@ -485,7 +485,7 @@ func serveBoardAgent(root string) error {
 }
 
 func boardAppend(path, text string) error {
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) // #nosec G304 -- test-owned record
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) // #nosec G304 G703 -- test-owned record
 	if err != nil {
 		return err
 	}

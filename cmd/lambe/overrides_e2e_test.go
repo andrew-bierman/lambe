@@ -104,7 +104,7 @@ func TestE2EOverridesHotReloadAppliesFromTheNextClaim(t *testing.T) {
 
 	rig.writeOverrides(settings("fake-claude", "two", ""))
 	rig.waitLogCount("overrides reloaded", 1)
-	rig.writeOverrides("global: {harness: fake-agy, modle: typo}\n")
+	rig.writeOverrides("global: {harness: fake-agy, no_such_key: 1}\n")
 	rig.waitLogCount("overrides reload rejected, keeping last-good", 1)
 	second := rig.addIssue("sup-second", "claimed after the edits")
 	rig.waitIssuesClosed(300*time.Second, second)
@@ -256,7 +256,7 @@ func TestE2EInvalidOverridesStopStartup(t *testing.T) {
 	}
 	for _, tc := range []struct{ name, body, want string }{
 		{"unparsable", "global: {harness: [", overrides.UserFileName},
-		{"unknown key", "global: {modle: opus}", "modle"},
+		{"unknown key", "global: {no_such_key: 1}", "no_such_key"},
 		{"unknown harness in a fallback", "stores: {local: {fallback_harness: [nope]}}", "unknown harness"},
 		{"unset variable", "global: {env: {A: $LAMBE_E2E_UNSET}}", "LAMBE_E2E_UNSET"},
 	} {
@@ -309,7 +309,7 @@ func TestE2EExhaustedFailoverDefersAcrossRestart(t *testing.T) {
 	if n := strings.Count(rig.logText(), "every harness in the fallback chain is limited; deferring"); n != 1 {
 		t.Errorf("exhaustion was reported %d times", n)
 	}
-	show := exec.CommandContext(t.Context(), "bd", "show", rig.issueID, "--json")
+	show := exec.CommandContext(t.Context(), "bd", "show", rig.issueID, "--json") // #nosec G204 -- issue created by this test
 	show.Dir, show.Env = rig.repo, rig.env
 	out, err := show.Output()
 	must(t, err)
