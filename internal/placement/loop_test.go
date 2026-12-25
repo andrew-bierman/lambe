@@ -114,6 +114,8 @@ type farm struct {
 	calls     []string
 	beforeRun func(host string) error
 	stopErr   error
+	// onRemove, when set, runs before a workspace is removed.
+	onRemove func(context.Context) error
 	// hookTimeout is the last timeout a workflow asked for.
 	hookTimeout time.Duration
 }
@@ -144,9 +146,14 @@ func (h farmHost) Ensure(_ context.Context, key string, _ map[symphony.HookName]
 	return &symphony.Workspace{Key: key, Dir: "/work/" + key, IsNew: isNew}, nil
 }
 
-func (h farmHost) Remove(_ context.Context, key string, _ map[symphony.HookName]string) error {
+func (h farmHost) Remove(ctx context.Context, key string, _ map[symphony.HookName]string) error {
 	if err := h.call("remove"); err != nil {
 		return err
+	}
+	if h.onRemove != nil {
+		if err := h.onRemove(ctx); err != nil {
+			return err
+		}
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -731,6 +738,31 @@ func TestTerminalCleanupSurvivesAnUnreachableHost(t *testing.T) {
 		t.Fatal("the leftover workspace was not reported")
 	}
 	r.wantSlotFree()
+}
+
+func TestShutdownDoesNotInterruptRemoteCleanup(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	entered, resume := make(chan struct{}), make(chan struct{})
+	r.farm.onRemove = func(ctx context.Context) error {
+		close(entered)
+		<-resume
+		return ctx.Err()
+	}
+	if err := r.loop.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	<-entered
+	closed := make(chan error, 1)
+	go func() { closed <- r.loop.Close(t.Context()) }()
+	time.Sleep(50 * time.Millisecond) // Close has canceled the worker
+	close(resume)
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
+	if len(r.farm.dirs) != 0 || r.c.logged("workspace left behind on worker host") != 0 {
+		t.Fatalf("workspaces left on the host: %v", r.farm.dirs)
+	}
 }
 
 func TestSlotReleasedOnEveryPath(t *testing.T) {
