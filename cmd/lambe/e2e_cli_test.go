@@ -36,7 +36,7 @@ func TestCLIInitProjectRefusesHome(t *testing.T) {
 		t.Errorf("code %d, stdout %q, stderr %q; want a usage error naming --global", code, stdout, stderr)
 	}
 	for _, name := range []string{config.ProjectConfigRel, "WORKFLOW.md"} {
-		if _, err := os.Lstat(filepath.Join(home, name)); err == nil {
+		if _, err := os.Lstat(filepath.Join(home, name)); err == nil { // #nosec G703 -- below the test's own home
 			t.Errorf("init wrote %s", name)
 		}
 	}
