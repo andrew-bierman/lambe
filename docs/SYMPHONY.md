@@ -69,18 +69,19 @@ or remove each other's workspaces.
 ## Core audit
 
 Use §18.1 as the implementation checklist and §17.1–§17.7 as the acceptance
-tests. This initial audit records known gaps. Existing seams still need
-item-by-item test evidence.
+tests. Everything below runs against local fixtures. The §17.8 real-integration
+profile, with a real Codex binary and task provider, is still unverified.
 
-| Area | Lambe today | Work to verify or implement |
+| Spec section | Tests | Known gaps |
 | --- | --- | --- |
-| Workflow and CLI | Front matter and prompt body, file watch, last-good reload, a positional workflow path, and a cwd `WORKFLOW.md` fallback for a run without Lambe config. Symphony mode stops new dispatch while the workflow is invalid. | Verify the complete CLI startup and host-lifecycle matrix. |
-| Typed configuration | The workflow owns tracker, polling, workspace, hooks, retry, concurrency, and Codex command and timing settings in Symphony mode. `hooks.timeout_ms` takes precedence over the legacy `hook_timeout_ms`. | Verified policy pass-through and defaults with local protocol fixtures. Check restart-only tracker and workspace root settings against §6.2. |
-| Task-store adapter | The Symphony command adapter implements the two normalized provider reads with process-local scheduler bookkeeping. Lambe's Beads and command-store profiles still support durable writes. | Exercise the real-integration profile with a disposable board and workspace. |
-| App-server protocol | The Codex v2 stdio driver handles startup, threads, turns, cancellation, typed token usage, and rate-limit windows. Pi and ACP remain separate drivers. | Local fixtures cover launch, session, turn, cancellation, policy payloads, and credential isolation. A real Codex/provider run remains to be verified. |
-| Prompt, workspace, and hooks | Strict Liquid with typed issue and attempt data, workspace validation, and four lifecycle hooks. The CLI fixture verifies terminal cleanup and `after_run` after cancellation. | Lambe suffixes safe workspace keys with a provider-ID hash. The pinned §17.2 matrix expects unchanged keys for safe identifiers. |
-| Dispatch, retry, and reconciliation | Symphony mode polls, respects native state and eligibility, and continues successful turns without gates. Confirmed terminal tasks trigger cleanup, while missing or inactive tasks keep their workspaces. | Exercise the scheduler across the complete §17 matrix. |
-| Observability and shutdown | Structured logging, terminal and Rex views, and an optional loopback state API. | The CLI fixture verifies structured issue/session fields together and graceful exit. Audit remaining exit conditions and token/rate-limit totals. Audit the shipped HTTP extension against §13.7, including baseline response shapes and port precedence. |
+| §17.1 Workflow and config | `internal/symphony/conformance_workflow_test.go`, `cmd/lambe/symphony_config_test.go` | Hook commands still expand `$VAR` when the workflow loads, although §6.1 leaves shell commands alone. A blank `required_labels` entry and an unknown hook name are errors, which is stricter than the spec. |
+| §17.2 Workspaces and hooks | `internal/symphony/conformance_workspace_test.go` | Lambe adds a provider-ID hash to every workspace key. The spec expects safe identifiers to keep their key unchanged. |
+| §17.3 Tracker adapter | `internal/tracker/conformance_symphony_test.go` | A few error codes of the command protocol, such as `unsupported` and `not_owner`, have no Symphony category on the two reads. |
+| §17.4 Dispatch, reconciliation, retry | `internal/symphony/conformance_orchestrator_test.go` | A failed state refresh after a turn schedules a 1s continuation, where §16.5 fails the worker. A retry requeued for lack of slots keeps its attempt number, where §16.6 raises it. |
+| §17.5 App-server client | `internal/harness/appserver/conformance_test.go` | The issue title is not sent to the app-server (§10.2). |
+| §17.6 Observability | `internal/daemon/conformance_observability_test.go`, `cmd/lambe/symphony_conformance_test.go` | A failed log sink is survived but not reported elsewhere. |
+| §17.7 CLI and lifecycle | `cmd/lambe/symphony_conformance_test.go`, `cmd/lambe/symphony_e2e_test.go` | None known. |
+| §13.7 HTTP extension | `internal/httpstate/conformance_test.go`, `cmd/lambe/symphony_conformance_test.go` | No `--port` flag, `server.port` setting or dashboard at `/`. The snapshot has one `runs` list instead of `running` and `retrying`, without turn counts, due times or retry errors. Errors use a flat shape. See the [state API](api/state-api.md). |
 
 ## Extension boundaries
 
