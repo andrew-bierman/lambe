@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/x/term"
 
 	"github.com/andrew-bierman/lambe/internal/daemon"
+	_ "github.com/andrew-bierman/lambe/internal/surface/termquery" // must run before Bubble Tea's init
 	"github.com/andrew-bierman/lambe/internal/tracker"
 )
 
