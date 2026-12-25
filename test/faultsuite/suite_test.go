@@ -104,11 +104,14 @@ func (e trackerEnv) openIdentity(t *testing.T, actor string) *tracker.Local {
 
 // newTracker spins up a throwaway tracker in a temp directory under a
 // disposable identity, per the scratch-repo discipline of
-// internal/tracker's tests.
+// internal/tracker's tests. The directory gets its own database before
+// anything else runs there: bd otherwise walks up to the nearest .beads, which
+// could be a real one.
 func newTracker(t *testing.T, actor string) trackerEnv {
 	t.Helper()
 	bin := needBD(t)
 	dir := t.TempDir()
+	initTracker(t, bin, dir)
 	l, err := tracker.NewLocal(bin, dir, actor)
 	if err != nil {
 		t.Fatalf("NewLocal: %v", err)
@@ -117,6 +120,49 @@ func newTracker(t *testing.T, actor string) trackerEnv {
 		t.Fatalf("Init: %v", err)
 	}
 	return trackerEnv{Local: l, bin: bin, dir: dir}
+}
+
+// initTracker creates dir's own Beads database and fails unless bd resolves to
+// it from dir.
+func initTracker(t *testing.T, bin, dir string) {
+	t.Helper()
+	for _, name := range []string{"BEADS_DIR", "BEADS_DB"} {
+		if v := os.Getenv(name); v != "" {
+			t.Fatalf("%s=%s would redirect the suite to another tracker; unset it", name, v)
+		}
+	}
+	root, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for up := root; ; up = filepath.Dir(up) {
+		if _, err := os.Lstat(filepath.Join(up, ".beads")); err == nil {
+			t.Fatalf("a real tracker exists at %s, above the test directory; point TMPDIR somewhere else", up)
+		}
+		if up == filepath.Dir(up) {
+			break
+		}
+	}
+	bd := func(args ...string) []byte {
+		t.Helper()
+		cmd := exec.Command(bin, args...) //nolint:gosec // the resolved bd binary with fixed arguments
+		cmd.Dir = dir
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("bd %v: %v: %s", args, err, out)
+		}
+		return out
+	}
+	bd("init", "--prefix", "fault", "--non-interactive")
+	var where struct {
+		Path string `json:"path"`
+	}
+	if out := bd("where", "--json"); json.Unmarshal(out, &where) != nil {
+		t.Fatalf("unreadable bd where output: %s", out)
+	}
+	if got, err := filepath.EvalSymlinks(where.Path); err != nil || got != filepath.Join(root, ".beads") {
+		t.Fatalf("bd resolved tracker %q (err=%v), want the one in %s", where.Path, err, root)
+	}
 }
 
 // seedWork creates one open work issue and returns its id.

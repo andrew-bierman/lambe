@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -29,6 +30,7 @@ var (
 	buildOnce sync.Once
 	lambeBin  string
 	agentBin  string
+	piBin     string
 	cliBin    string
 	buildErr  error
 )
@@ -44,10 +46,12 @@ func buildBinaries(t *testing.T) {
 		}
 		lambeBin = filepath.Join(dir, "lambe")
 		agentBin = filepath.Join(dir, "fakeagent")
+		piBin = filepath.Join(dir, "fakepi")
 		cliBin = filepath.Join(dir, "fakecli")
 		for out, pkg := range map[string]string{
 			lambeBin: "./cmd/lambe",
 			agentBin: "./internal/harness/acp/fakeagent",
+			piBin:    "./internal/harness/pi/fakepi",
 			cliBin:   "./internal/harness/clistream/fakecli",
 		} {
 			cmd := exec.Command("go", "build", "-o", out, pkg) // #nosec G204 -- fixed in-tree packages
@@ -74,13 +78,38 @@ type supervisionRig struct {
 	issueID string
 }
 
-// newSupervisionRig builds the temp tracker, config, workflow, and gate. The
-// fake agent's behavior comes from extraEnv (LAMBE_FAKE_*).
+// rigOptions describes one lambe deployment under test.
+type rigOptions struct {
+	// harness is "acp" (the default) or "pi", each backed by its in-tree fake.
+	harness string
+	// harnessConfig, when set, supplies the harness section instead.
+	harnessConfig func() string
+	// gate is the shell completion gate.
+	gate string
+	// workflow is the WORKFLOW.md content; empty uses a one-line prompt.
+	workflow string
+	// supervisor replaces the default supervisor settings (YAML lines).
+	supervisor string
+	// machine names the host; empty keeps the hostname.
+	machine string
+	// repo is an existing tracker checkout; empty creates an embedded one with
+	// a single issue.
+	repo string
+	// env is appended to the daemon's environment.
+	env []string
+}
+
+const defaultSupervisor = `  tick_seconds: 1
+  silence_timeout: 1s
+  turn_timeout: 1m
+  heartbeat_interval: 30s
+`
+
+// newSupervisionRig builds the temp tracker, config, workflow, and gate for the
+// ACP harness. The fake agent's behavior comes from extraEnv (LAMBE_FAKE_*).
 func newSupervisionRig(t *testing.T, gate string, extraEnv ...string) *supervisionRig {
 	t.Helper()
-	return newHarnessRig(t, func() string {
-		return fmt.Sprintf("harness: acp\nacp:\n  command: [%q, e2e]\n", agentBin)
-	}, gate, extraEnv...)
+	return newRig(t, rigOptions{gate: gate, env: extraEnv})
 }
 
 // newHarnessRig is newSupervisionRig with the harness section of the config
@@ -88,48 +117,27 @@ func newSupervisionRig(t *testing.T, gate string, extraEnv ...string) *supervisi
 // known only once they are built.
 func newHarnessRig(t *testing.T, harnessConfig func() string, gate string, extraEnv ...string) *supervisionRig {
 	t.Helper()
+	return newRig(t, rigOptions{harnessConfig: harnessConfig, gate: gate, env: extraEnv})
+}
+
+// newRig builds one deployment; see rigOptions.
+func newRig(t *testing.T, opts rigOptions) *supervisionRig {
+	t.Helper()
 	if os.Getenv("LAMBE_TEST_BD") != "1" {
 		t.Skip("set LAMBE_TEST_BD=1 for real tracker integration")
 	}
-	buildBinaries(t)
 	root := t.TempDir()
-	repo := filepath.Join(root, "repo")
+	requireHermetic(t, root)
+	buildBinaries(t)
+	repo := opts.repo
+	if repo == "" {
+		repo = filepath.Join(root, "repo")
+	}
 	for _, d := range []string{repo, filepath.Join(root, "state"), filepath.Join(root, "ws"), filepath.Join(root, "fake"), filepath.Join(root, "home")} {
 		if err := os.MkdirAll(d, 0o750); err != nil {
 			t.Fatal(err)
 		}
 	}
-	cmd := exec.Command("bd", "init", "--prefix", "sup", "--non-interactive")
-	cmd.Dir = repo
-	cmd.Env = append(os.Environ(), "HOME="+filepath.Join(root, "home"))
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("bd init: %v: %s", err, out)
-	}
-	formulas := filepath.Join(repo, ".beads", "formulas")
-	if err := os.MkdirAll(formulas, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	write := func(path, body string) {
-		t.Helper()
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write(filepath.Join(formulas, "done.formula.toml"), "[gate]\ntype = \"shell\"\ncommand = "+strconv.Quote(gate)+"\n")
-	write(filepath.Join(repo, "WORKFLOW.md"), "---\n---\nWork {{ issue }}")
-	cfg := filepath.Join(root, "lambe.yaml")
-	write(cfg, harnessConfig()+fmt.Sprintf(`workflow_path: %q
-trackers:
-  - name: local
-    type: repo
-    path: %q
-supervisor:
-  tick_seconds: 1
-  silence_timeout: 1s
-  turn_timeout: 1m
-  heartbeat_interval: 30s
-`, filepath.Join(repo, "WORKFLOW.md"), repo))
-
 	env := append(os.Environ(),
 		"HOME="+filepath.Join(root, "home"),
 		"XDG_CONFIG_HOME="+filepath.Join(root, "home"),
@@ -137,16 +145,122 @@ supervisor:
 		"LAMBE_WORKSPACE_ROOT="+filepath.Join(root, "ws"),
 		"LAMBE_FAKE_DIR="+filepath.Join(root, "fake"),
 	)
-	env = append(env, extraEnv...)
+	env = append(env, opts.env...)
+	if opts.repo == "" {
+		cmd := exec.Command("bd", "init", "--prefix", "sup", "--non-interactive")
+		cmd.Dir, cmd.Env = repo, env
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("bd init: %v: %s", err, out)
+		}
+	}
+	requireTracker(t, repo, env)
+	formulas := filepath.Join(repo, ".beads", "formulas")
+	if err := os.MkdirAll(formulas, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	r := &supervisionRig{t: t, root: root, repo: repo, cfg: filepath.Join(root, "lambe.yaml"), env: env}
+	r.write(filepath.Join(formulas, "done.formula.toml"), "[gate]\ntype = \"shell\"\ncommand = "+strconv.Quote(opts.gate)+"\n")
+	workflow := opts.workflow
+	if workflow == "" {
+		workflow = "---\n---\nWork {{ issue }}"
+	}
+	r.write(filepath.Join(repo, "WORKFLOW.md"), workflow)
+	harness := fmt.Sprintf("harness: acp\nacp:\n  command: [%q, e2e]\n", agentBin)
+	if opts.harness == "pi" {
+		harness = fmt.Sprintf("harness: fakepi\nharnesses:\n  - name: fakepi\n    driver: pi\n    command: [%q]\n", piBin)
+	}
+	if opts.harnessConfig != nil {
+		harness = opts.harnessConfig()
+	}
+	if opts.machine != "" {
+		harness += fmt.Sprintf("machine: %q\n", opts.machine)
+	}
+	supervisor := opts.supervisor
+	if supervisor == "" {
+		supervisor = defaultSupervisor
+	}
+	r.write(r.cfg, harness+fmt.Sprintf(`workflow_path: %q
+trackers:
+  - name: local
+    type: repo
+    path: %q
+supervisor:
+`, filepath.Join(repo, "WORKFLOW.md"), repo)+supervisor)
+
 	local, err := tracker.NewLocal("", repo, "lambe@e2e")
 	if err != nil {
 		t.Fatal(err)
 	}
-	issue, err := local.EnsureIssue(t.Context(), "sup-work", tracker.IssueSpec{Title: "produce done.txt", Priority: 2})
+	r.local = local
+	if opts.repo == "" {
+		r.issueID = r.addIssue("sup-work", "produce done.txt")
+	}
+	return r
+}
+
+// requireHermetic fails before bd ever runs when bd could resolve a tracker
+// outside root: bd walks up from its working directory, and BEADS_DIR or
+// BEADS_DB overrides that walk.
+func requireHermetic(t *testing.T, root string) {
+	t.Helper()
+	for _, name := range []string{"BEADS_DIR", "BEADS_DB"} {
+		if v := os.Getenv(name); v != "" {
+			t.Fatalf("%s=%s would redirect this test to another tracker; unset it", name, v)
+		}
+	}
+	dir, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &supervisionRig{t: t, root: root, repo: repo, cfg: cfg, env: env, local: local, issueID: issue.ID}
+	for ; ; dir = filepath.Dir(dir) {
+		if _, err := os.Lstat(filepath.Join(dir, ".beads")); err == nil {
+			t.Fatalf("a real tracker exists at %s, above the test directory; point TMPDIR somewhere else", dir)
+		}
+		if dir == filepath.Dir(dir) {
+			return
+		}
+	}
+}
+
+// requireTracker fails unless bd, run in repo, resolves to repo's own tracker.
+func requireTracker(t *testing.T, repo string, env []string) {
+	t.Helper()
+	cmd := exec.Command("bd", "where", "--json")
+	cmd.Dir, cmd.Env = repo, env
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("bd where in %s: %v: %s", repo, err, out)
+	}
+	var where struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(out, &where); err != nil {
+		t.Fatalf("bd where output %q: %v", out, err)
+	}
+	want, err := filepath.EvalSymlinks(filepath.Join(repo, ".beads"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := filepath.EvalSymlinks(where.Path); err != nil || got != want {
+		t.Fatalf("bd resolved tracker %q (err=%v), want %q", where.Path, err, want)
+	}
+}
+
+func (r *supervisionRig) write(path, body string) {
+	r.t.Helper()
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// addIssue creates one ready issue and returns its id.
+func (r *supervisionRig) addIssue(key, title string) string {
+	r.t.Helper()
+	issue, err := r.local.EnsureIssue(r.t.Context(), key, tracker.IssueSpec{Title: title, Priority: 2})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return issue.ID
 }
 
 // start launches one daemon life and returns its command.
@@ -158,7 +272,7 @@ func (r *supervisionRig) start(life string) *exec.Cmd {
 	}
 	r.t.Cleanup(func() { _ = logFile.Close() })
 	cmd := exec.Command(lambeBin, "run", "-config", r.cfg) // #nosec G204 -- binary built by this test
-	cmd.Env = r.env
+	cmd.Dir, cmd.Env = r.root, r.env
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
@@ -197,11 +311,16 @@ func (r *supervisionRig) waitSpawns(n int, within time.Duration) {
 
 func (r *supervisionRig) waitClosed(within time.Duration) {
 	r.t.Helper()
+	r.waitIssuesClosed(within, r.issueID)
+}
+
+func (r *supervisionRig) waitIssuesClosed(within time.Duration, ids ...string) {
+	r.t.Helper()
 	// Poll the tracker slowly: bd takes an exclusive embedded-database lock,
 	// and a tight poll starves the daemon under test.
-	r.waitFor(within, 3*time.Second, "issue closed through its gate", func() bool {
-		got, err := r.local.Dispatchable(context.Background(), tracker.DispatchQuery{IDs: []string{r.issueID}, Statuses: []tracker.Status{tracker.StatusClosed}})
-		return err == nil && len(got) == 1
+	r.waitFor(within, 3*time.Second, fmt.Sprintf("%v closed through the gate", ids), func() bool {
+		got, err := r.local.Dispatchable(context.Background(), tracker.DispatchQuery{IDs: ids, Statuses: []tracker.Status{tracker.StatusClosed}})
+		return err == nil && len(got) == len(ids)
 	})
 }
 
@@ -343,7 +462,9 @@ func TestE2EDaemonRestartPreservesHistoryWithoutDuplicateDispatch(t *testing.T) 
 			if rig.closedCount() != 1 {
 				t.Fatal("issue not closed exactly once")
 			}
-			out, err := exec.Command(lambeBin, "status", "-config", rig.cfg).CombinedOutput() // #nosec G204 -- test binary
+			status := exec.Command(lambeBin, "status", "-config", rig.cfg) // #nosec G204 -- test binary
+			status.Dir, status.Env = rig.root, rig.env
+			out, err := status.CombinedOutput()
 			if err != nil {
 				t.Fatalf("lambe status after restart: %v: %s", err, out)
 			}

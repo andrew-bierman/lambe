@@ -83,7 +83,10 @@ func (t *ShellTransport) run(ctx context.Context, lane Lane, args []string, extr
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	// ErrWaitDelay means bd itself exited zero and only a descendant (a hook,
+	// a server it started) still holds the pipes. The write is committed;
+	// reporting it as failed would strand, say, a claim we do hold.
+	if err := cmd.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		if cerr := callCtx.Err(); cerr != nil {
 			return Result{}, fmt.Errorf("run bd %s: %w", strings.Join(args, " "), cerr)
 		}
@@ -220,6 +223,9 @@ func (t *ShellTransport) Update(ctx context.Context, r UpdateRequest) (Result, e
 	if r.IfAssignee != nil {
 		args = append(args, "--if-assignee", *r.IfAssignee)
 	}
+	if r.IfStatus != "" {
+		args = append(args, "--if-status", r.IfStatus.String())
+	}
 	if r.Assignee != "" {
 		args = append(args, "--assignee", r.Assignee)
 	}
@@ -234,6 +240,9 @@ func (t *ShellTransport) Update(ctx context.Context, r UpdateRequest) (Result, e
 	}
 	if r.DeferClear {
 		args = append(args, "--defer", "")
+	}
+	if r.DeferReason != "" {
+		args = append(args, "--append-notes", r.DeferReason)
 	}
 	return t.run(ctx, LaneWrite, args)
 }

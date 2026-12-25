@@ -49,6 +49,15 @@ const (
 	// scriptChatter acks the prompt and then emits events without pause until
 	// killed, so Close races an active emitter.
 	scriptChatter = "chatter"
+	// scriptFlood is scriptChatter without any pause.
+	scriptFlood = "flood"
+	// scriptStatsBurst settles, then writes more events than the client
+	// buffers ahead of its answer to get_session_stats.
+	scriptStatsBurst = "stats-burst"
+	// scriptDeaf stops reading stdin after the get_state handshake.
+	scriptDeaf = "deaf"
+	// stepsPrefix marks a script given as steps; see runSteps.
+	stepsPrefix = "steps:"
 	// quietToolRuntime is how long the fake tool runs without any output.
 	quietToolRuntime = 1200 * time.Millisecond
 )
@@ -109,6 +118,7 @@ func sessionIDFromArgs() string {
 func runFake(script string) {
 	fakeLog("argv %s", strings.Join(os.Args, " "))
 	sid := sessionIDFromArgs()
+	stepped := strings.HasPrefix(script, stepsPrefix)
 	scanner := bufio.NewScanner(os.Stdin)
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -135,7 +145,20 @@ func runFake(script string) {
 				"sessionFile":         "/sessions/" + sid + ".jsonl",
 				"pendingMessageCount": 0,
 			})
+			if script == scriptDeaf {
+				blockForever()
+			}
 		case "get_session_stats":
+			if script == scriptStatsBurst {
+				for range 600 {
+					event("message_update", nil)
+				}
+			}
+			if stepped {
+				// Steps test the driver's own idea of the session id.
+				respond(cmd.ID, true, "", map[string]any{"tokens": map[string]any{"total": 1}})
+				continue
+			}
 			respond(cmd.ID, true, "", map[string]any{
 				"sessionId":   sid,
 				"sessionFile": "/sessions/" + sid + ".jsonl",
@@ -161,10 +184,18 @@ func runFake(script string) {
 				time.Sleep(700 * time.Millisecond)
 			}
 			respond(cmd.ID, true, "", map[string]any{"disposition": "started"})
+			if stepped {
+				go runSteps(strings.TrimPrefix(script, stepsPrefix))
+				continue
+			}
 			go scriptEvents(script)
 		case "steer", "follow_up":
 			respond(cmd.ID, true, "", map[string]any{"disposition": "queued"})
-			go scriptEvents(script)
+			if !stepped {
+				go scriptEvents(script)
+			}
+		case "extension_ui_response":
+			// Pi never acknowledges these.
 		case "abort":
 			respond(cmd.ID, true, "", nil)
 		default:
@@ -211,7 +242,7 @@ func writeRecord(rec map[string]any) {
 // scriptEvents emits the scripted event sequence for one accepted prompt.
 func scriptEvents(script string) {
 	switch script {
-	case scriptHappy, scriptStreaming:
+	case scriptHappy, scriptStreaming, scriptStatsBurst:
 		event("agent_start", nil)
 		event("message_end", map[string]any{
 			"message": map[string]any{
@@ -275,6 +306,10 @@ func scriptEvents(script string) {
 			event("agent_start", nil)
 			time.Sleep(2 * time.Millisecond)
 		}
+	case scriptFlood:
+		for {
+			event("message_update", nil)
+		}
 	case scriptSilentAck:
 		// Acked the prompt above, then goes silent forever.
 		blockForever()
@@ -304,5 +339,63 @@ func startFakeGrandchild() {
 	if err := cmd.Start(); err != nil {
 		fmt.Fprintf(os.Stderr, "fake pi: grandchild: %v\n", err)
 		os.Exit(2)
+	}
+}
+
+// steps builds a script that plays one group of steps per prompt, counted
+// across every process sharing the log. Each step is one of:
+//
+//	{json}        write the record to stdout
+//	sleep <dur>   pause
+//	log <text>    append a marker to the fake's log
+//	await <text>  wait until the log contains text
+//	eof           close stdout and keep running
+//	exit          exit with status 0
+func steps(groups ...[]string) string {
+	joined := make([]string, len(groups))
+	for i, g := range groups {
+		joined[i] = strings.Join(g, "\n")
+	}
+	return stepsPrefix + strings.Join(joined, "\n---\n")
+}
+
+// runSteps plays the group belonging to the latest prompt.
+func runSteps(script string) {
+	readFakeLog := func() string {
+		b, err := os.ReadFile(os.Getenv(fakeLogEnv)) //nolint:gosec // G703: test-owned log path.
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "fake pi: read log: %v\n", err)
+			os.Exit(2)
+		}
+		return string(b)
+	}
+	groups := strings.Split(script, "\n---\n")
+	prompts := strings.Count(readFakeLog(), `"type":"prompt"`)
+	for _, step := range strings.Split(groups[min(prompts, len(groups))-1], "\n") {
+		verb, arg, _ := strings.Cut(step, " ")
+		switch {
+		case strings.HasPrefix(step, "{"):
+			fmt.Printf("%s\n", step)
+		case verb == "sleep":
+			d, err := time.ParseDuration(arg)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "fake pi: bad step %q\n", step)
+				os.Exit(2)
+			}
+			time.Sleep(d)
+		case verb == "log":
+			fakeLog("%s", arg)
+		case verb == "await":
+			for !strings.Contains(readFakeLog(), arg) {
+				time.Sleep(5 * time.Millisecond)
+			}
+		case verb == "eof":
+			_ = os.Stdout.Close()
+		case verb == "exit":
+			os.Exit(0)
+		default:
+			fmt.Fprintf(os.Stderr, "fake pi: bad step %q\n", step)
+			os.Exit(2)
+		}
 	}
 }

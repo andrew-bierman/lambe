@@ -67,8 +67,13 @@ func (s *BdSyncer) run(ctx context.Context, verb string) error {
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err := cmd.Run()
-	if err == nil {
+	// ErrWaitDelay: bd exited zero but a descendant (an ssh connection
+	// master, a dolt server) still held its output. The sync itself is done.
+	if err == nil || errors.Is(err, exec.ErrWaitDelay) {
 		return nil
+	}
+	if cerr := ctx.Err(); cerr != nil {
+		err = cerr // "signal: killed" hides that this was our own deadline
 	}
 	text := stderr.String() + stdout.String()
 	if verb == "push" && strings.Contains(strings.ToLower(text), "non-fast-forward") {

@@ -144,6 +144,11 @@ func adapterCall[R, P any](ctx context.Context, c *Command, method string, param
 	if cmd.Process != nil {
 		_ = kill()
 	}
+	if errors.Is(err, exec.ErrWaitDelay) {
+		// The adapter exited zero; only a helper it left behind held stdout.
+		// Its response is complete, so judge the call by that.
+		err = nil
+	}
 	if ctx.Err() != nil {
 		err = ctx.Err()
 	}

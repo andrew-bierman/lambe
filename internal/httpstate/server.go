@@ -235,6 +235,17 @@ type StateSource interface {
 	Refresh() bool
 }
 
+const (
+	// requestBodyTimeout bounds how long a client may take to deliver a
+	// request body. It covers bodies no handler reads too: net/http drains
+	// those before it answers.
+	requestBodyTimeout = 5 * time.Second
+	// shutdownDrain bounds the wait for in-flight requests at shutdown. The
+	// daemon spends one shutdown budget on this surface and on stopping its
+	// agents, so a stalled client must not use it up.
+	shutdownDrain = 3 * time.Second
+)
+
 // Server serves the read-only state HTTP surface on a listener the caller
 // owns. Use New to construct one with defaults; the daemon wires the
 // StateSource and owns the lifecycle via Start/Shutdown.
@@ -243,13 +254,17 @@ type Server struct {
 	http   *http.Server
 	ln     net.Listener
 	log    func(format string, args ...any)
+	// bodyTimeout and drain are requestBodyTimeout and shutdownDrain, except
+	// in tests.
+	bodyTimeout time.Duration
+	drain       time.Duration
 }
 
 // New creates a Server serving source over the given listener. The listener
 // must already be bound; loopback binding is the caller's choice (see
 // ListenLoopback). The server is not started until Start is called.
 func New(source StateSource, ln net.Listener) *Server {
-	s := &Server{source: source, ln: ln}
+	s := &Server{source: source, ln: ln, bodyTimeout: requestBodyTimeout, drain: shutdownDrain}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/state", s.handleState)
 	mux.HandleFunc("GET /api/v1/queue", s.handleQueue)
@@ -308,6 +323,7 @@ func (s *Server) Start() error {
 	if s.log != nil {
 		s.http.ErrorLog = log.New(stdWriter(s.log), "", 0)
 	}
+	s.http.Handler = s.boundBody(s.http.Handler)
 	err := s.http.Serve(s.ln)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
@@ -315,10 +331,29 @@ func (s *Server) Start() error {
 	return err
 }
 
-// Shutdown gracefully stops the server, waiting for in-flight requests or
-// the context to complete, whichever happens first.
+// boundBody puts a read deadline on every request that announces a body. It
+// is not http.Server.ReadTimeout because that deadline also cancels the
+// context of a handler still working after the body arrived.
+func (s *Server) boundBody(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ContentLength != 0 {
+			_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(s.bodyTimeout))
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// Shutdown gracefully stops the server, waiting for in-flight requests until
+// the drain bound or the context ends, whichever happens first. Connections
+// still open then are closed, which cancels their requests, and the error
+// reports the incomplete drain.
 func (s *Server) Shutdown(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, s.drain)
+	defer cancel()
 	err := s.http.Shutdown(ctx)
+	if err != nil {
+		_ = s.http.Close()
+	}
 	// Serve may not have registered the bound listener when startup fails.
 	_ = s.ln.Close()
 	return err

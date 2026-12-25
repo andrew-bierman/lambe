@@ -252,10 +252,25 @@ func (s *Server) Connect(ctx context.Context, t mcp.Transport, opts *mcp.ServerS
 
 // ServeStdio runs the JSON-RPC serving loop over the given reader and
 // writer until the context is canceled or the transport closes. It blocks;
-// callers typically pass os.Stdin and os.Stdout.
+// callers typically pass os.Stdin and os.Stdout. Both endings cancel the
+// tool calls still in flight.
 func (s *Server) ServeStdio(ctx context.Context, in io.Reader, out io.Writer) error {
-	t := &mcp.IOTransport{Reader: io.NopCloser(in), Writer: nopWriteCloser{w: out}}
-	return s.sdk.Run(ctx, t)
+	// The SDK cancels in-flight calls when the client disconnects, but waits
+	// for them when its own context ends. Present cancellation as a
+	// disconnect so a slow tracker call cannot hold up process exit.
+	reader, writer := io.Pipe()
+	go func() {
+		_, err := io.Copy(writer, in)
+		_ = writer.CloseWithError(err)
+	}()
+	defer context.AfterFunc(ctx, func() { _ = writer.Close() })()
+	defer func() { _ = reader.Close() }()
+	t := &mcp.IOTransport{Reader: reader, Writer: nopWriteCloser{w: out}}
+	err := s.sdk.Run(context.WithoutCancel(ctx), t)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
 
 // nopWriteCloser adapts an io.Writer to the io.WriteCloser the SDK's

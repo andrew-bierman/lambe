@@ -105,6 +105,9 @@ type Options struct {
 	Stats harness.TurnStatsRecorder
 }
 
+// errClosed rejects work on a driver after Close.
+var errClosed = errors.New("acp: driver is closed")
+
 // Driver drives one ACP agent process. It implements harness.Driver. Runs
 // are serialized: one Run at a time. Events must be consumed concurrently
 // with Run.
@@ -125,6 +128,10 @@ type Driver struct {
 	replaying      bool
 
 	runMu sync.Mutex // serializes Run
+
+	// startGate serializes spawning, so racing callers share one process. It
+	// is a channel so a waiter can give up with its context.
+	startGate chan struct{}
 
 	wdMu     sync.Mutex // guards watchdog, runStart, tools
 	watchdog *proc.Watchdog
@@ -167,6 +174,8 @@ func New(opts Options) (*Driver, error) {
 		log:    logger,
 		events: make(chan harness.Event, 1024),
 		closed: make(chan struct{}),
+
+		startGate: make(chan struct{}, 1),
 	}, nil
 }
 
@@ -180,22 +189,62 @@ func (d *Driver) Capabilities() harness.Capabilities {
 // Start spawns the agent in ACP mode, performs the initialize handshake,
 // and creates or loads a session rooted at the configured directory. The event
 // loop is attached before Start returns, so no inbound update can be missed.
+// Start is a no-op while the agent is connected; an agent that has disconnected
+// is replaced on the same conversation, or fails with [ErrResumeNotSupported]
+// when it cannot restore one.
 func (d *Driver) Start(ctx context.Context) error {
+	if err := d.lockStart(ctx); err != nil {
+		return err
+	}
+	defer d.unlockStart()
+	return d.start(ctx)
+}
+
+func (d *Driver) lockStart(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	select {
+	case d.startGate <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	case <-d.closed:
-		return fmt.Errorf("acp: driver is closed")
+		return errClosed
+	}
+}
+
+func (d *Driver) unlockStart() { <-d.startGate }
+
+// start is Start for a caller that holds the start gate.
+func (d *Driver) start(ctx context.Context) error {
+	select {
+	case <-d.closed:
+		return errClosed
 	default:
 	}
 
 	d.mu.Lock()
-	if d.client != nil {
-		d.mu.Unlock()
-		return nil
+	old := d.client
+	if old != nil {
+		select {
+		case <-old.Done():
+			d.client = nil
+			if d.sessionID != "" {
+				d.opts.SessionID = d.sessionID
+			}
+		default:
+			d.mu.Unlock()
+			return nil
+		}
 	}
 	d.mu.Unlock()
+	if old != nil {
+		// The leader may be gone while its group is not.
+		if err := old.Close(context.WithoutCancel(ctx), d.opts.TerminateGrace); err != nil {
+			return err
+		}
+	}
 
 	dir := d.opts.CWD
 	if dir == "" {
@@ -223,6 +272,13 @@ func (d *Driver) Start(ctx context.Context) error {
 		return err
 	}
 	d.mu.Lock()
+	select {
+	case <-d.closed:
+		// Close ran while the process was spawning and could not see it.
+		d.mu.Unlock()
+		return errors.Join(errClosed, client.Close(context.WithoutCancel(ctx), d.opts.TerminateGrace))
+	default:
+	}
 	d.client = client
 	d.mu.Unlock()
 
@@ -350,6 +406,10 @@ func (d *Driver) Resume(ctx context.Context, sessionID string) error {
 		return fmt.Errorf("acp: cannot resume during an active turn")
 	}
 	defer d.runMu.Unlock()
+	if err := d.lockStart(ctx); err != nil {
+		return err
+	}
+	defer d.unlockStart()
 	d.mu.Lock()
 	old := d.client
 	d.client = nil
@@ -360,7 +420,7 @@ func (d *Driver) Resume(ctx context.Context, sessionID string) error {
 			return err
 		}
 	}
-	return d.Start(ctx)
+	return d.start(ctx)
 }
 
 // SessionStats returns the session's current usage snapshot, accumulated
@@ -386,8 +446,9 @@ func (d *Driver) Run(ctx context.Context, promptText string) (harness.Outcome, e
 		return out, err
 	}
 
+	result := make(chan harness.Outcome, 1)
 	d.mu.Lock()
-	d.result = make(chan harness.Outcome, 1)
+	d.result = result
 	d.abortRequests = 0
 	d.mu.Unlock()
 	d.armWatchdog()
@@ -413,7 +474,7 @@ func (d *Driver) Run(ctx context.Context, promptText string) (harness.Outcome, e
 	}
 
 	select {
-	case out := <-d.result:
+	case out := <-result:
 		d.finishRun()
 		return out, out.RunError()
 	case <-ctx.Done():
@@ -486,13 +547,21 @@ func (d *Driver) handleUpdate(n acpsdk.SessionNotification) {
 		d.mu.Unlock()
 	case u.ToolCall != nil:
 		d.flushMessage()
-		d.observeToolCall(u.ToolCall.ToolCallId, u.ToolCall.Title, u.ToolCall.Status)
+		status := u.ToolCall.Status
+		if status == "" { // the protocol default
+			status = acpsdk.ToolCallStatusPending
+		}
+		d.observeToolCall(u.ToolCall.ToolCallId, u.ToolCall.Title, status)
 	case u.ToolCallUpdate != nil:
 		d.flushMessage()
 		title, _ := u.ToolCallUpdate.Title.Value()
 		status, ok := u.ToolCallUpdate.Status.Value()
 		if !ok {
-			status = acpsdk.ToolCallStatusPending
+			// Unchanged status: the call may already have finished, so
+			// counting it as running would exempt a hung agent from the
+			// silence watchdog.
+			d.emit(harness.UnknownEvent{Type: "tool_call_update"})
+			return
 		}
 		d.observeToolCall(u.ToolCallUpdate.ToolCallId, title, status)
 	case u.UsageUpdate != nil:
@@ -536,21 +605,14 @@ func (d *Driver) handlePermissionDenied(toolTitle string) {
 // ensureStarted returns the live client and session id, starting the
 // process if needed.
 func (d *Driver) ensureStarted(ctx context.Context) (*client, string, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, "", err
-	}
-	d.mu.Lock()
-	client := d.client
-	sessionID := d.sessionID
-	d.mu.Unlock()
-	if client != nil {
-		return client, sessionID, nil
-	}
 	if err := d.Start(ctx); err != nil {
 		return nil, "", err
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.client == nil { // closed since Start returned
+		return nil, "", errClosed
+	}
 	return d.client, d.sessionID, nil
 }
 

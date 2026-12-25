@@ -36,7 +36,7 @@ type sysEnv struct {
 	// Label overrides the launchd label / systemd unit name (without
 	// ".service"), so an isolated unit never collides with the real one.
 	Label string
-	// StopWait bounds how long uninstall waits for launchd to finish
+	// StopWait bounds how long install and uninstall wait for launchd to finish
 	// stopping the job (its kill ladder takes up to the unit's ExitTimeOut).
 	// Zero skips the wait.
 	StopWait time.Duration
@@ -386,36 +386,50 @@ func serviceInstall(ctx context.Context, e sysEnv, out io.Writer, mgr, root, con
 		say(out, "not started; load it with `lambe service install` (without --root/--no-start)\n")
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	// Replacing a unit waits for the old daemon's kill ladder first.
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second+e.StopWait)
 	defer cancel()
-	for _, c := range startCommands(e, mgr, path, readErr == nil) {
-		if o, err := e.Run(ctx, c.argv[0], c.argv[1:]...); err != nil && !c.optional {
-			return fmt.Errorf("%s: %w: %s", strings.Join(c.argv, " "), err, strings.TrimSpace(o))
+	if mgr == "launchd" && readErr == nil {
+		// A replaced unit is booted out so launchd picks up the new
+		// definition. Failure is fine: it may not have been loaded.
+		e.bootout(ctx)
+	}
+	for _, c := range startCommands(e, mgr, path, readErr == nil && string(existing) != unit) {
+		if o, err := e.Run(ctx, c[0], c[1:]...); err != nil {
+			return fmt.Errorf("%s: %w: %s", strings.Join(c, " "), err, strings.TrimSpace(o))
 		}
 	}
 	say(out, "started; check with `lambe service status` and `lambe doctor`\n")
 	return nil
 }
 
-type serviceCmd struct {
-	argv     []string
-	optional bool // failure is tolerated
+// startCommands is the load sequence. changed reports that the unit replaced
+// a different one: systemd leaves a running daemon on its old definition
+// until it is restarted.
+func startCommands(e sysEnv, mgr, path string, changed bool) [][]string {
+	if mgr == "launchd" {
+		return [][]string{{"launchctl", "bootstrap", fmt.Sprintf("gui/%d", e.UID), path}}
+	}
+	cmds := [][]string{
+		{"systemctl", "--user", "daemon-reload"},
+		{"systemctl", "--user", "enable", "--now", e.unitName(mgr)},
+	}
+	if changed {
+		cmds = append(cmds, []string{"systemctl", "--user", "restart", e.unitName(mgr)})
+	}
+	return cmds
 }
 
-// startCommands is the load sequence. A replaced unit is booted out first
-// so launchd picks up the new definition; that step is allowed to fail.
-func startCommands(e sysEnv, mgr, path string, replacing bool) []serviceCmd {
-	if mgr == "launchd" {
-		domain := fmt.Sprintf("gui/%d", e.UID)
-		var cmds []serviceCmd
-		if replacing {
-			cmds = append(cmds, serviceCmd{[]string{"launchctl", "bootout", domain + "/" + e.unitName(mgr)}, true})
+// bootout unloads the launchd job and waits up to StopWait for it to stop:
+// bootout returns while the daemon is still shutting down, and launchd
+// refuses to bootstrap a label that is still loaded.
+func (e sysEnv) bootout(ctx context.Context) {
+	target := fmt.Sprintf("gui/%d/%s", e.UID, e.unitName("launchd"))
+	_, _ = e.Run(ctx, "launchctl", "bootout", target)
+	for deadline := time.Now().Add(e.StopWait); time.Now().Before(deadline); time.Sleep(250 * time.Millisecond) {
+		if _, err := e.Run(ctx, "launchctl", "print", target); err != nil {
+			return
 		}
-		return append(cmds, serviceCmd{[]string{"launchctl", "bootstrap", domain, path}, false})
-	}
-	return []serviceCmd{
-		{[]string{"systemctl", "--user", "daemon-reload"}, false},
-		{[]string{"systemctl", "--user", "enable", "--now", e.unitName(mgr)}, false},
 	}
 }
 
@@ -426,15 +440,8 @@ func serviceUninstall(ctx context.Context, e sysEnv, out io.Writer, mgr, root st
 		defer cancel()
 		// Best effort: the unit may never have been loaded.
 		if mgr == "launchd" {
-			target := fmt.Sprintf("gui/%d/%s", e.UID, e.unitName(mgr))
-			_, _ = e.Run(ctx, "launchctl", "bootout", target)
-			// bootout returns while the daemon is still shutting down; wait so
-			// "uninstalled" means the agent is really gone.
-			for deadline := time.Now().Add(e.StopWait); time.Now().Before(deadline); time.Sleep(250 * time.Millisecond) {
-				if _, err := e.Run(ctx, "launchctl", "print", target); err != nil {
-					break
-				}
-			}
+			// The wait makes "uninstalled" mean the agent is really gone.
+			e.bootout(ctx)
 		} else {
 			_, _ = e.Run(ctx, "systemctl", "--user", "disable", "--now", e.unitName(mgr))
 		}

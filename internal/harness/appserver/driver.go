@@ -172,17 +172,18 @@ func (d *Driver) start(ctx context.Context) error {
 	if c != nil {
 		select {
 		case <-c.readEnd:
-			d.mu.Lock()
-			d.opts.ThreadID = d.stats.SessionID
-			d.mu.Unlock()
-			closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-			err := d.shutdownClient(closeCtx)
-			cancel()
-			if err != nil {
-				return err
-			}
+		case <-c.stop:
 		default:
 			return nil
+		}
+		d.mu.Lock()
+		d.opts.ThreadID = d.stats.SessionID
+		d.mu.Unlock()
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		err := d.shutdownClient(closeCtx)
+		cancel()
+		if err != nil {
+			return err
 		}
 	}
 
@@ -358,14 +359,21 @@ func (d *Driver) onTraffic(c *client) {
 	}
 }
 
+// expire reports the watchdog kill, then shuts the server down in order. A
+// bare SIGKILL would orphan its tools: they run in their own process groups,
+// which only the server can stop.
 func (d *Driver) expire(c *client, t *turn, reason string) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if d.client != c || d.active != t || t.finished {
+		d.mu.Unlock()
 		return
 	}
 	d.finish(t, harness.Outcome{Kind: harness.OutcomeWatchdogKilled, Retryable: true, AttemptConsumed: true, Err: fmt.Errorf("app-server %s timeout", reason)})
-	_ = proc.Kill(c.pgid, syscall.SIGKILL)
+	c.retire()
+	d.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_ = c.close(ctx)
 }
 
 // Run submits a single turn and waits for its authoritative terminal update.

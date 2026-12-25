@@ -63,6 +63,10 @@ func TestE2ERunsOnWorkerHost(t *testing.T) {
 	workspaces := rig.addWorkerHost("lambe/requires:gpu", "local: true", "0s")
 	daemonCmd := rig.start("only")
 	rig.waitClosed(300 * time.Second)
+	rig.waitFor(30*time.Second, 100*time.Millisecond, "worker host workspace cleanup", func() bool {
+		left, _ := filepath.Glob(filepath.Join(workspaces, "[^.]*"))
+		return len(left) == 0
+	})
 	stopDaemon(t, daemonCmd)
 	if dirs := rig.gateDirs(); len(dirs) != 1 || filepath.Dir(dirs[0]) != workspaces {
 		t.Fatalf("gate ran in %v, want one run below %s\n%s", dirs, workspaces, rig.logText())
@@ -94,6 +98,10 @@ func TestE2EFailsOverWhenWorkerHostIsLost(t *testing.T) {
 		}
 	}
 	rig.waitClosed(300 * time.Second)
+	rig.waitFor(30*time.Second, 100*time.Millisecond, "worker host workspace cleanup", func() bool {
+		left, _ := filepath.Glob(filepath.Join(workspaces, "[^.]*"))
+		return len(left) == 0
+	})
 	stopDaemon(t, daemonCmd)
 	dirs := rig.gateDirs()
 	if len(dirs) != 1 || filepath.Dir(dirs[0]) != filepath.Join(rig.root, "ws") {

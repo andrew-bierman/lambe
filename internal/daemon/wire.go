@@ -510,6 +510,9 @@ func (r *harnessRunner) newDriver(req symphony.TurnRequest, agent *remoteAgent) 
 	profile := cfg.Profile(name)
 	persist := r.persistFor(req.SessionID)
 	env := agentEnvironment(profile.Env, cfg.Git)
+	if req.AgentMark != "" {
+		env = append(env, proc.AgentRunEnv+"="+req.AgentMark)
+	}
 	stderr := agentStderr{log: logging.Default().With("session", sess)}
 	dir, cwd := req.Workspace, ""
 	wrap := func(argv []string) []string { return argv }

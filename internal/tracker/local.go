@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -37,14 +39,53 @@ func ResolveBdBin(bin string) (string, error) {
 
 // NewLocal returns an embedded tracker over the bd binary at bin (empty
 // means PATH lookup) operating on dir and writing as actor. The journal is
-// enabled for every invocation this tracker makes.
+// enabled for every invocation this tracker makes, and so is the tracker
+// location: see pinnedBeadsDir.
 func NewLocal(bin, dir, actor string) (*Local, error) {
 	bin, err := ResolveBdBin(bin)
 	if err != nil {
 		return nil, err
 	}
-	shell := &ShellTransport{Bin: bin, Dir: dir, Actor: actor, Env: []string{"BD_EVENTS_JOURNAL=1"}}
+	env := []string{"BD_EVENTS_JOURNAL=1"}
+	pin, err := pinnedBeadsDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	if pin != "" {
+		env = append(env, "BEADS_DIR="+pin)
+	}
+	shell := &ShellTransport{Bin: bin, Dir: dir, Actor: actor, Env: env}
 	return &Local{Beads: NewBeads(shell, actor), shell: shell, bin: bin, dir: dir}, nil
+}
+
+// pinnedBeadsDir returns the BEADS_DIR that binds bd to dir's own tracker,
+// or "" to leave the location to bd. Without one, bd searches every parent
+// directory, so a configured path with no database of its own (or holding
+// only .beads/formulas) silently reads and writes, for example, ~/.beads.
+//
+// bd decides when the operator exported BEADS_DIR, and inside a git
+// repository, where it stops at the repository root and resolves linked
+// worktrees to the main checkout. A .beads/redirect is followed either way.
+func pinnedBeadsDir(dir string) (string, error) {
+	if os.Getenv("BEADS_DIR") != "" {
+		return "", nil
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", fmt.Errorf("resolve tracker directory: %w", err)
+	}
+	physical := abs
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		physical = resolved
+	}
+	for d := physical; ; d = filepath.Dir(d) {
+		if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil { // #nosec G703 -- existence check above the operator-configured tracker path
+			return "", nil
+		}
+		if d == filepath.Dir(d) {
+			return filepath.Join(physical, ".beads"), nil
+		}
+	}
 }
 
 // CreateTask adds an open task for the supervisor to pick up on its next poll.
@@ -95,7 +136,8 @@ func (l *Local) HasEnqueueReceipt(ctx context.Context, id, receipt string) (bool
 }
 
 // Init creates the tracker's .beads/ storage if the directory has none.
-// It is a no-op when storage already exists.
+// It is a no-op when storage already exists. A parent directory's tracker
+// does not count as storage (see pinnedBeadsDir).
 func (l *Local) Init(ctx context.Context) error {
 	status, err := l.shell.run(ctx, LaneWrite, []string{"status"})
 	if err == nil && len(status.Raw) > 0 {
@@ -109,8 +151,9 @@ func (l *Local) Init(ctx context.Context) error {
 	}
 	cmd := exec.CommandContext(ctx, l.bin, "init") // #nosec G204 -- fixed argv, binary resolved by the constructor
 	cmd.Dir = l.dir
+	cmd.Env = mergeEnv(os.Environ(), l.shell.Env)
 	cmd.WaitDelay = time.Second
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := cmd.CombinedOutput(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		if ctx.Err() != nil {
 			err = ctx.Err()
 		}

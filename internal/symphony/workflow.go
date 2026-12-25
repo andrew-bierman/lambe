@@ -645,6 +645,9 @@ func (l *Loader) Watch(ctx context.Context) error {
 	if err := watcher.Add(dir); err != nil {
 		return fmt.Errorf("watch %s: %w", dir, err)
 	}
+	// The file may have changed between the initial load and the watch above
+	// (startup recovery sits in between); Reload logs its own failures.
+	_ = l.Reload()
 	debounce := time.NewTimer(time.Hour)
 	debounce.Stop()
 	pending := false

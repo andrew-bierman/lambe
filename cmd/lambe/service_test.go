@@ -297,3 +297,64 @@ func TestServiceUninstallWaitsForLaunchdToStopTheJob(t *testing.T) {
 		t.Errorf("uninstall polled launchd %d times, want 3 (calls: %v)", prints, f.calls)
 	}
 }
+
+// TestServiceReinstallWaitsForLaunchdToStopTheJob models launchd: bootout
+// returns while the job is still stopping, and bootstrap of a label that is
+// still loaded fails.
+func TestServiceReinstallWaitsForLaunchdToStopTheJob(t *testing.T) {
+	t.Parallel()
+	loaded, stopping := false, 0
+	f := &fakeSys{reply: func(_ string, args []string) (string, error) {
+		switch args[0] {
+		case "bootout":
+			stopping = 2
+		case "print":
+			if stopping > 0 {
+				if stopping--; stopping == 0 {
+					loaded = false
+				}
+			}
+			if !loaded {
+				return "", errors.New("could not find service")
+			}
+		case "bootstrap":
+			if loaded {
+				return "Bootstrap failed: 5: Input/output error", errors.New("exit status 5")
+			}
+			loaded = true
+		}
+		return "", nil
+	}}
+	env := f.env("darwin", t.TempDir())
+	env.StopWait = 10 * time.Second
+	var out bytes.Buffer
+	args := []string{"install", "--force", "-config", writeConfig(t)}
+	for _, step := range []string{"install", "reinstall"} {
+		if err := runService(args, env, &out); err != nil {
+			t.Fatalf("%s: %v (calls: %v)", step, err, f.calls)
+		}
+	}
+}
+
+// TestServiceReplaceRestartsSystemdUnit pins that a replaced unit takes
+// effect: enable --now leaves an active daemon on its old definition. An
+// identical reinstall must not interrupt running agents.
+func TestServiceReplaceRestartsSystemdUnit(t *testing.T) {
+	t.Parallel()
+	f := &fakeSys{}
+	env := f.env("linux", t.TempDir())
+	var out bytes.Buffer
+	first, second := writeConfig(t), writeConfig(t)
+	for _, tc := range []struct {
+		config      string
+		wantRestart bool
+	}{{first, false}, {first, false}, {second, true}} {
+		f.calls = nil
+		if err := runService([]string{"install", "--force", "-config", tc.config}, env, &out); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(strings.Join(f.calls, "\n"), "restart lambe.service"); got != tc.wantRestart {
+			t.Errorf("restarted = %v, want %v (calls: %v)", got, tc.wantRestart, f.calls)
+		}
+	}
+}
