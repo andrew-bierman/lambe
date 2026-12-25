@@ -22,6 +22,11 @@ an isolated throwaway Dolt server, never a production tracker.
   meaningful on that one server. Do not federate leases across independent
   Dolt remotes; use the shared-server shape instead.
 
+- A daemon with [many stores](OPERATIONS.md#many-stores) claims in each as
+  `<actor>/<store>`, so the same rule holds: keep the base actor distinct per
+  host. Server-mode stores have no local change signal and are polled, at most
+  `multiplex.idle_poll` apart when quiet.
+
 Ownership fences in Lambe (all four are covered by tests below):
 
 1. `bd update --claim` is atomic; the loser gets `tracker.ErrLostRace`.

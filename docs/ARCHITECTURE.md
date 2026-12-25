@@ -37,6 +37,18 @@ lambe run
   surfaces read the same state: status, logs/tui, MCP, Rex, HTTP state API
 ```
 
+With `multiplex.enable`, `daemon.Mux` runs one such daemon per task store in a
+single process. It replaces their tick loops with one scheduler, which scans a
+store when it is busy, due, or its database changed, and it shares one worker
+budget and one state API listener between them.
+
+```
+lambe run
+  Mux  (combined lock, signals, scheduler, worker budget, combined snapshot)
+    store api: daemon with its own lock, actor, claims, checkpoints, workspaces
+    store web: ...
+```
+
 ## Package map
 
 | Package | Responsibility |
@@ -73,6 +85,10 @@ lambe run
 - **Surfaces own nothing.** TUI, Rex, MCP and the dashboard render or proxy
   daemon state; none can mutate it except through the same control stack.
 
+- **Stores are isolated, not merged.** A multiplexed daemon composes complete
+  single-store daemons instead of teaching the loop about several trackers, so
+  the loop's guarantees hold per store and a broken store fails alone.
+
 ## Where state lives
 
 | What | Where |
@@ -81,6 +97,7 @@ lambe run
 | Pinned workflow, attempt, turn, thread, retry deadline | Checkpoints under the state directory (`lambe state-dir`) |
 | Per-issue workspaces | `workspace.root`, default under the state directory |
 | Instance lock and live state-API descriptor | State directory (`lambe.lock`, `live/`) |
+| Combined view of a multiplexed daemon | `live/` under the state directory, derived from each store's own snapshot |
 | Config | `~/Library/Application Support/lambe/config.yaml` (macOS), `$XDG_CONFIG_HOME/lambe/config.yaml` or `~/.config/lambe/config.yaml` (Linux) |
 
 ## Contributing a change

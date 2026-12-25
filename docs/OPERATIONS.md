@@ -18,7 +18,8 @@ the sync model, liveness invariants, and what to do when lambe asks for a human.
 5. Check the morning read: `lambe status`.
 
 Lambe locks each tracker instance within its state directory so a second
-`lambe run` for that instance exits. Separate task stores can run side by side.
+`lambe run` for that instance exits. Separate task stores can run side by side,
+as separate daemons or [in one](#many-stores).
 
 ## Deployment recipes
 
@@ -52,7 +53,8 @@ directory. Enable `stateapi.enable` on a daemon to include its cached ready
 and blocked tasks. Active runs remain visible when queue readiness is
 unavailable. Use repeatable `--state-dir DIR` flags for installations with
 separate state directories. `lambe global --json` emits those same grouped
-queues for clients. Each queue carries `config_path` (the file its daemon
+queues for clients. A daemon with [many stores](#many-stores) appears as one
+queue per store. Each queue carries `config_path` (the file its daemon
 loaded) and, when that is a project `.lambe/config.yaml`, `project_dir`,
 the folder it belongs to. A daemon that loaded the user-level config has no
 `project_dir`: it is not tied to one folder. The default is every queue on
@@ -69,12 +71,82 @@ Group repos that can share a queue and worker permissions. Use one daemon
 per queue per worker host, with named workflows for repo-specific behavior.
 The daemon starts workers as tasks are claimed. Set
 `agent.max_concurrent_agents` in the daemon's default `WORKFLOW.md` to cap
-concurrent work across its named workflows. Use separate queues and daemons
-where credentials or ownership need isolation.
+concurrent work across its named workflows. When repo-local stores must stay
+independent, let one daemon supervise [many stores](#many-stores). Use
+separate daemons where credentials or operating-system users differ.
 
-Each daemon currently supervises only its primary task store. If hundreds
-of repo-local stores must remain independent, a single daemon would need a
-multi-store scheduler that multiplexes those stores under one worker budget.
+### Many stores
+
+By default a daemon supervises the first entry in `trackers` and warns about
+the rest. Set `multiplex.enable` to supervise them all from one process:
+
+```yaml
+multiplex:
+  enable: true
+  max_workers: 6    # agents running at once across all stores
+  idle_poll: 5m     # longest a quiet store goes between scans
+trackers:
+  - {name: api, type: repo, path: /home/you/code/api}
+  - {name: web, type: repo, path: /home/you/code/web}
+```
+
+[examples/multi-store](../examples/multi-store/lambe.yaml) has a commented
+version. Each store uses its tracker's `workflow_path`, else the
+configuration's `workflow_path` or first named workflow, else `WORKFLOW.md` in
+the store's directory, else the one in the user config directory. Completion
+gates come from each store's own formulas unless a named workflow sets its own
+gate directory.
+
+**Before enabling it on existing stores, let running work finish and stop the
+old daemons.** Each store claims as `<actor>/<store>` and keeps workspaces
+under `<workspace root>/<instance>/`. Both differ from a single-store daemon,
+so claims and workspaces from before the change are not picked up. A separate
+daemon still running on one of the stores keeps its lock, and that store shows
+as `down` until the daemon stops.
+
+**Isolation.** Every store has its own lock, actor, claims, checkpoints,
+workspaces, gate log and live snapshot. Two stores may use the same issue IDs.
+A store that cannot start (missing directory, workflow or gate) is `down` and
+retried with a growing delay while the others run. The daemon exits only when
+no store at all can be opened. All stores share one process, user, harness
+configuration and environment, so this is not a security boundary.
+
+**Workers.** `multiplex.max_workers` caps agents across all stores. Stores that
+are waiting get free slots in turn. Each workflow's
+`agent.max_concurrent_agents` still applies within its store.
+
+**Idle cost.** A quiet embedded Beads store costs one small file read per tick
+and starts no subprocess: the daemon reads the database's manifest and scans
+the store when it changes. A new task is therefore noticed within about one
+tick. Busy stores are scanned every tick, and `supervisor.bd_max_concurrency`
+limits `bd` processes across all stores.
+
+Some changes do not touch that file. A quiet store notices them only at its
+next scan, up to `idle_poll` later:
+
+- a deferral that expires in Beads
+- [formula triggers](REFERENCE.md#recurring-responsibilities)
+- any change in a server-mode Beads store or a `command` store; `wake_command`
+  prompts a scan of these
+
+Lower `idle_poll` if that is too slow. Lambe's own scheduled retries are not
+affected.
+
+**Commands.** Issues from several stores are written `STORE/ISSUE`.
+
+| Command | Without `--store` | With `--store NAME` |
+| --- | --- | --- |
+| `lambe status` | every store; empty ones share one line, unreadable ones are reported in place and make the exit code 1 | that store's report |
+| `lambe logs` | output from every store, as `STORE/ISSUE` | that store, with plain issue IDs |
+| `lambe tui` | combined dashboard with store health; it cannot create or change tasks | that store, with its queue and task actions |
+| `lambe claims`, `enqueue`, `mcp` | usage error: they act on one store | that store |
+| `lambe doctor` | checks every store and groups the results | not available |
+
+`lambe status` reads every tracker with several `bd` calls each, so it takes a
+while with a hundred stores. `lambe tui` and `lambe logs` read the daemon's
+snapshot and cost the same for any number.
+
+`SIGHUP` reloads the configuration. Adding or removing stores needs a restart.
 
 ### Event-driven kickoff
 
@@ -104,7 +176,12 @@ fails. It answers "could my agents be silently stalled right now?":
 | `loop` | age of the daemon's loop heartbeat (`tick_at`) while its PID is alive; warns when a cycle is slow, fails when the loop is wedged | check the daemon log; restart the daemon |
 | `service` | launchd/systemd unit installed, running, and pointing at this config | `lambe service install [--force]` |
 | `stateapi` | with `stateapi.enable`, the descriptor's loopback API answers with its token | restart the daemon |
+| `stores` | with `multiplex.enable`, the stores the running daemon reports as down or failing | fix the named store; the daemon keeps retrying |
 | `rex` | Rex detected (optional) | none |
+
+With `multiplex.enable`, the workflow, tracker, gates and state API checks run
+for every store: passing stores share one line, and stores with the same
+problem share another.
 
 `daemon`, `progress` and `loop` read the daemon's live snapshot. `progress`
 measures the latest agent activity or phase change; `loop` measures the loop

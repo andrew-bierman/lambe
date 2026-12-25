@@ -5,7 +5,7 @@ code or documentation it is grounded in where one exists.
 
 ## Actor
 
-The tracker identity Lambe stamps on claims and heartbeats (`lambe@<machine>` by default). Hosts sharing a tracker need distinct actors.
+The tracker identity Lambe stamps on claims and heartbeats (`lambe@<machine>` by default). Hosts sharing a tracker need distinct actors. A multiplexed daemon claims in each store as `<actor>/<store>`.
 
 ## Attempt
 
@@ -66,6 +66,10 @@ not federated across remotes; an expired lease can be reclaimed so another host
 can take the item ([Design](MULTI-MACHINE.md#design),
 [Heartbeat, TTL, and reclaim](OPERATIONS.md#heartbeat-ttl-and-reclaim)).
 
+## Multiplexed daemon
+
+One `lambe run` that supervises every configured tracker (`multiplex.enable`) under one worker limit. See [many stores](OPERATIONS.md#many-stores).
+
 ## Needs-human
 
 Needs-human is the terminal state for an item Lambe stops retrying on its own —
@@ -82,6 +86,10 @@ A running run with no agent activity for `supervisor.stall_after` (default 5m). 
 ## State directory
 
 Where Lambe keeps its lock, checkpoints and live descriptors (`lambe state-dir`; override with `LAMBE_STATE_DIR`). Keep it across upgrades.
+
+## Store
+
+A task store: one entry in `trackers`, usually a repository's Beads database. Its name selects it with `--store` and prefixes its issues (`STORE/ISSUE`) in combined views.
 
 ## Symphony
 

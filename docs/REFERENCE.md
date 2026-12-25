@@ -194,6 +194,13 @@ The input limit is 4 MiB and 1,000 run and history entries combined.
 
 Pass the same `-config FILE` to these commands when using a custom configuration.
 
+When one daemon supervises [many stores](OPERATIONS.md#many-stores), these
+commands show all of them and name issues `STORE/ISSUE`; `--store NAME` narrows
+them to one store with plain issue IDs. The JSON snapshot then has a `Stores`
+list with each store's `Name`, `Instance`, `Path`, `State` (`starting`, `down`,
+`failing`, `idle`, `active` or `waiting`), `Active` run count, `Error` and
+`ScannedAt`.
+
 ### Shell completions
 
 `lambe completion bash|zsh|fish` prints a completion script for commands,
@@ -405,6 +412,9 @@ evaluation, and gate evaluation have separate control deadlines (half the silenc
 timeout, with a one-minute minimum). Tracker subprocesses also have a one-minute
 per-command bound. A gate timeout retries the gate on the same settled output;
 it does not consume another agent attempt.
+
+To supervise several trackers from one daemon, set `multiplex.enable`; see
+[many stores](OPERATIONS.md#many-stores).
 
 ## Keeping the daemon running
 
