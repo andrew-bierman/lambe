@@ -1310,6 +1310,9 @@ func (w *worker) runAttempt(ctx, daemonCtx context.Context, s *session, nextAtte
 		Number:    s.attempt,
 	}); err != nil {
 		log.Error("record attempt failed; not prompting agent", "error", err)
+		if !l.SymphonyProfile {
+			spaces.RunAfterRun(daemonCtx, ws.Dir, wf.Hooks)
+		}
 		w.schedule(s, RetryContinuation, l.ContinuationDelay)
 		return
 	}
@@ -1384,6 +1387,9 @@ func (w *worker) runTurn(ctx, daemonCtx context.Context, s *session, spaces Work
 	s.started = true
 	if err := l.saveCheckpoint(s, checkpointRunning, nil); err != nil {
 		log.Error("checkpoint failed; not prompting agent", "error", err)
+		if !l.SymphonyProfile {
+			spaces.RunAfterRun(daemonCtx, ws.Dir, wf.Hooks)
+		}
 		s.turn--
 		s.started = startedBefore
 		w.schedule(s, RetryContinuation, l.ContinuationDelay)
