@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -189,6 +190,7 @@ func diagnose(ctx context.Context, e doctorEnv, configFile string) []checkResult
 		}
 	}
 	rs = append(rs, checkHarness(cfg))
+	rs = append(rs, checkWorkerHosts(ctx, cfg)...)
 	rs = append(rs, checkIdentity(e, cfg))
 	rs = append(rs, checkDaemon(e, cfg)...)
 	rs = append(rs, checkOrphanClaims(e, stores)...)
@@ -408,7 +410,38 @@ func checkHarness(cfg *config.Config) checkResult {
 		return r
 	}
 	r.Status, r.Detail = statusOK, cmpOr(cfg.Harness, "pi")+" backend is runnable"
+	if !cfg.Worker.Local && len(cfg.WorkerHosts()) > 0 {
+		r.Detail = cmpOr(cfg.Harness, "pi") + " backend runs only on worker hosts"
+	}
 	return r
+}
+
+// checkWorkerHosts contacts every worker host at once. A host that is offline
+// is a warning, because runs go elsewhere; one without the agent is a failure,
+// because runs sent there cannot start.
+func checkWorkerHosts(ctx context.Context, cfg *config.Config) []checkResult {
+	hosts := cfg.WorkerHosts()
+	rs := make([]checkResult, len(hosts))
+	var wg sync.WaitGroup
+	for i, h := range hosts {
+		wg.Go(func() {
+			r := checkResult{Name: "host " + h.Name, Status: statusOK, Detail: "reachable"}
+			health, err := daemon.CheckWorkerHost(ctx, cfg, h)
+			switch {
+			case errors.Is(err, daemon.ErrHarnessMissing):
+				r.Status, r.Detail = statusFail, err.Error()
+				r.Fix = "install the agent there, or set PATH in this host's `env`; its login shell is `sh -lc`"
+			case err != nil:
+				r.Status, r.Detail = statusWarn, err.Error()
+				r.Fix = "check that `ssh " + h.Target + " true` works without a prompt"
+			case health.CPUs > 0:
+				r.Detail += fmt.Sprintf(", load %.2f on %d CPUs", health.Load, health.CPUs)
+			}
+			rs[i] = r
+		})
+	}
+	wg.Wait()
+	return rs
 }
 
 // lockHeld reports whether another process holds the daemon's state lock.

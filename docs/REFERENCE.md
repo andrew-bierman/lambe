@@ -284,6 +284,43 @@ Project configs hold absolute paths (`init` writes them), so a project config
 is also how `lambe global` ties a queue to a folder (see
 [One view across queues](OPERATIONS.md#one-view-across-queues)).
 
+### Global queue listing
+
+`lambe global` lists the queues of this machine's daemons. With `--all-hosts`
+or `--host NAME` (repeatable) it also reads machines from the config's
+[`hosts` list](OPERATIONS.md#queues-on-other-hosts).
+
+| Flag | Meaning |
+| --- | --- |
+| `--json` | Print a JSON array of queues. |
+| `--project` | Only queues of the current project. This machine only: a usage error with the host flags. |
+| `--state-dir DIR` | State directory to search on this machine; repeatable. |
+| `--all-hosts` | Also query every configured host. A usage error when none is configured. |
+| `--host NAME` | Also query this host; repeatable. An unknown name is a usage error. |
+| `--timeout DURATION` | Longest wait for each host; default `10s`, must be positive. |
+| `--config FILE` | Config that holds the `hosts` list. The config is read only with `--all-hosts` or `--host`. |
+
+Each JSON element has `state_dir`, `instance`, and `rows`, and when known
+`machine`, `config_path`, `project_dir`, `runs`, and `error`. Two more fields
+appear only for other hosts:
+
+- `host`: the configured host name. It is absent for this machine.
+- `error_kind`: set when a whole host is unavailable. The element then has
+  `host`, `error`, empty `rows`, and an empty `state_dir` and `instance`.
+
+| `error_kind` | Meaning |
+| --- | --- |
+| `offline` | The host could not be reached, or refused the login. |
+| `timeout` | No answer within `--timeout`. |
+| `lambe_missing` | `lambe` is not on the host's login `PATH`, or cannot run. |
+| `incompatible` | The host's `lambe` rejected the query, or its output could not be read. |
+| `failed` | Anything else, such as a broken shell profile. |
+
+Treat unknown values as `failed`. An unavailable host does not change the exit
+code. An `error` without `error_kind` concerns one instance, as it does locally.
+
+### Status and state directory
+
 For scripts and tools that compose Lambe, two read-only commands print JSON
 and share the exit codes above:
 

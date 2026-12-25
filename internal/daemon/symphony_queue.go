@@ -24,7 +24,7 @@ func (d *Daemon) refreshSymphonyQueue(ctx context.Context) {
 	}
 	var rep Report
 	for _, issue := range issues {
-		if issue.Assignee != "" || SkipsMachine(issue.Labels, d.opts.Machine) ||
+		if issue.Assignee != "" || !d.eligible(issue.Labels) ||
 			!containsRequiredLabels(issue.Labels, wf.RequiredLabels) {
 			continue
 		}

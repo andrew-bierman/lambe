@@ -38,6 +38,13 @@ can only be set in the file.
 | `stateapi.enable` | boolean | false | `LAMBE_STATEAPI_ENABLE` | Serve bearer-authenticated state reads and operator actions on loopback. Off means no listener exists. |
 | `stateapi.addr` | string | 127.0.0.1:0 | `LAMBE_STATEAPI_ADDR` | Loopback `host:port` to bind; port 0 picks an ephemeral port. Non-loopback addresses are rejected. |
 | `rex.enable` | boolean | false | `LAMBE_REX_ENABLE` | Opt in to daemon-side Rex sessions and status badges. Rex palette actions can read Lambe state without it. |
+| `capabilities` | list | unset | file only | Names describing this host, matched by `lambe/requires:<name>` and `lambe/prefers:<name>` task labels. See MULTI-MACHINE.md. |
+| `hosts` | list | unset | file only | Other machines, each with `name`, `transport` (`ssh` or `rex`), optional `target`, `capabilities`, `state_dirs`, and `lambe` (path of the remote binary). `worker: true` also runs agents there and accepts `workspace_root`, `max_concurrent`, `max_load`, and `env`. See MULTI-MACHINE.md. |
+| `worker.local` | boolean | true | `LAMBE_WORKER_LOCAL` | Run agents on this host as well as on worker `hosts`. Turning it off requires a worker host. |
+| `worker.local_max_concurrent` | integer | 0 | `LAMBE_WORKER_LOCAL_MAX_CONCURRENT` | Most agents on this host when worker `hosts` are configured. `0` leaves only the workflow's own limit. |
+| `worker.offline_grace` | duration | 10m | `LAMBE_WORKER_OFFLINE_GRACE` | How long a worker host that already ran part of a task must stay unreachable before the task restarts elsewhere as a new attempt. Work that never started moves immediately. |
+| `worker.probe_interval` | duration | 30s | `LAMBE_WORKER_PROBE_INTERVAL` | How often each worker host's reachability and load are checked. |
+| `worker.probe_timeout` | duration | 10s | `LAMBE_WORKER_PROBE_TIMEOUT` | Bound on one worker host check and on connecting to a worker host. |
 | `supervisor.tick_seconds` | integer | 10 | `LAMBE_SUPERVISOR_TICK_SECONDS` | Supervisor loop cadence in seconds. |
 | `supervisor.attempt_cap` | integer | 8 | `LAMBE_SUPERVISOR_ATTEMPT_CAP` | Most attempts per work item before it becomes needs-human. Must be at least 1. |
 | `supervisor.silence_timeout` | duration | 10m | `LAMBE_SUPERVISOR_SILENCE_TIMEOUT` | No agent output for this long: the watchdog probes, then kills the run. |

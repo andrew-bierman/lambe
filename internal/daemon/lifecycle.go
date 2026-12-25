@@ -140,6 +140,9 @@ type Daemon struct {
 	primary  tracker.Tracker
 	loop     Ticker
 	workflow *symphony.Loader
+	// eligible reports whether any machine of this daemon could run an issue
+	// with these labels; the loop wiring sets it.
+	eligible func(labels []string) bool
 	flusher  Flusher
 	poking   atomic.Int32
 	// cycleMu serializes cycles: the Symphony loop requires one tick at a
@@ -703,6 +706,9 @@ func (d *Daemon) reload() {
 		d.log.Error("config reload rejected, keeping running config",
 			"category", CategoryUnknown, "error", err)
 		return
+	}
+	if hostsChanged(d.config(), cfg) {
+		d.log.Warn(hostsNeedRestart)
 	}
 	d.cfg.Store(cfg)
 	d.log.Info("config reloaded", "config", cfg.Summary())
