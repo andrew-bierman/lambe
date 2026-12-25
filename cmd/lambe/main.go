@@ -24,6 +24,7 @@ import (
 	"github.com/andrew-bierman/lambe/internal/httpstate"
 	"github.com/andrew-bierman/lambe/internal/logging"
 	"github.com/andrew-bierman/lambe/internal/mcp"
+	"github.com/andrew-bierman/lambe/internal/overrides"
 )
 
 // Build information, overridable at link time via -ldflags.
@@ -104,6 +105,9 @@ func resolveConfigPath(explicit string) (path, source string, err error) {
 
 // runDaemon assembles and runs the daemon until a terminating signal.
 func runDaemon(args []string) error {
+	// Go kills a process that writes to a broken stderr unless it asked for
+	// SIGPIPE. Losing the log reader must not take the agents down with it.
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
 	cfg, configPath, err := parseRunConfig(args)
 	if err != nil {
 		return err
@@ -112,7 +116,7 @@ func runDaemon(args []string) error {
 		return runSymphony(cfg, configPath)
 	}
 	if cfg.Multiplexed() {
-		if err := daemon.CheckHarness(cfg); err != nil {
+		if err := requireAnyHarness(cfg); err != nil {
 			return err
 		}
 		m, err := newMux(cfg, configPath)
@@ -129,14 +133,19 @@ func runDaemon(args []string) error {
 		return err
 	}
 
-	if err := daemon.CheckHarness(cfg); err != nil {
+	set, plans, err := planRuns(cfg)
+	if err != nil {
 		return err
 	}
-
+	if err := checkRuns(cfg, plans); err != nil {
+		return err
+	}
 	if err := requireGates(cfg); err != nil {
 		return err
 	}
-	d, err := daemon.New(daemonOptions(cfg, configPath))
+	opts := daemonOptions(cfg, configPath)
+	opts.Overrides = set
+	d, err := daemon.New(opts)
 	if err != nil {
 		return err
 	}
@@ -150,16 +159,21 @@ func parseRunConfig(args []string) (*config.Config, string, error) {
 	fs := flag.NewFlagSet("lambe run", flag.ContinueOnError)
 	configFile := fs.String("config", "", configFlagHelp)
 	symphonyMode := fs.Bool("symphony", false, "run the workflow-owned Symphony profile")
+	overridePairs := addOverrideFlags(fs)
 	if err := parseFlags(fs, args); err != nil {
 		return nil, "", err
 	}
 	if fs.NArg() > 1 {
 		return nil, "", usageError{fmt.Errorf("expected one workflow path, got %v", fs.Args())}
 	}
+	if err := overridePairs.check(*symphonyMode); err != nil {
+		return nil, "", err
+	}
 	cfg, configPath, err := loadConfig(*configFile)
 	if err != nil {
 		return nil, "", err
 	}
+	cfg.Overrides = *overridePairs
 	if cfg.Multiplexed() && *symphonyMode {
 		return nil, "", usageError{errors.New("--symphony runs one workflow-owned tracker and cannot be combined with multiplex.enable")}
 	}
@@ -363,6 +377,10 @@ const workflowTemplate = `---
 # This file hot-reloads: a valid edit applies from the next claim; an
 # invalid edit is logged and the last-good copy keeps serving. In-flight
 # runs always finish under the revision they claimed.
+#
+# Optional, for everyone who uses this file (docs/OVERRIDES.md):
+#   harness: claude
+#   fallback_harness: [agy, pi]   # tried in order at a provider limit
 hooks:
   timeout_ms: 60000
   # Runs once, only when the workspace directory is first created.
@@ -443,6 +461,7 @@ func runInit(args []string, in io.Reader, out io.Writer) error {
 	nonInteractive := fs.Bool("non-interactive", false, "skip all prompts and use defaults")
 	trackerFlag := fs.String("tracker", "", "adopt the Beads tracker at this path (required to use one above the current directory)")
 	trackerCommand := fs.String("tracker-command", "", "custom task-store adapter command as a JSON argv array")
+	withOverrides := fs.Bool("overrides", false, "also write a starter overrides.yaml in the user config directory")
 	toProject := fs.Bool("project", false, "write the config to ./"+config.ProjectConfigRel+" (this project only)")
 	toUser := fs.Bool("global", false, "write the config to the user config path")
 	if err := parseFlags(fs, args); err != nil {
@@ -499,8 +518,12 @@ func runInit(args []string, in io.Reader, out io.Writer) error {
 		}
 		*harness = "acp"
 	}
+	detected, err := detectInitHarnesses()
+	if err != nil {
+		return err
+	}
 	if *harness == "" && !*nonInteractive {
-		*harness, acpOpts, err = chooseInitHarness(reader, out)
+		*harness, acpOpts, err = chooseInitHarness(detected, reader, out)
 		if err != nil {
 			return usageError{err}
 		}
@@ -509,7 +532,8 @@ func runInit(args []string, in io.Reader, out io.Writer) error {
 		*harness = "pi"
 	}
 	resolveInitExecutable(cwd, acpOpts.Command)
-	if _, err := daemon.HarnessCommand(&config.Config{Harness: *harness, ACP: acpOpts}); err != nil {
+	harnessArgv, err := daemon.HarnessCommand(&config.Config{Harness: *harness, ACP: acpOpts})
+	if err != nil {
 		return usageError{err}
 	}
 
@@ -545,6 +569,13 @@ func runInit(args []string, in io.Reader, out io.Writer) error {
 	absTracker, err := filepath.Abs(trackerDir)
 	if err != nil {
 		return err
+	}
+
+	overridesDst := overrides.UserPath()
+	_, statErr := os.Lstat(overridesDst)
+	hasOverrides := statErr == nil
+	if !*withOverrides && !*nonInteractive && !hasOverrides {
+		*withOverrides = chooseInitOverrides(overridesDst, reader, out)
 	}
 
 	cfgYAML := fmt.Sprintf("# lambe configuration written by lambe init.\n"+
@@ -598,8 +629,35 @@ func runInit(args []string, in io.Reader, out io.Writer) error {
 		return fmt.Errorf("write config: %w", err)
 	}
 	say(out, "wrote config %s\n", configPath)
+	if *withOverrides {
+		if hasOverrides {
+			say(out, "kept existing %s\n", overridesDst)
+		} else {
+			if err := os.MkdirAll(filepath.Dir(overridesDst), 0o750); err != nil {
+				return fmt.Errorf("create user config directory: %w", err)
+			}
+			if err := writeInitFile(overridesDst, starterOverrides(*harness, detected)); err != nil {
+				return fmt.Errorf("write overrides.yaml: %w", err)
+			}
+			say(out, "wrote %s (every setting is commented out)\n", overridesDst)
+		}
+	}
 
 	say(out, "\nnext steps:\n")
+	install := harnessInstalls[cmp.Or(acpOpts.Agent, *harness)]
+	if len(acpOpts.Command) > 0 {
+		install = ""
+	}
+	if step := installStep(harnessArgv[0], install, "install it or correct acp.command in "+configPath); step != "" {
+		say(out, "  %s\n", step)
+	}
+	if trackerType == "repo" {
+		if step := installStep("bd", beadsInstall, ""); step != "" {
+			say(out, "  %s\n", step)
+		}
+	} else if step := installStep(trackerArgv[0], "", "create the adapter there or correct trackers[0].command in "+configPath+" (see docs/TASK-STORE-ADAPTERS.md)"); step != "" {
+		say(out, "  %s\n", step)
+	}
 	if !found {
 		gatePath := filepath.Join(formulaDir, "gate.formula.toml")
 		say(out, "  cd %s && bd init   # create the tracker `lambe init` could not find\n", shellQuote(absTracker))
@@ -725,7 +783,6 @@ func maybeInitTracker(dir string, nonInteractive bool, in io.Reader, out io.Writ
 	bd, err := exec.LookPath("bd")
 	if err != nil {
 		say(out, "no .beads tracker found at or above %s and no `bd` on PATH.\n", dir)
-		say(out, "install beads (https://beads.direct) and run `bd init` there, add a [gate] formula, then run `lambe doctor`.\n")
 		return dir, false, nil
 	}
 	say(out, "no .beads tracker found at or above %s.\ninitialize one now with `%s init`? [y/N] ", dir, bd)
@@ -754,17 +811,16 @@ func requireGates(cfg *config.Config) error {
 	if len(cfg.Trackers) == 0 {
 		return errors.New("no trackers configured; run lambe init or configure a local tracker")
 	}
-	dir := cfg.Trackers[0].FormulasDir()
-	if len(cfg.Workflows) > 0 {
-		for _, route := range cfg.Workflows {
-			gateDir := cmp.Or(route.GateDir, dir)
-			if err := requireGateDir(gateDir); err != nil {
-				return fmt.Errorf("workflow %s: %w", route.Name, err)
-			}
-		}
-		return nil
+	_, plans, err := planRuns(cfg)
+	if err != nil {
+		return err
 	}
-	return requireGateDir(dir)
+	for _, plan := range plans {
+		if plan.Gates == nil {
+			return requireGateDir(cfg.Trackers[0].FormulasDir())
+		}
+	}
+	return nil
 }
 
 func requireGateDir(dir string) error {

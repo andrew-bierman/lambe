@@ -32,7 +32,8 @@ func (c *Config) Profile(name string) HarnessProfile {
 	return HarnessProfile{Driver: name}
 }
 
-func (c *Config) hasHarness(name string) bool {
+// HasHarness reports whether name is a built-in harness or a named profile.
+func (c *Config) HasHarness(name string) bool {
 	_, named := c.HarnessProfiles[name]
 	return named || validHarness(name)
 }

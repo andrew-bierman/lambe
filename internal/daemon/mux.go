@@ -19,6 +19,7 @@ import (
 
 	"github.com/andrew-bierman/lambe/internal/config"
 	"github.com/andrew-bierman/lambe/internal/httpstate"
+	"github.com/andrew-bierman/lambe/internal/overrides"
 	"github.com/andrew-bierman/lambe/internal/surface/rex"
 	"github.com/andrew-bierman/lambe/internal/symphony"
 	"github.com/andrew-bierman/lambe/internal/tracker"
@@ -45,6 +46,8 @@ type MuxOptions struct {
 	// Preflight, when set, checks one store before each attempt to open it.
 	// A failure keeps only that store down.
 	Preflight func(*config.Config) error
+	// LoadOverrides, when set, opens one store's run-setting layers.
+	LoadOverrides func(*config.Config) (*overrides.Set, error)
 }
 
 // Mux supervises many independent task stores from one process. Each store is
@@ -234,6 +237,7 @@ func (m *Mux) reload() {
 		m.log.Error("config reload rejected, keeping running config", "error", err)
 		return
 	}
+	cfg.Overrides = m.cfg.Load().Overrides
 	if hostsChanged(m.cfg.Load(), cfg) {
 		m.log.Warn(hostsNeedRestart)
 	}
@@ -359,6 +363,12 @@ func (s *muxStore) open(ctx context.Context, report func()) error {
 	opts := m.opts.Options
 	opts.Config, opts.Actor, opts.WorkflowPath = cfg, cfg.Actor, cfg.WorkflowPath
 	opts.LockName, opts.Log, opts.mux = s.lockName, m.log.With("store", s.name), s
+	if m.opts.LoadOverrides != nil {
+		var err error
+		if opts.Overrides, err = m.opts.LoadOverrides(cfg); err != nil {
+			return err
+		}
+	}
 	wire := m.opts.WireStore(cfg)
 	opts.Wire = func(asm *Assembly) error {
 		if m.surface != nil {

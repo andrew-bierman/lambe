@@ -361,6 +361,7 @@ func (v *liveView) update(id string, change func(*LiveRun)) {
 			reg.runs[id] = run
 		}
 		run.ProjectionOnly = true
+		run.Identifier = r.Identifier
 		run.Session, run.Workspace, run.State, run.Attempt = r.Thread, r.Workspace, state, r.Attempt
 		run.LastEventAt, run.WakeAt, run.Tail, run.Outcome = time.Now(), r.WakeAt, r.Tail, r.Phase
 		reg.mu.Unlock()

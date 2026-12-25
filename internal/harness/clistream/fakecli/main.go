@@ -22,6 +22,8 @@
 // message instead follows the supervision script: append "pid unix-nano
 // session" to LAMBE_FAKE_DIR/spawns.log, stay quiet inside a tool for
 // LAMBE_FAKE_QUIET, and write done.txt, except on the very first message.
+// Protocols named in LAMBE_FAKE_LIMITED report an exhausted quota instead, and
+// every message appends "protocol model $LAMBE_FAKE_EXTRA" to runs.log.
 //
 // Conversations are files in LAMBE_FAKE_DIR, so resuming one that was never
 // saved fails the way the real CLIs fail.
@@ -29,6 +31,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -51,6 +54,7 @@ type message struct {
 
 type cli struct {
 	proto     string
+	model     string
 	session   string
 	dir       string
 	input     chan message
@@ -70,10 +74,12 @@ func main() {
 	fs := flag.NewFlagSet(c.proto, flag.ExitOnError)
 	in, out := fs.String("input-format", "", ""), fs.String("output-format", "", "")
 	resume, conversation, newID := fs.String("resume", "", ""), fs.String("conversation", "", ""), fs.String("session-id", "", "")
+	model := fs.String("model", "", "")
 	for _, name := range []string{"p", "verbose", "include-partial-messages", "replay-user-messages"} {
 		fs.Bool(name, false, "")
 	}
 	_ = fs.Parse(os.Args[2:])
+	c.model = *model
 	if *in != "stream-json" || *out != "stream-json" {
 		fail("not in stream-json mode")
 	}
@@ -251,8 +257,13 @@ func (c *cli) supervised(msg message) {
 		fail(err.Error())
 	}
 	first := info.Size() == 0
+	c.record()
 	_, _ = fmt.Fprintf(log, "%d %d %s\n", os.Getpid(), time.Now().UnixNano(), c.session)
 	_ = log.Close()
+	if strings.Contains(os.Getenv("LAMBE_FAKE_LIMITED"), c.proto) {
+		c.limited(msg)
+		return
+	}
 	if !first {
 		quiet, _ := time.ParseDuration(os.Getenv("LAMBE_FAKE_QUIET"))
 		c.tool(true)
@@ -263,6 +274,25 @@ func (c *cli) supervised(msg message) {
 		c.tool(false)
 	}
 	c.reply(msg, "finished")
+}
+
+// record notes how the turn was launched: "protocol model extra-env".
+func (c *cli) record() {
+	runs, err := os.OpenFile(filepath.Join(c.dir, "runs.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) // #nosec G304 -- test directory
+	if err != nil {
+		fail(err.Error())
+	}
+	_, _ = fmt.Fprintf(runs, "%s %s %s\n", c.proto, cmp.Or(c.model, "-"), cmp.Or(os.Getenv("LAMBE_FAKE_EXTRA"), "-"))
+	_ = runs.Close()
+}
+
+// limited ends the turn the way each CLI reports an exhausted quota.
+func (c *cli) limited(msg message) {
+	if c.proto == "agy" {
+		c.finish("ERROR", "RESOURCE_EXHAUSTED: individual quota reached, resets in 2h")
+		return
+	}
+	c.result(msg, object{"subtype": "error_during_execution", "is_error": true, "api_error_status": 429, "result": "You've hit your session limit"})
 }
 
 // sleep holds a tool open until the host intervenes.

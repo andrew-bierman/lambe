@@ -68,6 +68,10 @@ type TurnRequest struct {
 	Host      string
 	Workspace string
 	Revision  Revision
+	// Harness is the chain entry to run; empty uses the runner's default.
+	Harness HarnessChoice
+	// Run holds the pinned per-run settings; nil inherits everything.
+	Run *RunSettings
 	// AgentMark, when set, must reach the agent process as proc.AgentRunEnv.
 	// It is private: never log it.
 	AgentMark string `json:"-"`
@@ -118,6 +122,9 @@ type GateRequest struct {
 	Revision  Revision
 	GateSpec  json.RawMessage
 	Output    string
+	// CheckTimeout and AttemptCap override the evaluator's own when positive.
+	CheckTimeout time.Duration
+	AttemptCap   int
 }
 
 // GateVerdict is the three-valued gate outcome.
@@ -533,6 +540,8 @@ type session struct {
 	// a permanent gate condition is escalated to a human instead of retrying
 	// forever (issue #18).
 	gateErrors int
+	// failover is the run's position in its harness chain.
+	failover failover
 	// agentMark is the private marker exported to every agent of this session,
 	// so recovery can recognize processes that outlived their group leader.
 	agentMark string
@@ -622,6 +631,16 @@ type Loop struct {
 	wakeups             chan struct{}
 }
 
+// issueLog returns a logger that identifies the issue. The Symphony profile
+// adds the issue_id and issue_identifier fields spec §13.1 requires.
+func (l *Loop) issueLog(issue tracker.Issue) *slog.Logger {
+	log := logging.WithIssue(l.Log, issue.ID)
+	if l.SymphonyProfile {
+		log = log.With("issue_id", issue.ID, "issue_identifier", issue.Identifier)
+	}
+	return log
+}
+
 // NewLoop assembles the loop with spec defaults: dispatch reads the ready
 // front and failure retries cap at five minutes unless configured otherwise.
 func NewLoop(tr tracker.Tracker, loader *Loader, runner AgentRunner, gates GateEvaluator, spaces *WorkspaceManager, log *slog.Logger) *Loop {
@@ -665,6 +684,9 @@ func (l *Loop) failureDelay(s *session) time.Duration {
 		return l.FailureDelay(attempt)
 	}
 	retryCap := l.RetryCap
+	if retryCap <= 0 && s.wf != nil && s.wf.Run != nil {
+		retryCap = s.wf.Run.MaxRetryBackoff
+	}
 	if retryCap <= 0 {
 		wf := s.wf
 		if loader, _ := l.workflowLoader(s.issue); loader != nil {
@@ -777,7 +799,7 @@ func (l *Loop) serviceRetries(ctx context.Context) error {
 		}
 		present, err := refreshIssueStates(ctx, l.Tracker, []string{r.IssueID})
 		if err != nil {
-			l.Log.Error("retry reconcile failed", "issue", r.IssueID, "error", err)
+			l.issueLog(s.issue).Error("retry reconcile failed", "error", err)
 			l.retries.Add(r)
 			continue
 		}
@@ -814,13 +836,13 @@ func (l *Loop) serviceRetries(ctx context.Context) error {
 		}
 		if err := l.Tracker.Heartbeat(ctx, r.IssueID); err != nil {
 			if errors.Is(err, tracker.ErrNotOwner) {
-				l.Log.Info("retry claim lost, standing down", "issue", r.IssueID)
+				l.issueLog(s.issue).Info("retry claim lost, standing down")
 				l.closeRunnerSession(ctx, r.IssueID)
 				l.releaseRemoteAgent(ctx, s, remoteStopTimeout)
 				l.progress(s, phaseClaimLost, nil)
 				delete(l.sessions, r.IssueID)
 			} else {
-				l.Log.Error("retry ownership check failed", "issue", r.IssueID, "error", err)
+				l.issueLog(s.issue).Error("retry ownership check failed", "error", err)
 				l.retries.Add(r)
 			}
 			continue
@@ -857,7 +879,7 @@ func (l *Loop) requeueNoSlots(s *session, retry Retry) {
 		retry.At = time.Now().Add(l.ContinuationDelay)
 		retry.Error = "no available orchestrator slots"
 		if err := l.saveCheckpoint(s, checkpointRetry, &retry); err != nil {
-			l.Log.Warn("persist capacity retry", "issue", retry.IssueID, "error", err)
+			l.issueLog(s.issue).Warn("persist capacity retry", "error", err)
 		}
 	}
 	l.retries.Add(retry)
@@ -964,7 +986,7 @@ func (l *Loop) dispatch(ctx context.Context) error {
 		if s.wf == wf && l.PrepareWorkflow != nil {
 			prepared, err := l.PrepareWorkflow(routeLabel, *wf)
 			if err != nil {
-				l.Log.Error("cannot prepare workflow; skipping claim", "issue", issue.ID, "error", err)
+				l.issueLog(issue).Error("cannot prepare workflow; skipping claim", "error", err)
 				continue
 			}
 			s.wf = &prepared
@@ -1044,7 +1066,7 @@ func (l *Loop) claimAndStart(ctx context.Context, issue tracker.Issue, s *sessio
 		return nil
 	}
 	l.sessions[claimed.ID] = s
-	l.Log.Info("issue claimed", "issue", claimed.ID, "revision", s.wf.Revision)
+	l.issueLog(claimed).Info("issue claimed", "revision", s.wf.Revision)
 	slot.handOff()
 	l.start(ctx, s, kind, host)
 	return nil
@@ -1199,10 +1221,7 @@ func hasLabels(issueLabels []string, required map[string]bool) bool {
 // reconcile-or-gate, continuation guidance on the same thread.
 func (w *worker) runAttempt(ctx, daemonCtx context.Context, s *session, nextAttempt bool) {
 	l := w.loop
-	log := logging.WithIssue(l.Log, s.issue.ID)
-	if l.SymphonyProfile {
-		log = log.With("issue_id", s.issue.ID, "issue_identifier", s.issue.Identifier)
-	}
+	log := l.issueLog(s.issue)
 	kind := RetryContinuation
 	if nextAttempt {
 		kind = RetryFailure
@@ -1216,18 +1235,23 @@ func (w *worker) runAttempt(ctx, daemonCtx context.Context, s *session, nextAtte
 			if l.CheckpointDir != "" {
 				if err := l.stopMarkedAgent(ctx, s.issue.ID, s.agentMark); err != nil {
 					log.Error("previous attempt not safely stopped", "error", err)
-					w.schedule(s, RetryFailure, l.failureDelay(s))
+					w.fail(s, "previous attempt not safely stopped: "+err.Error())
 					return
 				}
 			}
 		}
 		s.attempt++
 		s.turn = 0
+		s.failover.Reselect = true
 	}
 	if s.agentMark == "" && l.CheckpointDir != "" {
 		s.agentMark = rand.Text()
 	}
 	wf := s.wf
+	if s.failover.selectHarness(wf.harnessChain(), time.Now(), l.harnessAvailable) {
+		// Another harness cannot continue the previous one's conversation.
+		s.turn = 0
+	}
 	var spaces Workspaces
 	var ws *Workspace
 	for {
@@ -1254,7 +1278,7 @@ func (w *worker) runAttempt(ctx, daemonCtx context.Context, s *session, nextAtte
 		case ctx.Err() != nil:
 			w.schedule(s, RetryContinuation, l.ContinuationDelay)
 		default:
-			w.schedule(s, RetryFailure, l.failureDelay(s))
+			w.fail(s, err.Error())
 		}
 		return
 	}
@@ -1287,7 +1311,7 @@ func (w *worker) runAttempt(ctx, daemonCtx context.Context, s *session, nextAtte
 		w.schedule(s, RetryContinuation, l.ContinuationDelay)
 		return
 	}
-	w.schedule(s, RetryFailure, l.failureDelay(s))
+	w.fail(s, "turn limit reached")
 }
 
 // prepareWorkspace readies the session's host for prompting: any agent this
@@ -1306,7 +1330,7 @@ func (w *worker) prepareWorkspace(ctx, daemonCtx context.Context, s *session, lo
 	ws, err := spaces.Ensure(ctx, s.key, wf.Hooks)
 	if err != nil {
 		log.Error("workspace creation failed, retrying later", "error", err)
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("workspace creation failed: %w", err)
 	}
 	if s.host != LocalHost && s.workspace != "" && s.workspace != ws.Dir {
 		log.Warn("workspace path changed on worker host", "host", s.host, "previous", s.workspace, "workspace", ws.Dir)
@@ -1317,7 +1341,7 @@ func (w *worker) prepareWorkspace(ctx, daemonCtx context.Context, s *session, lo
 		if s.host == LocalHost || !errors.Is(err, remote.ErrUnreachable) {
 			spaces.RunAfterRun(daemonCtx, ws.Dir, wf.Hooks)
 		}
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("before_run failed: %w", err)
 	}
 	return spaces, ws, nil
 }
@@ -1336,7 +1360,7 @@ func (w *worker) runTurn(ctx, daemonCtx context.Context, s *session, spaces Work
 		if !l.SymphonyProfile {
 			spaces.RunAfterRun(daemonCtx, ws.Dir, wf.Hooks)
 		}
-		w.schedule(s, RetryFailure, l.failureDelay(s))
+		w.fail(s, "prompt render failed: "+err.Error())
 		return true
 	}
 	startedBefore := s.started
@@ -1368,6 +1392,8 @@ func (w *worker) runTurn(ctx, daemonCtx context.Context, s *session, spaces Work
 		Host:          s.host,
 		Workspace:     ws.Dir,
 		Revision:      wf.Revision,
+		Harness:       s.failover.Active,
+		Run:           wf.Run,
 		AgentMark:     s.agentMark,
 	})
 	w.interrupted = ctx.Err() != nil
@@ -1401,13 +1427,21 @@ func (w *worker) runTurn(ctx, daemonCtx context.Context, s *session, spaces Work
 	}
 
 	if res.Exit == TurnDeferred {
-		until := res.WakeAt
-		if until.IsZero() {
-			until = time.Now().Add(DefaultDeferHorizon)
+		switched, until, reason := w.limitReached(s, res)
+		if switched {
+			// Replay the task from its full prompt on the next harness,
+			// inside the same attempt.
+			l.closeRunnerSession(ctx, s.issue.ID)
+			s.turn = 0
+			w.schedule(s, RetryContinuation, l.ContinuationDelay)
+			return true
 		}
-		if err := l.Tracker.Defer(ctx, s.issue.ID, until, "runner deferred turn: "+res.Output); err != nil {
+		// The deferral itself makes the issue inactive, so a poll that sees it
+		// must not cancel this write half-way.
+		w.settling.Store(true)
+		if err := l.Tracker.Defer(ctx, s.issue.ID, until, "runner deferred turn: "+reason); err != nil {
 			log.Error("defer failed, falling back to failure retry", "error", err)
-			w.schedule(s, RetryFailure, l.failureDelay(s))
+			w.fail(s, "defer failed: "+err.Error())
 			return true
 		}
 		log.Info("turn deferred, attempt preserved", "turn", s.turn, "wake_at", until.UTC().Format(time.RFC3339))
@@ -1425,9 +1459,11 @@ func (w *worker) runTurn(ctx, daemonCtx context.Context, s *session, spaces Work
 
 	if err != nil || res.Exit != TurnSuccess {
 		log.Info("turn failed, scheduling failure retry", "turn", s.turn, "error", err)
-		w.schedule(s, RetryFailure, l.failureDelay(s))
+		w.fail(s, turnFailure(res.Exit, err))
 		return true
 	}
+
+	s.failover.Tried = nil
 
 	if res.Settled && !l.SymphonyProfile {
 		return w.evaluateGate(ctx, s, res.Output, log)
@@ -1488,7 +1524,7 @@ func (l *Loop) terminal(ctx context.Context, s *session, reason string) {
 
 func (l *Loop) cleanup(ctx context.Context, s *session, reason string) {
 	l.progress(s, "stopped: "+reason, nil)
-	log := logging.WithIssue(l.Log, s.issue.ID)
+	log := l.issueLog(s.issue)
 	log.Info("run terminal", "reason", reason)
 	l.closeRunnerSession(ctx, s.issue.ID)
 	l.removeWorkspace(ctx, s, log)
@@ -1497,8 +1533,11 @@ func (l *Loop) cleanup(ctx context.Context, s *session, reason string) {
 	}
 }
 
-func (l *Loop) workspaceManager(wf *Workflow) WorkspaceManager {
+// workspaceManager applies the workflow's hook timeout and reports hook
+// failures through log, which identifies the issue.
+func (l *Loop) workspaceManager(wf *Workflow, log *slog.Logger) WorkspaceManager {
 	spaces := *l.Spaces
+	spaces.Log = log
 	if wf.HookTimeout > 0 {
 		spaces.HookTimeout = wf.HookTimeout
 	}
@@ -1511,7 +1550,7 @@ func (l *Loop) releaseSession(ctx context.Context, s *session, reason string) bo
 	l.closeRunnerSession(ctx, s.issue.ID)
 	l.releaseRemoteAgent(ctx, s, remoteStopTimeout)
 	if err := l.Tracker.Release(ctx, s.issue.ID); err != nil && !errors.Is(err, tracker.ErrNotOwner) {
-		l.Log.Warn("claim release failed; preserving continuation", "issue", s.issue.ID, "error", err)
+		l.issueLog(s.issue).Warn("claim release failed; preserving continuation", "error", err)
 		return false
 	}
 	if s.host != LocalHost {
@@ -1522,8 +1561,34 @@ func (l *Loop) releaseSession(ctx context.Context, s *session, reason string) bo
 	return true
 }
 
-// schedule arms the retry queue for a session's issue.
+// fail schedules the backoff retry of an attempt that ended abnormally and
+// keeps the reason in its retry entry.
+func (w *worker) fail(s *session, reason string) {
+	reason = strings.ToValidUTF8(reason[:min(len(reason), maxRetryError)], "")
+	w.enqueue(s, RetryFailure, w.loop.failureDelay(s), reason)
+}
+
+// turnFailure describes an unsuccessful turn for its retry entry.
+func turnFailure(exit TurnExit, err error) string {
+	switch {
+	case err != nil:
+		return "turn failed: " + err.Error()
+	case exit == TurnTimeout:
+		return "turn timed out"
+	case exit == TurnCanceled:
+		return "turn canceled"
+	default:
+		return "turn failed"
+	}
+}
+
+// schedule arms a retry that is not the result of a failure.
 func (w *worker) schedule(s *session, kind RetryKind, delay time.Duration) {
+	w.enqueue(s, kind, delay, "")
+}
+
+// enqueue arms the retry queue for a session's issue.
+func (w *worker) enqueue(s *session, kind RetryKind, delay time.Duration, reason string) {
 	if w.loop.SymphonyProfile {
 		if kind == RetryFailure {
 			s.nativeRetry++
@@ -1531,13 +1596,13 @@ func (w *worker) schedule(s *session, kind RetryKind, delay time.Duration) {
 			s.nativeRetry = max(1, s.nativeRetry)
 		}
 	}
-	w.retry = &Retry{IssueID: s.issue.ID, Kind: kind, At: time.Now().Add(delay)}
+	w.retry = &Retry{IssueID: s.issue.ID, Kind: kind, At: time.Now().Add(delay), Error: reason}
 	phase := checkpointRetry
 	if w.interrupted && kind != RetryGate {
 		phase = checkpointInterrupted
 	}
 	if err := w.loop.saveCheckpoint(s, phase, w.retry); err != nil {
-		w.loop.Log.Error("persist pending retry", "issue", s.issue.ID, "error", err)
+		w.loop.issueLog(s.issue).Error("persist pending retry", "error", err)
 	}
 }
 
@@ -1559,7 +1624,7 @@ func (w *worker) evaluateGate(ctx context.Context, s *session, output string, lo
 		w.schedule(s, RetryGate, l.ContinuationDelay)
 		return true
 	}
-	outcome, gerr := l.Gates.Evaluate(ctx, GateRequest{
+	req := GateRequest{
 		Issue:     s.issue,
 		Attempt:   s.attempt,
 		Host:      s.host,
@@ -1567,7 +1632,11 @@ func (w *worker) evaluateGate(ctx context.Context, s *session, output string, lo
 		Revision:  s.wf.Revision,
 		GateSpec:  s.wf.GateSpec,
 		Output:    output,
-	})
+	}
+	if run := s.wf.Run; run != nil {
+		req.CheckTimeout, req.AttemptCap = run.GateCheckTimeout, run.AttemptCap
+	}
+	outcome, gerr := l.Gates.Evaluate(ctx, req)
 	if ctx.Err() != nil && (gerr != nil || outcome.Verdict == GateErr) {
 		// The evaluation was cut short by shutdown or reconciliation, so the
 		// error says nothing about the gate. Retry it later without counting
@@ -1619,7 +1688,7 @@ func (w *worker) evaluateGate(ctx context.Context, s *session, output string, lo
 		if l.OnGateRed != nil {
 			l.OnGateRed(s.issue.ID, s.attempt, outcome.Output)
 		}
-		w.schedule(s, RetryFailure, l.failureDelay(s))
+		w.fail(s, "gate rejected the attempt")
 		return true
 	}
 	w.terminal(ctx, s, "gate green")

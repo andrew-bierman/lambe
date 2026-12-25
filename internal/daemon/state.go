@@ -185,13 +185,22 @@ func (a *StateSourceAdapter) Snapshot() httpstate.Snapshot {
 	byIssue := projectionIndex(live)
 	after := a.stallThreshold()
 	snap.TickAt, snap.StallAfter = live.TickAt, after
+	totals, limits := a.registry.usage.snapshot(snap.RunsAsOf)
+	snap.Totals = totals
+	if limits != nil {
+		snap.RateLimits = &httpstate.RateLimits{
+			ID: limits.ID, Name: limits.Name, ReachedType: limits.ReachedType,
+			Primary: (*httpstate.RateLimitWindow)(limits.Primary), Secondary: (*httpstate.RateLimitWindow)(limits.Secondary),
+		}
+	}
 	for _, run := range a.registry.List() {
 		entry := httpstate.Run{
-			Issue:     run.IssueID,
-			Session:   run.Session,
-			Attempt:   run.Attempt,
-			State:     stateName(run.State),
-			LastEvent: run.LastEventAt,
+			Issue:      run.IssueID,
+			Identifier: run.Identifier,
+			Session:    run.Session,
+			Attempt:    run.Attempt,
+			State:      stateName(run.State),
+			LastEvent:  run.LastEventAt,
 		}
 		entry.Machine, entry.Actor = a.info.Machine, a.info.Actor
 		if projected, ok := byIssue[run.IssueID]; ok {
@@ -342,8 +351,10 @@ func (a *StateSourceAdapter) History() httpstate.History {
 // output tail; issues only known to the cached report report their tracker
 // status. The second return is false when the issue is unknown to both.
 func (a *StateSourceAdapter) Issue(id string) (httpstate.IssueState, bool) {
-	if run, ok := a.registry.Lookup(id); ok {
+	if run, ok := a.registry.find(id); ok {
+		id = run.IssueID
 		st := httpstate.IssueState{
+			ID: id, Identifier: run.Identifier,
 			State:     stateName(run.State),
 			Attempt:   run.Attempt,
 			Session:   run.Session,

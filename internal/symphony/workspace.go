@@ -275,6 +275,7 @@ func (m *WorkspaceManager) RunHook(ctx context.Context, name HookName, dir, comm
 	if command == "" {
 		return nil
 	}
+	m.Log.Info("workspace hook started", "hook", name, "dir", dir)
 	hookCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	out, err := proc.RunCommand(hookCtx, dir, "sh", "-lc", command)
@@ -285,9 +286,21 @@ func (m *WorkspaceManager) RunHook(ctx context.Context, name HookName, dir, comm
 		return fmt.Errorf("hook %s timed out after %s", name, timeout)
 	}
 	if err != nil {
-		return fmt.Errorf("hook %s: %w: %s", name, err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("hook %s: %w: %s", name, err, hookOutputTail(out))
 	}
 	return nil
+}
+
+// maxHookOutput bounds the hook output kept in an error, which is logged.
+const maxHookOutput = 4096
+
+// hookOutputTail returns the end of a hook's output, where the failure is.
+func hookOutputTail(out string) string {
+	out = strings.TrimSpace(out)
+	if len(out) <= maxHookOutput {
+		return out
+	}
+	return "[truncated] " + strings.ToValidUTF8(out[len(out)-maxHookOutput:], "")
 }
 
 // Sweep deletes every workspace directory under Root for which keep returns

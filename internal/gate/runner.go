@@ -2,6 +2,7 @@ package gate
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -410,7 +411,7 @@ func (r *Runner) Evaluate(ctx context.Context, req symphony.GateRequest) (sympho
 // external condition). The error is the shell command's, when it could not
 // be judged.
 func (r *Runner) evaluateSpec(ctx context.Context, cfg Config, req symphony.GateRequest) (symphony.GateVerdict, string, bool, error) {
-	bound := r.CheckTimeout
+	bound := cmp.Or(max(req.CheckTimeout, 0), r.CheckTimeout)
 	if bound <= 0 {
 		bound = tracker.DefaultCommandTimeout
 	}
@@ -559,9 +560,14 @@ func (r *Runner) settleRed(ctx context.Context, req symphony.GateRequest, output
 	if err := r.Esc.ResetCounters(ctx, id); err != nil {
 		r.Log.Warn("counter reset failed", "issue", id, "error", err)
 	}
-	if r.Esc.CapReached(req.Attempt) {
+	attemptCap := r.Esc.AttemptCap
+	reached := r.Esc.CapReached(req.Attempt)
+	if req.AttemptCap > 0 {
+		attemptCap, reached = req.AttemptCap, req.Attempt >= req.AttemptCap
+	}
+	if reached {
 		r.Log.Error("attempt cap reached, escalating to needs-human", "issue", id, "attempt", req.Attempt)
-		if err := r.Hub.NeedsHuman(ctx, id, fmt.Sprintf("attempt cap %d reached with the gate still red", r.Esc.AttemptCap), output); err != nil {
+		if err := r.Hub.NeedsHuman(ctx, id, fmt.Sprintf("attempt cap %d reached with the gate still red", attemptCap), output); err != nil {
 			r.Log.Error("needs-human transition failed", "issue", id, "error", err)
 		}
 		return symphony.GateOutcome{Verdict: symphony.GateRed, Output: output}, nil

@@ -54,11 +54,12 @@ type checkpoint struct {
 	Workspace     string          `json:"workspace,omitempty"`
 	// Host, Placed, and Started mirror HostRequest. Checkpoints written
 	// before worker hosts existed lack them and describe local work.
-	Host    string `json:"host,omitempty"`
-	Placed  bool   `json:"placed,omitempty"`
-	Started bool   `json:"started,omitempty"`
-	Retry   *Retry `json:"retry,omitempty"`
-	Error   string `json:"error,omitempty"`
+	Host     string   `json:"host,omitempty"`
+	Placed   bool     `json:"placed,omitempty"`
+	Started  bool     `json:"started,omitempty"`
+	Retry    *Retry   `json:"retry,omitempty"`
+	Error    string   `json:"error,omitempty"`
+	Failover failover `json:"failover,omitzero"`
 	// AgentMark is private to this file and the agent's environment. It is
 	// absent from checkpoints written before the marker existed.
 	AgentMark string `json:"agent_mark,omitempty"`
@@ -86,7 +87,7 @@ func (l *Loop) persistCheckpoint(s *session, phase checkpointPhase, retry *Retry
 }
 
 func sessionCheckpoint(s *session, phase checkpointPhase, retry *Retry) checkpoint {
-	return checkpoint{Version: 1, Phase: phase, Issue: s.issue, Workflow: s.wf, Attempt: s.attempt, Turn: s.turn, Thread: s.thread, ThreadHarness: s.threadHarness, LastGate: s.lastGate, GateOutput: s.gateOutput, Key: s.key, Workspace: s.workspace, Host: s.host, Placed: s.placed, Started: s.started, Retry: retry, AgentMark: s.agentMark}
+	return checkpoint{Version: 1, Phase: phase, Issue: s.issue, Workflow: s.wf, Attempt: s.attempt, Turn: s.turn, Thread: s.thread, ThreadHarness: s.threadHarness, LastGate: s.lastGate, GateOutput: s.gateOutput, Key: s.key, Workspace: s.workspace, Host: s.host, Placed: s.placed, Started: s.started, Retry: retry, AgentMark: s.agentMark, Failover: s.failover}
 }
 
 func (l *Loop) writeCheckpoint(saved checkpoint) error {
@@ -162,7 +163,7 @@ func (l *Loop) readCheckpoint(path string) (checkpoint, error) {
 }
 
 func checkpointSession(saved checkpoint) *session {
-	s := &session{issue: saved.Issue, wf: saved.Workflow, attempt: saved.Attempt, turn: saved.Turn, thread: saved.Thread, threadHarness: saved.ThreadHarness, lastGate: saved.LastGate, gateOutput: saved.GateOutput, key: saved.Key, workspace: saved.Workspace, host: saved.Host, placed: saved.Placed, started: saved.Started, agentMark: saved.AgentMark}
+	s := &session{issue: saved.Issue, wf: saved.Workflow, attempt: saved.Attempt, turn: saved.Turn, thread: saved.Thread, threadHarness: saved.ThreadHarness, lastGate: saved.LastGate, gateOutput: saved.GateOutput, key: saved.Key, workspace: saved.Workspace, host: saved.Host, placed: saved.Placed, started: saved.Started, agentMark: saved.AgentMark, failover: saved.Failover}
 	if !s.placed && s.workspace != "" {
 		// Written before placement was recorded: the work is on this host,
 		// and whether it was prompted is unknown.

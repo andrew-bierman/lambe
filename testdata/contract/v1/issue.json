@@ -9,6 +9,7 @@
     "actor": "lambe@operators-mac"
   },
   "issue": "T-1",
+  "identifier": "MT-649",
   "state": "running",
   "attempt": 2,
   "session": "ses-t1",

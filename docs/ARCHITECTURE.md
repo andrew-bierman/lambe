@@ -55,6 +55,7 @@ lambe run
 | --- | --- |
 | `cmd/lambe` | The single binary and its commands. `cli.go` dispatches, help text lives in `helpTopics` and also drives the shell completions; `main.go` holds `run`, `status`, `init`. Tests drive the CLI through `execute(args, stdin, stdout, stderr)`. |
 | `internal/config` | Loads defaults, file, environment; validates; rejects unknown keys and wrong types. `keyTable` in `keys.go` is the single source for validation and for the generated [config reference](reference/config.md). |
+| `internal/overrides` | Layers sparse run settings over WORKFLOW.md: `overrides.yaml`, `.lambe.local.yaml` and `lambe run` flags. Decodes, merges and hot-reloads them; `internal/daemon` pins the result at claim time. See [OVERRIDES.md](OVERRIDES.md). |
 | `internal/logging` | Structured JSON `slog` for the daemon. One-shot commands print plain text instead. |
 | `internal/proc` | Process supervision primitives: spawn in its own process group, LF-strict JSONL frame reader, the SIGTERM -> grace -> SIGKILL ladder, the silence/max-run watchdog, process identity on macOS and Linux. |
 | `internal/tracker` | Typed interface to Beads through the `bd` binary (hub, repo and in-repo layouts): dispatchable work, claims and leases, wake timers, attempt and session records. |

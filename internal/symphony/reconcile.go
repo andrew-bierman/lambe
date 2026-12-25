@@ -159,7 +159,7 @@ func (l *Loop) sweepWorkspace(ctx context.Context, issue tracker.Issue) error {
 		return err
 	}
 	wf := l.Loader.Current()
-	spaces := l.workspaceManager(wf)
+	spaces := l.workspaceManager(wf, l.issueLog(issue))
 	return spaces.Remove(ctx, key, wf.Hooks)
 }
 

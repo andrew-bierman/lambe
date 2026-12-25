@@ -65,7 +65,7 @@ func canonicalSnapshot() SnapshotResponse {
 		Daemon:        canonicalDaemon(),
 		Runs: []RunDTO{
 			{
-				Issue: "T-1", Session: "ses-t1", Attempt: 2, State: "running", LastEventAge: "30s", LastEventAt: "2026-11-19T11:59:30Z", Phase: "gating",
+				Issue: "T-1", Identifier: "MT-649", Session: "ses-t1", Attempt: 2, State: "running", LastEventAge: "30s", LastEventAt: "2026-11-19T11:59:30Z", Phase: "gating",
 				Workflow: "general", Machine: "operators-mac", Actor: "lambe@operators-mac", LastActivityAt: "2026-11-19T11:59:30Z",
 			},
 			{Issue: "T-2", Attempt: 1, State: "deferred", LastEventAge: "n/a", Phase: "deferred", Machine: "operators-mac", Actor: "lambe@operators-mac"},
@@ -84,6 +84,11 @@ func canonicalSnapshot() SnapshotResponse {
 		GateRejectionsAsOf: "2026-11-19T12:00:00Z",
 		TickAt:             "2026-11-19T11:59:55Z",
 		StallAfterSeconds:  300,
+		CodexTotals:        &UsageTotalsDTO{InputTokens: 5000, OutputTokens: 2400, TotalTokens: 7400, SecondsRunning: 1834.2},
+		RateLimits: &RateLimitsDTO{
+			ID:      "codex",
+			Primary: &RateLimitWindowDTO{UsedPercent: 55, WindowSeconds: 18000, ResetsAt: "2026-11-19T15:00:00Z"},
+		},
 	}
 }
 
@@ -94,6 +99,7 @@ func canonicalIssue() IssueResponse {
 		SchemaVersion: SchemaVersion,
 		Daemon:        canonicalDaemon(),
 		Issue:         "T-1",
+		Identifier:    "MT-649",
 		State:         "running",
 		Attempt:       2,
 		Session:       "ses-t1",

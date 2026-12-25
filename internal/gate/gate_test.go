@@ -1615,3 +1615,30 @@ func TestRestoredCheckpointWithoutSnapshotUsesLiveFormulas(t *testing.T) {
 		t.Fatalf("restored checkpoint (GateSpec=%q): verdict=%v err=%v", restored.GateSpec, outcome.Verdict, err)
 	}
 }
+
+func TestRequestAttemptCapOverridesTheEscalator(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		attempt, capped int
+		parked          int
+	}{
+		{"below the default cap", 2, 0, 0},
+		{"at the run's own cap", 2, 2, 1},
+		{"run cap above the default", gate.DefaultAttemptCap, gate.DefaultAttemptCap + 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFormula(t, dir, "tests", "type = \"shell\"\ncommand = \"exit 1\"")
+			hub, kv := newFakeHub(), newMemKV()
+			r := newTestRunner(t, dir, hub, kv, gate.OsExec, nil)
+			req := reqWithWorkspace(t, tc.attempt, symphony.Revision("wf-1"))
+			req.AttemptCap = tc.capped
+			if _, err := r.Evaluate(t.Context(), req); err != nil {
+				t.Fatal(err)
+			}
+			if len(hub.needHuman) != tc.parked {
+				t.Errorf("parked %d times, want %d", len(hub.needHuman), tc.parked)
+			}
+		})
+	}
+}

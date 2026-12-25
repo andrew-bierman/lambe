@@ -15,7 +15,8 @@ import (
 // RenderSymphonyPrompt renders a native workflow prompt. The retry count is
 // nil for the initial run and one-based for later runs.
 func RenderSymphonyPrompt(body string, issue tracker.Issue, retry *int) (string, error) {
-	if strings.TrimSpace(body) == "" {
+	body = strings.TrimSpace(body)
+	if body == "" {
 		return "You are working on an issue from the configured tracker.", nil
 	}
 	var attempt any

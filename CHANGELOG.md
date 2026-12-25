@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Run settings (harness, model, turn limit, hooks, gates, agent environment and supervisor timeouts) can be overridden per project, store and role in `overrides.yaml`, per checkout in `.lambe.local.yaml`, in `WORKFLOW.md`, or with `lambe run` flags such as `--harness-override` and `--override KEY=VALUE`. File edits apply from the next claim without a restart. See [Overrides and failover](docs/OVERRIDES.md).
+- `fallback_harness` lists harnesses to try in order when a provider limit stops the current one. The switch does not use up an attempt, and the task is deferred only when no harness in the list is available.
+- `lambe init` lists the install command for a chosen harness or Beads when it is missing, says how to fix a missing adapter command, and can write a commented starter `overrides.yaml` (`--overrides`, or when asked).
+- The state API snapshot reports usage totals (`codex_totals`) and the latest provider rate limits (`rate_limits`), and runs carry the tracker's display `identifier`.
 - Worker hosts: one daemon can run agents, hooks, and shell gates on other machines over SSH (`hosts` with `worker: true`, and `worker.*`). `lambe/requires:` and `lambe/prefers:` labels route by capability, `lambe/machine:` also accepts a worker host, hosts over `max_load` or their concurrency limit take no new work, and runs move when a host stays offline. `lambe doctor` checks each host. See [docs/MULTI-MACHINE.md](docs/MULTI-MACHINE.md).
 - `lambe global --all-hosts` and `--host NAME` include other machines' queues over SSH or Rex, with a per-host `--timeout`. Offline hosts are reported without failing the command.
 - One daemon can supervise many independent task stores: set `multiplex.enable` to run every entry in `trackers`. Stores keep separate locks, actors, claims, checkpoints and workspaces, a broken store is retried while the others run, `multiplex.max_workers` caps agents across all of them, and quiet embedded Beads stores start no subprocess. See [Many stores](docs/OPERATIONS.md#many-stores), including what to drain before enabling it on existing stores.
@@ -20,11 +24,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `codex.command` in `WORKFLOW.md` reaches the shell as written. Lambe used to expand `$VAR` itself while loading, which broke commands that use shell variables. Tracker credentials in it are still rejected.
 - A tracker path outside any git repository now uses only its own `.beads`. `bd` searches parent directories, so a path without a database silently read and wrote a parent's tracker, such as `~/.beads`. Point the config at the parent, or export `BEADS_DIR`, to share one on purpose. Git repositories, linked worktrees, and `.beads/redirect` work as before.
 - `lambe status` no longer reads queue readiness, which it never printed, so it makes fewer tracker calls.
 
 ### Fixed
 
+- `lambe run` no longer dies when whatever reads its log output goes away.
+- `WORKFLOW.md`: a byte order mark or trailing blanks on `---` no longer turn the settings into prompt text, empty settings get their defaults, and one numeric or null state name no longer drops every per-state limit. A missing file, invalid YAML and front matter that is not a map are now distinct errors.
+- Override files: a half-written save is never applied, a second YAML document is an error instead of being ignored, a project name matches a store configured through a symlink, an invalid `max_turns` is always reported, and one bad edit is logged once even when it breaks several roles.
+- A scan that sees a task's own deferral early no longer cancels that write half-way.
+- Retry entries record why the attempt failed. Workspace hook starts are logged, and hook output in errors is cut to its last 4 KiB.
+- In Symphony mode, `GET /api/v1/{issue}` accepts the display identifier, and every log record about an issue carries `issue_id` and `issue_identifier`.
+- `scripts/e2e` refuses to run where `bd` would find a real tracker above its scratch directory. `LAMBE_E2E_ROOT` moves that directory.
 - Pi extensions can no longer hang a run by opening a dialog. Lambe answers every dialog request with a cancellation and logs it; it never approves one.
 - A Pi session running a [pi-swarm](https://github.com/huggingface/pi-swarm) team is finished only when the swarm is. The completion gate used to run, and the team was killed, as soon as the coordinator's turn ended.
 - The Pi driver no longer hangs when the agent stops reading stdin or closes stdout without exiting, no longer spawns an agent after `Close` or several on concurrent starts, and no longer kills a healthy agent after it answered a probe.
