@@ -489,6 +489,19 @@ func (c *client) cancel(ctx context.Context, sessionID string) error {
 // EOF on stdout).
 func (c *client) Done() <-chan struct{} { return c.conn.Done() }
 
+// ended reports whether the agent can take no further turn. The process can be
+// gone well before Done closes: a descendant may still hold stdout open.
+func (c *client) ended() bool {
+	select {
+	case <-c.Done():
+		return true
+	case <-c.proc.WaitDone():
+		return true
+	default:
+		return errors.Is(syscall.Kill(c.proc.Pgid(), 0), syscall.ESRCH) // reaped just now
+	}
+}
+
 // WaitErr blocks until the process is reaped and returns its wait error.
 func (c *client) WaitErr() error { return c.proc.WaitErr() }
 

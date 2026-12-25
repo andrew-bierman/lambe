@@ -25,6 +25,8 @@
 //	                the stop response races the process exit
 //	resume-stop-die like stop-die, but supports session/load, so the
 //	                conversation survives the exit
+//	resume-stop-die-child like resume-stop-die, but leaves behind a child that
+//	                holds stdout open
 //	late-tool-update completes a tool call, sends one more update for it that
 //	                carries no status, then goes silent forever
 //	quiet-tool-no-status like quiet-tool, but omits the initial status
@@ -46,6 +48,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strings"
 	"sync"
@@ -281,7 +284,14 @@ func (a *fakeAgent) Prompt(ctx context.Context, p acpsdk.PromptRequest) (acpsdk.
 	case "silent", "deaf":
 		<-make(chan struct{}) // never answer; only the watchdog ends this
 		return acpsdk.PromptResponse{}, nil
-	case "stop-die", "resume-stop-die":
+	case "stop-die", "resume-stop-die", "resume-stop-die-child":
+		if behavior == "resume-stop-die-child" {
+			child := exec.Command("sleep", "30")
+			child.Stdout = os.Stdout
+			if err := child.Start(); err != nil {
+				return acpsdk.PromptResponse{}, err
+			}
+		}
 		// Answer the turn, then exit while the response is still in
 		// flight on the driver side: the stop must race the exit.
 		go func() {
@@ -510,7 +520,7 @@ func (a *fakeAgent) LoadSession(ctx context.Context, p acpsdk.LoadSessionRequest
 	case "resume-burst":
 		a.sessions[string(p.SessionId)] = "work"
 		return acpsdk.LoadSessionResponse{}, writeBurst(p.SessionId)
-	case "resume-stop-die":
+	case "resume-stop-die", "resume-stop-die-child":
 		a.sessions[string(p.SessionId)] = a.behavior
 		return acpsdk.LoadSessionResponse{}, nil
 	case "resume-missing":

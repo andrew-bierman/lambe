@@ -228,15 +228,13 @@ func (d *Driver) start(ctx context.Context) error {
 	d.mu.Lock()
 	old := d.client
 	if old != nil {
-		select {
-		case <-old.Done():
-			d.client = nil
-			if d.sessionID != "" {
-				d.opts.SessionID = d.sessionID
-			}
-		default:
+		if !old.ended() {
 			d.mu.Unlock()
 			return nil
+		}
+		d.client = nil
+		if d.sessionID != "" {
+			d.opts.SessionID = d.sessionID
 		}
 	}
 	d.mu.Unlock()
