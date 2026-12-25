@@ -16,6 +16,8 @@ type Progress struct {
 	WakeAt     time.Time
 	LastGate   string
 	Workflow   string
+	// Host names the worker host running the issue; empty is this host.
+	Host string `json:",omitempty"`
 }
 
 // phaseClaimLost ends the projection of a run whose claim another owner took.
@@ -25,7 +27,7 @@ func (l *Loop) progress(s *session, phase string, retry *Retry) {
 	if l.Observe == nil {
 		return
 	}
-	p := Progress{IssueID: s.issue.ID, Title: s.issue.Title, Phase: phase, Attempt: s.attempt, Turn: s.turn, Thread: s.thread, Workspace: s.workspace}
+	p := Progress{IssueID: s.issue.ID, Title: s.issue.Title, Phase: phase, Attempt: s.attempt, Turn: s.turn, Thread: s.thread, Workspace: s.workspace, Host: s.host}
 	if s.issue.Identifier != s.issue.ID {
 		p.Identifier = s.issue.Identifier
 	}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/andrew-bierman/lambe/internal/proc"
+	"github.com/andrew-bierman/lambe/internal/remote"
 	"github.com/andrew-bierman/lambe/internal/tracker"
 )
 
@@ -46,9 +47,14 @@ type checkpoint struct {
 	GateOutput    string          `json:"gate_output,omitempty"`
 	Key           string          `json:"key"`
 	Workspace     string          `json:"workspace,omitempty"`
-	Retry         *Retry          `json:"retry,omitempty"`
-	Error         string          `json:"error,omitempty"`
-	Failover      failover        `json:"failover,omitzero"`
+	// Host, Placed, and Started mirror HostRequest. Checkpoints written
+	// before worker hosts existed lack them and describe local work.
+	Host     string   `json:"host,omitempty"`
+	Placed   bool     `json:"placed,omitempty"`
+	Started  bool     `json:"started,omitempty"`
+	Retry    *Retry   `json:"retry,omitempty"`
+	Error    string   `json:"error,omitempty"`
+	Failover failover `json:"failover,omitzero"`
 	// AgentMark is private to this file and the agent's environment. It is
 	// absent from checkpoints written before the marker existed.
 	AgentMark string `json:"agent_mark,omitempty"`
@@ -76,7 +82,7 @@ func (l *Loop) persistCheckpoint(s *session, phase checkpointPhase, retry *Retry
 }
 
 func sessionCheckpoint(s *session, phase checkpointPhase, retry *Retry) checkpoint {
-	return checkpoint{Version: 1, Phase: phase, Issue: s.issue, Workflow: s.wf, Attempt: s.attempt, Turn: s.turn, Thread: s.thread, ThreadHarness: s.threadHarness, LastGate: s.lastGate, GateOutput: s.gateOutput, Key: s.key, Workspace: s.workspace, Retry: retry, AgentMark: s.agentMark, Failover: s.failover}
+	return checkpoint{Version: 1, Phase: phase, Issue: s.issue, Workflow: s.wf, Attempt: s.attempt, Turn: s.turn, Thread: s.thread, ThreadHarness: s.threadHarness, LastGate: s.lastGate, GateOutput: s.gateOutput, Key: s.key, Workspace: s.workspace, Host: s.host, Placed: s.placed, Started: s.started, Retry: retry, AgentMark: s.agentMark, Failover: s.failover}
 }
 
 func (l *Loop) writeCheckpoint(saved checkpoint) error {
@@ -138,6 +144,9 @@ func (l *Loop) readCheckpoint(path string) (checkpoint, error) {
 	if filepath.Base(path) != SanitizeKey(saved.Issue.ID)+".json" {
 		return saved, fmt.Errorf("checkpoint id does not match its filename")
 	}
+	if saved.Host != LocalHost {
+		return saved, validRemotePlacement(saved)
+	}
 	expected, err := l.Spaces.dirFor(SanitizeKey(saved.Key))
 	if err != nil {
 		return saved, err
@@ -149,7 +158,13 @@ func (l *Loop) readCheckpoint(path string) (checkpoint, error) {
 }
 
 func checkpointSession(saved checkpoint) *session {
-	return &session{issue: saved.Issue, wf: saved.Workflow, attempt: saved.Attempt, turn: saved.Turn, thread: saved.Thread, threadHarness: saved.ThreadHarness, lastGate: saved.LastGate, gateOutput: saved.GateOutput, key: saved.Key, workspace: saved.Workspace, agentMark: saved.AgentMark, failover: saved.Failover}
+	s := &session{issue: saved.Issue, wf: saved.Workflow, attempt: saved.Attempt, turn: saved.Turn, thread: saved.Thread, threadHarness: saved.ThreadHarness, lastGate: saved.LastGate, gateOutput: saved.GateOutput, key: saved.Key, workspace: saved.Workspace, host: saved.Host, placed: saved.Placed, started: saved.Started, agentMark: saved.AgentMark, failover: saved.Failover}
+	if !s.placed && s.workspace != "" {
+		// Written before placement was recorded: the work is on this host,
+		// and whether it was prompted is unknown.
+		s.placed, s.started = true, true
+	}
+	return s
 }
 
 // resumePoint decides how a saved session re-enters the run path, whether its
@@ -342,6 +357,7 @@ func (l *Loop) recoverPending(ctx context.Context) {
 			l.Log.Warn("legacy claim inventory unavailable; retrying next tick", "error", err)
 		}
 	}
+	l.recoveryDown = map[string]bool{}
 	now := time.Now()
 	var due []string
 	for id, saved := range l.recovery {
@@ -372,7 +388,9 @@ func (l *Loop) recoverPending(ctx context.Context) {
 		if err != nil {
 			// Only a claim with no continuation state is parked; anything else
 			// (a transient tracker error, a failed finalizer) retries next tick.
-			if errors.Is(err, ErrNoContinuation) {
+			// Paused work on an unreachable host is rechecked at a slower pace,
+			// because each look costs a connection timeout.
+			if errors.Is(err, ErrNoContinuation) || errors.Is(err, remote.ErrUnreachable) {
 				l.nextCheck[id] = time.Now().Add(recheck)
 			}
 			l.noteBlocked(ctx, &saved, err)
@@ -382,6 +400,7 @@ func (l *Loop) recoverPending(ctx context.Context) {
 		if resumed {
 			delete(l.recovery, id)
 			delete(l.nextCheck, id)
+			delete(l.remoteStopped, id)
 			l.Orphans.Delete(id)
 		}
 	}
@@ -473,7 +492,16 @@ func (l *Loop) resumeCheckpoint(ctx context.Context, saved checkpoint, look look
 			return true, nil
 		}
 		// Paused work keeps its workspace and continuation; never reopen it.
-		return false, l.stopMarkedAgent(ctx, issue.ID, saved.AgentMark)
+		if err := l.stopMarkedAgent(ctx, issue.ID, saved.AgentMark); err != nil {
+			return false, err
+		}
+		if !l.remoteStopped[issue.ID] {
+			if err := l.stopRecoveredAgent(ctx, checkpointSession(saved)); err != nil {
+				return false, err
+			}
+			l.remoteStopped[issue.ID] = true
+		}
+		return false, nil
 	}
 	if saved.Phase == checkpointLegacy {
 		return false, ErrNoContinuation
@@ -493,13 +521,18 @@ func (l *Loop) resumeCheckpoint(ctx context.Context, saved checkpoint, look look
 	}
 	s := checkpointSession(saved)
 	s.issue = issue
+	// The worker repeats this, and insists on it, before touching the
+	// workspace, so an unreachable host does not hold up recovery.
+	if err := l.stopRecoveredAgent(ctx, s); err != nil {
+		l.Log.Warn("recovered agent not confirmed stopped; its run waits for the host", "issue", issue.ID, "host", s.host, "error", err)
+	}
 	retry := resumePoint(saved, s)
 	if err := l.saveCheckpoint(s, checkpointRetry, &retry); err != nil {
 		return false, err
 	}
 	l.sessions[issue.ID] = s
 	l.retries.Add(retry)
-	l.Log.Info("session recovered", "issue", issue.ID, "attempt", s.attempt, "turn", s.turn, "thread", s.thread)
+	l.Log.Info("session recovered", "issue", issue.ID, "attempt", s.attempt, "turn", s.turn, "thread", s.thread, "host", hostName(s.host))
 	return true, nil
 }
 

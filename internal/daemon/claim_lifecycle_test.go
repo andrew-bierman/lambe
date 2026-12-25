@@ -185,7 +185,7 @@ func TestAgentProcessCarriesItsRunMarker(t *testing.T) {
 			Env:     []string{proc.AgentRunEnv + "=override"},
 		}},
 	})
-	drv, err := r.newDriver(symphony.TurnRequest{SessionID: "a", Workspace: dir, AgentMark: "run-marker"})
+	drv, err := r.newDriver(symphony.TurnRequest{SessionID: "a", Workspace: dir, AgentMark: "run-marker"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

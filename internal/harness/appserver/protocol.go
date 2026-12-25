@@ -127,7 +127,7 @@ func (d *Driver) initialize(ctx context.Context, c *client) (string, error) {
 	}
 	requestCtx, cancel = context.WithTimeout(ctx, d.opts.ReadTimeout)
 	defer cancel()
-	params := startThreadParams{ThreadID: d.opts.ThreadID, CWD: d.opts.Dir, ApprovalPolicy: d.opts.ApprovalPolicy, Sandbox: d.opts.ThreadSandbox, Model: d.opts.Model}
+	params := startThreadParams{ThreadID: d.opts.ThreadID, CWD: d.opts.CWD, ApprovalPolicy: d.opts.ApprovalPolicy, Sandbox: d.opts.ThreadSandbox, Model: d.opts.Model}
 	var result threadResult
 	if err := call(requestCtx, c, method, params, &result); err != nil {
 		var rpcErr *rpcError

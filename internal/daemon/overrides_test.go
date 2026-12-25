@@ -130,11 +130,11 @@ func TestRunSettingsReachTheDriver(t *testing.T) {
 		SessionID: "a", Workspace: t.TempDir(), Harness: symphony.HarnessChoice{Name: "fake", Model: "opus"},
 		Run: &symphony.RunSettings{SilenceTimeout: time.Second, TurnTimeout: time.Minute},
 	}
-	drv, err := r.newDriver(req)
+	drv, err := r.newDriver(req, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { closeDriver(drv) })
+	t.Cleanup(func() { _ = drv.Close(context.Background()) })
 	if _, ok := drv.(*clistream.Driver); !ok {
 		t.Fatalf("driver = %T, want the chosen harness", drv)
 	}

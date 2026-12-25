@@ -35,6 +35,10 @@ type Options struct {
 	// Argv is the executable and any extra flags. The driver appends the
 	// protocol and session flags.
 	Argv []string
+	// Wrap, when set, turns the complete agent argv into the one to spawn,
+	// for example an ssh command that runs the agent in a workspace on
+	// another host. Dir and Env then apply only to the spawned command.
+	Wrap func(argv []string) []string
 	// Dir is the task workspace the agent runs in.
 	Dir string
 	// Env is the child environment; nil inherits the parent's.
@@ -188,6 +192,11 @@ func (d *Driver) start(ctx context.Context) error {
 	d.mu.Unlock()
 
 	argv := append(slices.Clone(d.opts.Argv), dial.args(sessionID, resume)...)
+	if d.opts.Wrap != nil {
+		if argv = d.opts.Wrap(argv); len(argv) == 0 {
+			return fmt.Errorf("%s: Wrap returned an empty argv", d.opts.Protocol)
+		}
+	}
 	p, err := spawn(d.opts, argv, sessionID, dial, d.onLine)
 	if err != nil {
 		return err

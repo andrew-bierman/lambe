@@ -59,6 +59,13 @@ var keyTable = []KeyInfo{
 	{Path: "stateapi.enable", Type: "boolean", Default: "false", Summary: "Serve bearer-authenticated state reads and operator actions on loopback. Off means no listener exists.", kind: kindBool},
 	{Path: "stateapi.addr", Type: "string", Default: "127.0.0.1:0", Summary: "Loopback `host:port` to bind; port 0 picks an ephemeral port. Non-loopback addresses are rejected.", kind: kindString},
 	{Path: "rex.enable", Type: "boolean", Default: "false", Summary: "Opt in to daemon-side Rex sessions and status badges. Rex palette actions can read Lambe state without it.", kind: kindBool},
+	{Path: "capabilities", Type: "list", Summary: "Names describing this host, matched by `lambe/requires:<name>` and `lambe/prefers:<name>` task labels. See MULTI-MACHINE.md.", kind: kindList},
+	{Path: "hosts", Type: "list", Summary: "Other machines, each with `name`, `transport` (`ssh` or `rex`), optional `target`, `capabilities`, `state_dirs`, and `lambe` (path of the remote binary). `worker: true` also runs agents there and accepts `workspace_root`, `max_concurrent`, `max_load`, and `env`. See MULTI-MACHINE.md.", kind: kindList},
+	{Path: "worker.local", Type: "boolean", Default: "true", Summary: "Run agents on this host as well as on worker `hosts`. Turning it off requires a worker host.", kind: kindBool},
+	{Path: "worker.local_max_concurrent", Type: "integer", Default: "0", Summary: "Most agents on this host when worker `hosts` are configured. `0` leaves only the workflow's own limit.", kind: kindInt},
+	{Path: "worker.offline_grace", Type: "duration", Default: "10m", Summary: "How long a worker host that already ran part of a task must stay unreachable before the task restarts elsewhere as a new attempt. Work that never started moves immediately.", kind: kindDuration},
+	{Path: "worker.probe_interval", Type: "duration", Default: "30s", Summary: "How often each worker host's reachability and load are checked.", kind: kindDuration},
+	{Path: "worker.probe_timeout", Type: "duration", Default: "10s", Summary: "Bound on one worker host check and on connecting to a worker host.", kind: kindDuration},
 	{Path: "supervisor.tick_seconds", Type: "integer", Default: "10", Summary: "Supervisor loop cadence in seconds.", kind: kindInt},
 	{Path: "supervisor.attempt_cap", Type: "integer", Default: "8", Summary: "Most attempts per work item before it becomes needs-human. Must be at least 1.", kind: kindInt},
 	{Path: "supervisor.silence_timeout", Type: "duration", Default: "10m", Summary: "No agent output for this long: the watchdog probes, then kills the run.", kind: kindDuration},
@@ -137,6 +144,7 @@ func ReferenceMarkdown() string {
 // listItemKeys are the keys allowed inside each mapping of a list key.
 var listItemKeys = map[string][]string{
 	"harnesses": {"name", "driver", "command", "env"},
+	"hosts":     {"name", "transport", "target", "capabilities", "state_dirs", "lambe", "worker", "workspace_root", "max_concurrent", "max_load", "env"},
 	"trackers":  {"name", "type", "path", "command", "formula_dir", "workflow_path"},
 	"workflows": {"name", "label", "path", "gate_dir", "harness"},
 }
