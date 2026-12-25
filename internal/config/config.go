@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -746,6 +747,9 @@ func validate(cfg *Config) []error {
 	s := cfg.Supervisor
 	if s.TickSeconds <= 0 {
 		errs = append(errs, fmt.Errorf("supervisor.tick_seconds must be > 0, got %d", s.TickSeconds))
+	}
+	if time.Duration(s.TickSeconds) > math.MaxInt64/time.Second {
+		errs = append(errs, fmt.Errorf("supervisor.tick_seconds is too large, got %d", s.TickSeconds))
 	}
 	if s.AttemptCap < 1 {
 		errs = append(errs, fmt.Errorf("supervisor.attempt_cap must be >= 1, got %d", s.AttemptCap))

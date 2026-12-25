@@ -37,3 +37,14 @@ func TestLoadRejectsASecondDocument(t *testing.T) {
 		})
 	}
 }
+
+// The daemon multiplies tick_seconds by a second; an overflow made it panic in
+// time.NewTicker after startup.
+func TestLoadRejectsAnOverflowingTick(t *testing.T) {
+	if _, err := loadText(t, "supervisor:\n  tick_seconds: 9223372037\n"); err == nil || !strings.Contains(err.Error(), "supervisor.tick_seconds") {
+		t.Fatalf("err = %v, want tick_seconds rejected", err)
+	}
+	if _, err := loadText(t, "supervisor:\n  tick_seconds: 86400\n"); err != nil {
+		t.Fatal(err)
+	}
+}
