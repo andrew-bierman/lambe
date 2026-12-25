@@ -1,8 +1,9 @@
 // Package config loads the lambe daemon configuration.
 //
 // Configuration values are resolved in a strict precedence order, lowest to
-// highest: built-in defaults, then an optional config file, then environment
-// variables, then command-line flags.
+// highest: built-in defaults, then an optional config file, then the optional
+// untracked local file beside it (config.local.yaml, see LocalPath), then
+// environment variables, then command-line flags.
 //
 // # Environment variable flattening rule
 //

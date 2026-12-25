@@ -168,8 +168,10 @@ through a throwaway tracker, one task, and a shell gate.
 ## Overrides and failover
 
 Put personal run settings in `overrides.yaml` beside your config file, or in an
-untracked `.lambe.local.yaml` in the task-store directory. Edits apply from the
-next claim, without a restart. When a harness reports a provider limit,
+untracked `.lambe.local.yaml` in the task-store directory. An untracked
+`WORKFLOW.local.md` beside `WORKFLOW.md` overrides its front matter. Edits to
+these files apply from the next claim, without a restart. For daemon settings,
+an untracked `config.local.yaml` beside `config.yaml` layers over it. When a harness reports a provider limit,
 `fallback_harness` names the ones to try next.
 
 ```yaml

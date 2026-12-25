@@ -6,8 +6,15 @@ The config file is YAML. `lambe init` writes it to the user config directory
 (`~/Library/Application Support/lambe/config.yaml` on macOS, `$XDG_CONFIG_HOME/lambe/config.yaml`
 or `~/.config/lambe/config.yaml` on Linux); `--config FILE` or `LAMBE_CONFIG` selects another.
 
-Precedence, lowest to highest: built-in defaults, the config file, then environment
-variables. Config keys have no command-line flags. Run settings such as the harness and
+Precedence, lowest to highest: built-in defaults, the config file, the local config
+file, then environment variables. The local config file is the untracked sibling of the
+config file with `.local` before the extension (`config.local.yaml` beside `config.yaml`,
+`.lambe/config.local.yaml` beside `.lambe/config.yaml`). It has the same schema, is read
+only when it exists, and must be a regular file you own that nobody else can write. Its
+sections merge key by key over the config file; a list such as `trackers` replaces the
+list below it whole. Keep it out of Git (`*.local.yaml` in `.gitignore`).
+
+Config keys have no command-line flags. Run settings such as the harness and
 timeouts do, and WORKFLOW.md and override files can set them too; see
 [run-setting overrides](../OVERRIDES.md). Unknown keys in the file and values of the wrong
 type are errors, with a suggestion when a key looks misspelled.

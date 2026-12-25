@@ -11,9 +11,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/knadh/koanf/parsers/yaml"
 	"github.com/knadh/koanf/providers/confmap"
-	"github.com/knadh/koanf/providers/file"
 	"github.com/knadh/koanf/v2"
 )
 
@@ -212,6 +210,9 @@ type Config struct {
 	// Overrides holds the KEY=VALUE run settings given to `lambe run`. They
 	// outrank every file and survive a configuration reload.
 	Overrides []string
+	// LocalFile is the untracked local config file that was layered over the
+	// config file, or empty when there was none.
+	LocalFile string
 }
 
 // Options controls where Load reads overrides from. Env and Flags are
@@ -242,49 +243,39 @@ func (e *errorCollection) Error() string {
 // startup; operator configs are far smaller than this.
 const MaxConfigBytes = 1 << 20
 
-// Load resolves configuration as defaults < file < env < flags and validates
-// the result, reporting every problem at once.
+// Load resolves configuration as defaults < file < local file < env < flags
+// and validates the result, reporting every problem at once. The local file is
+// the untracked sibling LocalPath(opts.File) (config.local.yaml beside
+// config.yaml); it is read only when it exists.
 func Load(opts Options) (*Config, error) {
 	k := koanf.New(".")
+	localFile := ""
 
 	if err := k.Load(defaultsProvider(), nil); err != nil {
 		return nil, err
 	}
 
 	if opts.File != "" {
-		info, err := os.Stat(opts.File)
+		values, err := readLayer(opts.File)
 		if err != nil {
-			return nil, fmt.Errorf("config file: %w", err)
-		}
-		if info.Size() > MaxConfigBytes {
-			return nil, fmt.Errorf("config file %s is larger than %d bytes", opts.File, MaxConfigBytes)
-		}
-		// Read the file once: a second read of a pipe (--config <(...)) or
-		// /dev/stdin is empty.
-		data, err := file.Provider(opts.File).ReadBytes()
-		if err != nil {
-			return nil, fmt.Errorf("config file: %w", err)
-		}
-		if len(data) > MaxConfigBytes {
-			return nil, fmt.Errorf("config file %s is larger than %d bytes", opts.File, MaxConfigBytes)
-		}
-		values, err := oneDocument{yaml.Parser()}.Unmarshal(data)
-		if err != nil {
-			return nil, fmt.Errorf("config file: %w", err)
-		}
-		if errs := checkDottedKeys(opts.File, values); len(errs) > 0 {
-			return nil, &errorCollection{errs: errs}
-		}
-		dropUnset(values)
-		fileOnly := koanf.New(".")
-		if err := fileOnly.Load(confmap.Provider(values, ""), nil); err != nil {
-			return nil, fmt.Errorf("config file: %w", err)
-		}
-		if errs := checkFileKeys(opts.File, fileOnly); len(errs) > 0 {
-			return nil, &errorCollection{errs: errs}
+			return nil, err
 		}
 		if err := k.Load(confmap.Provider(values, ""), nil); err != nil {
 			return nil, fmt.Errorf("config file: %w", err)
+		}
+		local, err := findLocal(opts.File)
+		if err != nil {
+			return nil, err
+		}
+		if local != "" {
+			values, err := readLayer(local)
+			if err != nil {
+				return nil, err
+			}
+			if err := k.Load(confmap.Provider(values, ""), nil); err != nil {
+				return nil, fmt.Errorf("local config file: %w", err)
+			}
+			localFile = local
 		}
 	}
 
@@ -343,6 +334,7 @@ func Load(opts Options) (*Config, error) {
 			ProbeInterval:      k.Duration("worker.probe_interval"),
 			ProbeTimeout:       k.Duration("worker.probe_timeout"),
 		},
+		LocalFile:     localFile,
 		Machine:       strings.TrimSpace(k.String("machine")),
 		Actor:         strings.TrimSpace(k.String("actor")),
 		WorkflowPath:  strings.TrimSpace(k.String("workflow_path")),
