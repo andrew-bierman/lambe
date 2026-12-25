@@ -1342,6 +1342,9 @@ func (w *worker) runTurn(ctx, daemonCtx context.Context, s *session, ws *Workspa
 			w.schedule(s, RetryContinuation, l.ContinuationDelay)
 			return true
 		}
+		// The deferral itself makes the issue inactive, so a poll that sees it
+		// must not cancel this write half-way.
+		w.settling.Store(true)
 		if err := l.Tracker.Defer(ctx, s.issue.ID, until, "runner deferred turn: "+reason); err != nil {
 			log.Error("defer failed, falling back to failure retry", "error", err)
 			w.fail(s, "defer failed: "+err.Error())
