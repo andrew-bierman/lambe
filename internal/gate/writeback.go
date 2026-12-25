@@ -108,9 +108,24 @@ func (h *BdHub) run(ctx context.Context, args ...string) error {
 }
 
 // EnsureNeedsHumanStatus configures bd's custom statuses to accept the
-// needs-human value. It is idempotent.
+// needs-human value, keeping the project's own custom statuses. It is
+// idempotent.
 func (h *BdHub) EnsureNeedsHumanStatus(ctx context.Context) error {
-	return h.run(ctx, "config", "set", "status.custom", StatusNeedsHuman.String())
+	const key = "status.custom"
+	custom, err := h.tr.ConfigGet(ctx, key)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", key, err)
+	}
+	if custom == "" || custom == key+" (not set)" {
+		return h.run(ctx, "config", "set", key, StatusNeedsHuman.String())
+	}
+	for status := range strings.SplitSeq(custom, ",") {
+		// bd allows a category after the name, as in "qa:wip".
+		if name, _, _ := strings.Cut(strings.TrimSpace(status), ":"); name == StatusNeedsHuman.String() {
+			return nil
+		}
+	}
+	return h.run(ctx, "config", "set", key, custom+","+StatusNeedsHuman.String())
 }
 
 // Comment implements Hub.
