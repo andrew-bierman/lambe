@@ -58,7 +58,7 @@ func runEnqueue(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	plan, err := enqueue.PrepareRun(ctx, cfg, local, id, *name, run.Gates)
+	plan, err := enqueue.Prepare(ctx, cfg, local, id, *name, run.Gates)
 	if err != nil {
 		return err
 	}
@@ -93,24 +93,13 @@ func runEnqueue(args []string, out io.Writer) error {
 }
 
 // planWorkflow resolves the settings and gates a run on the named workflow would
-// get, override files included. An unknown name has an empty plan.
+// get from the override files on disk.
 func planWorkflow(cfg *config.Config, name string) (daemon.RunPlan, error) {
-	one := *cfg
-	one.Workflows = nil
-	for _, route := range cfg.Workflows {
-		if route.Name == name {
-			one.Workflows = []config.NamedWorkflow{route}
-			break
-		}
-	}
-	if len(one.Workflows) == 0 {
-		return daemon.RunPlan{}, nil
-	}
-	_, plans, err := planRuns(&one)
+	set, err := daemon.LoadOverrides(cfg)
 	if err != nil {
 		return daemon.RunPlan{}, fmt.Errorf("%w: %w", enqueue.ErrInvalid, err)
 	}
-	return plans[0], nil
+	return daemon.PlanWorkflow(cfg, set.Layers(), name)
 }
 
 // gateSource says where a run's completion gates come from; dir is the

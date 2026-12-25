@@ -11,6 +11,7 @@ import (
 	"slices"
 
 	"github.com/andrew-bierman/lambe/internal/config"
+	"github.com/andrew-bierman/lambe/internal/enqueue"
 	"github.com/andrew-bierman/lambe/internal/gate"
 	"github.com/andrew-bierman/lambe/internal/overrides"
 	"github.com/andrew-bierman/lambe/internal/symphony"
@@ -61,6 +62,23 @@ func PlanRuns(cfg *config.Config, layers overrides.Layers) ([]RunPlan, error) {
 		plans = append(plans, plan)
 	}
 	return plans, nil
+}
+
+// PlanWorkflow resolves the named workflow for a task about to be queued on it.
+// An unknown name has an empty plan. A plan that cannot be resolved is an
+// [enqueue.ErrInvalid].
+func PlanWorkflow(cfg *config.Config, layers overrides.Layers, name string) (RunPlan, error) {
+	i := slices.IndexFunc(cfg.Workflows, func(route config.NamedWorkflow) bool { return route.Name == name })
+	if i < 0 {
+		return RunPlan{}, nil
+	}
+	one := *cfg
+	one.Workflows = cfg.Workflows[i : i+1]
+	plans, err := PlanRuns(&one, layers)
+	if err != nil {
+		return RunPlan{}, fmt.Errorf("%w: %w", enqueue.ErrInvalid, err)
+	}
+	return plans[0], nil
 }
 
 // planRun merges the layers for one route over its workflow and checks the

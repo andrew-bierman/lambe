@@ -25,20 +25,14 @@ type Plan struct {
 	WouldAdd bool
 }
 
-// Prepare validates a workflow and an issue before changing the tracker. It
-// knows only the configured gate directories; see PrepareRun.
-func Prepare(ctx context.Context, cfg *config.Config, tr tracker.Tracker, id, name string) (Plan, error) {
-	return prepare(ctx, cfg, tr, id, name, nil, false)
-}
-
-// PrepareRun is Prepare for a caller that resolved the workflow's completion
-// gates, which override files can replace. Without gates it loads the
-// configured directory.
-func PrepareRun(ctx context.Context, cfg *config.Config, tr tracker.Tracker, id, name string, gates []gate.Spec) (Plan, error) {
+// Prepare validates a workflow and an issue before changing the tracker. The
+// caller resolves the workflow's completion gates, which override files can
+// replace; without any, Prepare loads the configured directory.
+func Prepare(ctx context.Context, cfg *config.Config, tr tracker.Tracker, id, name string, gates []gate.Spec) (Plan, error) {
 	return prepare(ctx, cfg, tr, id, name, gates, false)
 }
 
-// PrepareMove is PrepareRun for a task that may already have another
+// PrepareMove is Prepare for a task that may already have another
 // workflow's label.
 func PrepareMove(ctx context.Context, cfg *config.Config, tr tracker.Tracker, id, name string, gates []gate.Spec) (Plan, error) {
 	return prepare(ctx, cfg, tr, id, name, gates, true)
