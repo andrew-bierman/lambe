@@ -283,19 +283,66 @@ func cmpOr(s, fallback string) string {
 	return s
 }
 
+// checkWorkflow validates the store's workflow and every named workflow,
+// including their stage graphs.
 func checkWorkflow(cfg *config.Config) checkResult {
-	r := checkResult{Name: "workflow"}
-	data, err := symphony.ReadWorkflow(cfg.WorkflowPath)
-	if err == nil {
-		_, err = symphony.ParseWorkflow(data, symphony.OSEnv)
+	r := checkResult{Name: "workflow", Status: statusOK, Detail: cfg.WorkflowPath}
+	paths := []string{cfg.WorkflowPath}
+	for _, named := range cfg.Workflows {
+		if !slices.Contains(paths, named.Path) {
+			paths = append(paths, named.Path)
+		}
 	}
-	if err != nil {
-		r.Status, r.Detail = statusFail, err.Error()
-		r.Fix = "fix " + cfg.WorkflowPath + "; `lambe init` writes a starter WORKFLOW.md"
-		return r
+	for _, path := range paths {
+		order, err := checkWorkflowFile(cfg, path)
+		if err != nil {
+			r.Status, r.Detail = statusFail, err.Error()
+			if path != cfg.WorkflowPath {
+				r.Detail = path + ": " + r.Detail
+			}
+			r.Fix = "fix " + path + "; `lambe init` writes a starter WORKFLOW.md"
+			if isStageError(err) {
+				r.Fix = "fix the stages in " + path + "; see \"Multi-stage workflows\" in docs/REFERENCE.md"
+			}
+			return r
+		}
+		if len(order) > 0 {
+			if path != cfg.WorkflowPath {
+				r.Detail += "; " + path
+			}
+			noun := "stages"
+			if len(order) == 1 {
+				noun = "stage"
+			}
+			r.Detail += fmt.Sprintf(" (%d %s: %s)", len(order), noun, strings.Join(order, ", "))
+		}
 	}
-	r.Status, r.Detail = statusOK, cfg.WorkflowPath
 	return r
+}
+
+// errStages marks a stage whose harness or gates cannot be used.
+var errStages = errors.New("workflow stages")
+
+func isStageError(err error) bool {
+	return errors.Is(err, errStages) || errors.Is(err, symphony.ErrStageID) ||
+		errors.Is(err, symphony.ErrStageDependency) || errors.Is(err, symphony.ErrStageCycle)
+}
+
+// checkWorkflowFile loads one workflow and returns its stages in the order
+// they become ready, or nothing for a single-stage workflow.
+func checkWorkflowFile(cfg *config.Config, path string) ([]string, error) {
+	data, err := symphony.ReadWorkflow(path)
+	if err != nil {
+		return nil, err
+	}
+	wf, err := symphony.ParseWorkflow(data, symphony.OSEnv)
+	if err != nil {
+		return nil, err
+	}
+	if err := daemon.CheckStages(cfg, path, wf); err != nil {
+		return nil, fmt.Errorf("%w: %w", errStages, err)
+	}
+	return symphony.StageOrder(wf.Stages)
 }
 
 // checkTracker verifies the tracker directory and that completion gates

@@ -182,6 +182,151 @@ checkpoint at claim time. Edits apply to new runs. When `gate_dir` is omitted,
 the workflow uses the primary tracker's formula directory. The default workflow
 works the same way.
 
+## Multi-stage workflows
+
+A `WORKFLOW.md` can split an issue into stages that depend on each other. Each
+stage is a separate agent conversation with its own prompt, and can have its own
+harness and gates. A file without `stages` runs one agent on the prompt body, as
+before.
+
+```markdown
+---
+harness: pi
+stages:
+  - id: plan
+    harness: claude/opus
+    prompt: Write a plan to PLAN.md. Do not change any code.
+  - id: build
+    depends_on: [plan]
+    prompt: |
+      Implement this plan:
+      {{ upstream.plan.output }}
+    gates:
+      checks:
+        - {name: tests, type: shell, command: go test ./...}
+  - id: review
+    depends_on: [build]
+    parallel: true
+    prompt: Review the diff. Write findings to REVIEW.md.
+  - id: docs
+    depends_on: [build]
+    parallel: true
+    prompt: Update the files in docs/ to match the change.
+  - id: ship
+    depends_on: [review, docs]
+    prompt: |
+      Fix the review findings and commit.
+      {% for s in upstream %}
+      ## {{ s.id }}
+      {{ s.summary }}
+      {% endfor %}
+---
+You are working on {{ issue.identifier }}: {{ issue.title }}
+```
+
+`dag` is an alias for `stages`. It takes the same list, or a mapping with the
+list under `stages`. Setting both keys is an error.
+
+### Stage fields
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `id` | required | Unique name: up to 64 letters, digits, `-` and `_`, starting with a letter or `_` |
+| `depends_on` | none | List of stage IDs that must complete first |
+| `harness` | the run's harness | A built-in harness or [profile](#harness-profiles-and-git-identity), optionally with a model: `claude` or `claude/opus`. The name ends at the first `/`, so `pi/vendor/model` works. Expands `$VAR` |
+| `prompt` | the body alone | Liquid template, added after the `WORKFLOW.md` body |
+| `gates` | none | `dir` or `checks`, and `check_timeout`, as in [`gates`](OVERRIDES.md#keys). Without it, the stage completes when its agent finishes |
+| `parallel` | `false` | Lets the stage run at the same time as other parallel stages |
+
+Lambe rejects the file when an ID is missing, malformed or repeated, a
+dependency does not exist or is listed twice, stages form a cycle, a field is
+unknown, or there are more than 100 stages. A stage harness must be configured.
+`lambe doctor` runs the same checks on the default and named workflows and
+prints the stages in the order they become ready. A bad edit to a running
+daemon's workflow is logged and the last good copy stays in force.
+
+`$VAR` is not expanded in stage prompts or gate commands, so the shell sees gate
+commands as written.
+
+### Order and concurrency
+
+All stages of an issue run in one attempt and share its claim and workspace.
+`before_run` runs once before the first stage and `after_run` once after the
+last. `max_turns` applies to each stage separately.
+
+- A stage starts when everything in its `depends_on` has completed.
+- Stages that are ready together start in the order the file declares them.
+- A stage without `parallel: true` runs alone. Parallel stages overlap only with
+  each other, up to `agent.max_concurrent_agents` in one run. With
+  [many stores](OPERATIONS.md#many-stores), each extra agent also takes a
+  `multiplex.max_workers` slot; without a free one the stage waits.
+- On an SSH worker host, stages always run one at a time.
+
+Parallel stages edit the same files without isolation. Mark stages parallel only
+when they do not write to the same paths or run conflicting Git commands. A stage
+gate also runs while parallel siblings may still be working.
+
+### Prompts and upstream results
+
+A stage's prompt is the `WORKFLOW.md` body, a blank line, then its `prompt`. Both
+can use:
+
+| Variable | Contents |
+| --- | --- |
+| `issue`, `attempt` | As in a single-stage prompt |
+| `stage` | `id` and `depends_on` of the stage being prompted |
+| `upstream` | The stages in its `depends_on` |
+| `stages` | Every stage it depends on, directly or through another stage |
+
+Each entry in `upstream` and `stages` has:
+
+| Field | Contents |
+| --- | --- |
+| `id` | Stage ID |
+| `status` | Always `completed`, because a stage never starts after a failed dependency |
+| `output` | The agent's final message, cut at 64 KiB |
+| `summary` | The first 2 KiB of `output` |
+
+Read one with `{{ upstream.plan.summary }}`, or loop with
+`{% for s in upstream %}`, which goes in dependency order. Naming a stage that
+this one does not depend on is an error when the file loads. Rendering is strict,
+so other unknown variables fail the stage.
+
+The body is shared by all stages. Put stage-specific references in the stage's
+own prompt: a first stage has no `upstream.plan`.
+
+### Failure and completion
+
+A stage fails when its agent fails, it reaches `max_turns`, or its gate rejects
+the output. No further stage starts, stages already running finish, and
+everything downstream is skipped. The run then fails and names the cause, for
+example `skipped review, docs, ship; stage "build" failed: gate rejected the stage`.
+
+The next attempt keeps completed stages and runs the rest. A rejected stage
+gets its gate output in the prompt. Failures count toward
+`supervisor.attempt_cap`, like those of a single-stage run.
+
+A gate that cannot be evaluated is retried without running the agent again.
+After 5 errors in a row, the issue goes to a human.
+
+Stage gates never close the issue. When every stage has completed, the
+workflow's normal [gates](OVERRIDES.md#keys) decide that, so they are still
+required. They see the output of the stages that nothing depends on. If they
+reject it, the next attempt runs every stage again.
+
+A daemon restart resumes the graph: completed stages are kept and interrupted
+turns are replayed.
+
+### Harness and overrides
+
+A stage's `harness` replaces the primary harness for that stage, even when an
+[override](OVERRIDES.md) or flag sets another one. The run's `fallback_harness`
+still applies after it. Stages without a `harness` use the run's. The
+[Symphony profile](SYMPHONY.md) checks `stages` but ignores them, with a
+warning at startup, and runs the body alone.
+
+`lambe logs -json` shows the running stages in `Stage`.
+
 ## Watching agent work
 
 Queue includes ready and blocked tasks for the configured labels.

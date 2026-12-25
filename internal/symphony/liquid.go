@@ -27,7 +27,12 @@ func RenderSymphonyPrompt(body string, issue tracker.Issue, retry *int) (string,
 	if err != nil {
 		return "", err
 	}
-	// Each render owns its engine and disables filesystem-backed template tags.
+	return renderLiquid(body, liquid.Bindings{"issue": fields, "attempt": attempt})
+}
+
+// newLiquidEngine returns a strict engine with filesystem-backed template tags
+// disabled. Each render owns its engine.
+func newLiquidEngine() *liquid.Engine {
 	engine := liquid.NewEngine()
 	engine.StrictVariables()
 	engine.UnregisterTag("include")
@@ -35,11 +40,15 @@ func RenderSymphonyPrompt(body string, issue tracker.Issue, retry *int) (string,
 	for name, filter := range filters {
 		engine.RegisterFilter(name, filter)
 	}
-	tmpl, parseErr := engine.ParseString(body)
+	return engine
+}
+
+func renderLiquid(body string, bindings liquid.Bindings) (string, error) {
+	tmpl, parseErr := newLiquidEngine().ParseString(body)
 	if parseErr != nil {
 		return "", fmt.Errorf("template_parse_error: %w", parseErr)
 	}
-	out, renderErr := tmpl.RenderString(liquid.Bindings{"issue": fields, "attempt": attempt})
+	out, renderErr := tmpl.RenderString(bindings)
 	if renderErr != nil {
 		return "", fmt.Errorf("template_render_error: %w", renderErr)
 	}

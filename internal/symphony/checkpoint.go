@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"syscall"
@@ -67,6 +69,8 @@ type checkpoint struct {
 	// AgentMark is private to this file and the agent's environment. It is
 	// absent from checkpoints written before the marker existed.
 	AgentMark string `json:"agent_mark,omitempty"`
+	// Stages is the progress of a multi-stage workflow by stage id.
+	Stages map[string]stageRun `json:"stages,omitempty"`
 	// BlockedSince is when recovery first found no durable continuation
 	// for this claim. It is persisted so the orphan clock survives daemon
 	// restarts.
@@ -91,7 +95,7 @@ func (l *Loop) persistCheckpoint(s *session, phase checkpointPhase, retry *Retry
 }
 
 func sessionCheckpoint(s *session, phase checkpointPhase, retry *Retry) checkpoint {
-	return checkpoint{Version: 1, Phase: phase, Issue: s.issue, Workflow: s.wf, Attempt: s.attempt, Turn: s.turn, Thread: s.thread, ThreadHarness: s.threadHarness, LastGate: s.lastGate, GateOutput: s.gateOutput, Key: s.key, Workspace: s.workspace, Host: s.host, Placed: s.placed, Started: s.started, Retry: retry, AgentMark: s.agentMark, Failover: s.failover}
+	return checkpoint{Version: 1, Phase: phase, Issue: s.issue, Workflow: s.wf, Attempt: s.attempt, Turn: s.turn, Thread: s.thread, ThreadHarness: s.threadHarness, LastGate: s.lastGate, GateOutput: s.gateOutput, Key: s.key, Workspace: s.workspace, Host: s.host, Placed: s.placed, Started: s.started, Retry: retry, AgentMark: s.agentMark, Failover: s.failover, Stages: s.stages}
 }
 
 func (l *Loop) writeCheckpoint(saved checkpoint) error {
@@ -150,6 +154,9 @@ func (l *Loop) readCheckpoint(path string) (checkpoint, error) {
 	default:
 		return saved, fmt.Errorf("unknown checkpoint phase %q", saved.Phase)
 	}
+	if _, err := StageOrder(saved.Workflow.Stages); err != nil {
+		return saved, fmt.Errorf("invalid checkpoint workflow: %w", err)
+	}
 	if filepath.Base(path) != SanitizeKey(saved.Issue.ID)+".json" {
 		return saved, fmt.Errorf("checkpoint id does not match its filename")
 	}
@@ -167,7 +174,7 @@ func (l *Loop) readCheckpoint(path string) (checkpoint, error) {
 }
 
 func checkpointSession(saved checkpoint) *session {
-	s := &session{issue: saved.Issue, wf: saved.Workflow, attempt: saved.Attempt, turn: saved.Turn, thread: saved.Thread, threadHarness: saved.ThreadHarness, lastGate: saved.LastGate, gateOutput: saved.GateOutput, key: saved.Key, workspace: saved.Workspace, host: saved.Host, placed: saved.Placed, started: saved.Started, agentMark: saved.AgentMark, failover: saved.Failover}
+	s := &session{issue: saved.Issue, wf: saved.Workflow, attempt: saved.Attempt, turn: saved.Turn, thread: saved.Thread, threadHarness: saved.ThreadHarness, lastGate: saved.LastGate, gateOutput: saved.GateOutput, key: saved.Key, workspace: saved.Workspace, host: saved.Host, placed: saved.Placed, started: saved.Started, agentMark: saved.AgentMark, failover: saved.Failover, stages: saved.Stages}
 	if !s.placed && s.workspace != "" {
 		// Written before placement was recorded: the work is on this host,
 		// and whether it was prompted is unknown.
@@ -470,6 +477,10 @@ func (l *Loop) resumeCheckpoint(ctx context.Context, saved checkpoint, look look
 		return false, err
 	}
 	if len(issues) == 0 {
+		// Only this checkpoint records every stage agent.
+		if err := l.stopStageAgents(ctx, saved.Issue.ID, saved.AgentMark, saved.Stages); err != nil {
+			return false, err
+		}
 		l.removeCheckpoint(saved.Issue.ID)
 		return true, nil
 	}
@@ -484,7 +495,7 @@ func (l *Loop) resumeCheckpoint(ctx context.Context, saved checkpoint, look look
 		return true, nil
 	}
 	if disposition == issueTerminal {
-		if err := l.stopMarkedAgent(ctx, issue.ID, saved.AgentMark); err != nil {
+		if err := l.stopAgents(ctx, issue.ID, saved.AgentMark, saved.Stages); err != nil {
 			return false, err
 		}
 		if saved.Phase == checkpointGate {
@@ -500,7 +511,7 @@ func (l *Loop) resumeCheckpoint(ctx context.Context, saved checkpoint, look look
 	}
 	if disposition == issueInactive {
 		if l.SymphonyProfile {
-			if err := l.stopMarkedAgent(ctx, issue.ID, saved.AgentMark); err != nil {
+			if err := l.stopAgents(ctx, issue.ID, saved.AgentMark, saved.Stages); err != nil {
 				return false, err
 			}
 			if !l.releaseSession(ctx, checkpointSession(saved), disposition.reason()) {
@@ -509,7 +520,7 @@ func (l *Loop) resumeCheckpoint(ctx context.Context, saved checkpoint, look look
 			return true, nil
 		}
 		// Paused work keeps its workspace and continuation; never reopen it.
-		if err := l.stopMarkedAgent(ctx, issue.ID, saved.AgentMark); err != nil {
+		if err := l.stopAgents(ctx, issue.ID, saved.AgentMark, saved.Stages); err != nil {
 			return false, err
 		}
 		if !l.remoteStopped[issue.ID] {
@@ -526,7 +537,7 @@ func (l *Loop) resumeCheckpoint(ctx context.Context, saved checkpoint, look look
 	if err := l.Tracker.Heartbeat(ctx, issue.ID); err != nil {
 		return false, err
 	}
-	if err := l.stopMarkedAgent(ctx, issue.ID, saved.AgentMark); err != nil {
+	if err := l.stopAgents(ctx, issue.ID, saved.AgentMark, saved.Stages); err != nil {
 		return false, err
 	}
 	if len(l.WorkflowRoutes) != 0 {
@@ -559,9 +570,25 @@ func (l *Loop) stopRecordedAgent(ctx context.Context, id string) error {
 	return l.stopMarkedAgent(ctx, id, "")
 }
 
-// stopMarkedAgent stops the newest recorded agent of a session. The recorded
-// leader's kernel identity proves that the group is ours. Once the leader has
-// exited, only the marker in each remaining member's own environment does.
+// stopAgents stops the newest recorded agent of a session and every agent its
+// stages recorded.
+func (l *Loop) stopAgents(ctx context.Context, id, mark string, stages map[string]stageRun) error {
+	if err := l.stopMarkedAgent(ctx, id, mark); err != nil {
+		return err
+	}
+	return l.stopStageAgents(ctx, id, mark, stages)
+}
+
+func (l *Loop) stopStageAgents(ctx context.Context, id, mark string, stages map[string]stageRun) error {
+	for _, stage := range slices.Sorted(maps.Keys(stages)) {
+		if err := l.stopAgentGroup(ctx, id, stages[stage].PGID, stages[stage].ProcessIdentity, mark); err != nil {
+			return fmt.Errorf("stage %q: %w", stage, err)
+		}
+	}
+	return nil
+}
+
+// stopMarkedAgent stops the newest recorded agent of a session.
 func (l *Loop) stopMarkedAgent(ctx context.Context, id, mark string) error {
 	attempts, err := l.Tracker.Attempts(ctx, id)
 	if err != nil {
@@ -573,18 +600,26 @@ func (l *Loop) stopMarkedAgent(ctx context.Context, id, mark string) error {
 			latest = attempt
 		}
 	}
-	if latest.PGID == 0 {
+	return l.stopAgentGroup(ctx, id, latest.PGID, latest.ProcessIdentity, mark)
+}
+
+// stopAgentGroup stops one recorded process group; zero means none. The
+// recorded leader's kernel identity proves that the group is ours. Once the
+// leader has exited, only the marker in each remaining member's own
+// environment does.
+func (l *Loop) stopAgentGroup(ctx context.Context, id string, pgid int, recorded, mark string) error {
+	if pgid == 0 {
 		return nil
 	}
-	if latest.PGID <= 1 {
-		return fmt.Errorf("invalid recorded process group %d", latest.PGID)
+	if pgid <= 1 {
+		return fmt.Errorf("invalid recorded process group %d", pgid)
 	}
-	err = syscall.Kill(-latest.PGID, 0)
+	err := syscall.Kill(-pgid, 0)
 	if errors.Is(err, syscall.ESRCH) {
 		return nil
 	}
-	identity, identityErr := proc.ProcessIdentity(latest.PGID)
-	if identityErr == nil && latest.ProcessIdentity != "" && identity != latest.ProcessIdentity {
+	identity, identityErr := proc.ProcessIdentity(pgid)
+	if identityErr == nil && recorded != "" && identity != recorded {
 		// A different boot/process incarnation proves the recorded local agent is gone.
 		return nil
 	}
@@ -594,14 +629,14 @@ func (l *Loop) stopMarkedAgent(ctx context.Context, id, mark string) error {
 	stopCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if errors.Is(identityErr, os.ErrNotExist) && mark != "" {
-		if err := proc.TerminateMarkedGroup(stopCtx, latest.PGID, latest.ProcessIdentity, mark, time.Second); err != nil {
-			return fmt.Errorf("leader of recorded process group %d is gone: %w", latest.PGID, err)
+		if err := proc.TerminateMarkedGroup(stopCtx, pgid, recorded, mark, time.Second); err != nil {
+			return fmt.Errorf("leader of recorded process group %d is gone: %w", pgid, err)
 		}
-		l.Log.Info("stopped agent processes that outlived their leader", "issue", id, "pgid", latest.PGID)
+		l.Log.Info("stopped agent processes that outlived their leader", "issue", id, "pgid", pgid)
 		return nil
 	}
-	if identityErr != nil || latest.ProcessIdentity == "" {
-		return fmt.Errorf("recorded process identity cannot be verified for group %d", latest.PGID)
+	if identityErr != nil || recorded == "" {
+		return fmt.Errorf("recorded process identity cannot be verified for group %d", pgid)
 	}
-	return proc.TerminateGroup(stopCtx, latest.PGID, time.Second)
+	return proc.TerminateGroup(stopCtx, pgid, time.Second)
 }

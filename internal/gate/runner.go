@@ -352,6 +352,9 @@ func (r *Runner) ShouldDispatch(ctx context.Context, issue string) (bool, error)
 // issue: the caller owns re-evaluation timing (the loop retries the
 // gate), so a defer here would collide with the caller's own retry
 // scheduling and reconcile.
+//
+// A request with a Stage judges one step of a multi-stage run. Red and error
+// verdicts are written back as for a whole run, but green leaves the issue open.
 func (r *Runner) Evaluate(ctx context.Context, req symphony.GateRequest) (symphony.GateOutcome, error) {
 	var specs []Spec
 	var err error
@@ -402,6 +405,12 @@ func (r *Runner) Evaluate(ctx context.Context, req symphony.GateRequest) (sympho
 	}
 	if anyRed {
 		return r.settleRed(ctx, req, output)
+	}
+	if req.Stage != "" {
+		if err := r.Esc.ResetCounters(ctx, req.Issue.ID); err != nil {
+			r.Log.Warn("counter reset failed", "issue", req.Issue.ID, "error", err)
+		}
+		return symphony.GateOutcome{Verdict: symphony.GateGreen, Output: output}, nil
 	}
 	return r.settleGreen(ctx, req, output)
 }
@@ -567,16 +576,24 @@ func (r *Runner) settleRed(ctx context.Context, req symphony.GateRequest, output
 	}
 	if reached {
 		r.Log.Error("attempt cap reached, escalating to needs-human", "issue", id, "attempt", req.Attempt)
-		if err := r.Hub.NeedsHuman(ctx, id, fmt.Sprintf("attempt cap %d reached with the gate still red", attemptCap), output); err != nil {
+		if err := r.Hub.NeedsHuman(ctx, id, fmt.Sprintf("attempt cap %d reached with the gate still red%s", attemptCap, atStage(req)), output); err != nil {
 			r.Log.Error("needs-human transition failed", "issue", id, "error", err)
 		}
 		return symphony.GateOutcome{Verdict: symphony.GateRed, Output: output}, nil
 	}
-	body := fmt.Sprintf("lambe gate rejected attempt %d.\nGate output:\n%s", req.Attempt, boundOutput(output))
+	body := fmt.Sprintf("lambe gate rejected attempt %d%s.\nGate output:\n%s", req.Attempt, atStage(req), boundOutput(output))
 	if err := r.Hub.Comment(ctx, id, body); err != nil {
 		r.Log.Error("rejection comment failed", "issue", id, "error", err)
 	}
 	return symphony.GateOutcome{Verdict: symphony.GateRed, Output: output}, nil
+}
+
+// atStage names the stage of a stage gate in text for people.
+func atStage(req symphony.GateRequest) string {
+	if req.Stage == "" {
+		return ""
+	}
+	return fmt.Sprintf(" at stage %q", req.Stage)
 }
 
 // settleErr records the undecided-gate outcome without consuming the
@@ -603,6 +620,7 @@ func (r *Runner) settleErr(ctx context.Context, req symphony.GateRequest, output
 		if !infra {
 			reason = "consecutive gate deferrals exceeded the escalation threshold"
 		}
+		reason += atStage(req)
 		r.Log.Error("gate escalation threshold reached", "issue", id, "infra", infra)
 		if nhErr := r.Hub.NeedsHuman(ctx, id, reason, output); nhErr != nil {
 			r.Log.Error("needs-human transition failed", "issue", id, "error", nhErr)

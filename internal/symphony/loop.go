@@ -56,8 +56,16 @@ type CompletionFinalizer interface {
 // TurnRequest is one turn of an attempt.
 type TurnRequest struct {
 	// RecordThread saves the backend conversation and originating harness before prompting.
-	RecordThread  func(string, string) error `json:"-"`
-	SessionID     string
+	RecordThread func(string, string) error `json:"-"`
+	// RecordAgent, when set, saves the agent's process group before prompting,
+	// so recovery can stop it. Stages set it because several agents of one
+	// attempt can be alive, and the attempt record holds only one.
+	RecordAgent func(pgid int) error `json:"-"`
+	// SessionID keys the runner's session: the issue id, or StageSessionID.
+	SessionID string
+	// Stage names the workflow stage this turn belongs to; empty is a
+	// single-stage run. Issue.ID is always the issue's own id.
+	Stage         string
 	ThreadID      string
 	ThreadHarness string
 	Issue         tracker.Issue
@@ -122,6 +130,10 @@ type GateRequest struct {
 	Revision  Revision
 	GateSpec  json.RawMessage
 	Output    string
+	// Stage names the workflow stage being judged. A green stage only lets the
+	// graph continue: the evaluator must not complete the issue. Empty judges
+	// the whole run.
+	Stage string
 	// CheckTimeout and AttemptCap override the evaluator's own when positive.
 	CheckTimeout time.Duration
 	AttemptCap   int
@@ -545,6 +557,9 @@ type session struct {
 	// agentMark is the private marker exported to every agent of this session,
 	// so recovery can recognize processes that outlived their group leader.
 	agentMark string
+	// stages is the progress of a multi-stage run by stage id. Values are
+	// replaced, never modified in place; see stagePass.
+	stages map[string]stageRun
 }
 
 type claimRelease struct {
@@ -1048,7 +1063,7 @@ func (l *Loop) claimAndStart(ctx context.Context, issue tracker.Issue, s *sessio
 	}
 	s.issue = claimed
 	if l.CheckpointDir != "" {
-		if err := l.stopMarkedAgent(ctx, claimed.ID, s.agentMark); err != nil {
+		if err := l.stopAgents(ctx, claimed.ID, s.agentMark, s.stages); err != nil {
 			retry := &Retry{IssueID: claimed.ID, Kind: kind, At: time.Now()}
 			l.progress(s, string(checkpointClaiming), retry)
 			l.recovery[claimed.ID] = sessionCheckpoint(s, checkpointClaiming, retry)
@@ -1250,7 +1265,7 @@ func (w *worker) runAttempt(ctx, daemonCtx context.Context, s *session, nextAtte
 			l.closeRunnerSession(ctx, s.issue.ID)
 			s.agentLive = false
 			if l.CheckpointDir != "" {
-				if err := l.stopMarkedAgent(ctx, s.issue.ID, s.agentMark); err != nil {
+				if err := l.stopAgents(ctx, s.issue.ID, s.agentMark, s.stages); err != nil {
 					log.Error("previous attempt not safely stopped", "error", err)
 					w.fail(s, "previous attempt not safely stopped: "+err.Error())
 					return
@@ -1314,6 +1329,11 @@ func (w *worker) runAttempt(ctx, daemonCtx context.Context, s *session, nextAtte
 			spaces.RunAfterRun(daemonCtx, ws.Dir, wf.Hooks)
 		}
 		w.schedule(s, RetryContinuation, l.ContinuationDelay)
+		return
+	}
+
+	if len(wf.Stages) > 0 && !l.SymphonyProfile {
+		w.runStages(ctx, daemonCtx, s, nextAttempt, spaces, ws, log)
 		return
 	}
 
@@ -1450,7 +1470,7 @@ func (w *worker) runTurn(ctx, daemonCtx context.Context, s *session, spaces Work
 	}
 
 	if res.Exit == TurnDeferred {
-		switched, until, reason := w.limitReached(s, res)
+		switched, until, reason := w.limitReached(s, &s.failover, wf.harnessChain(), res)
 		if switched {
 			// Replay the task from its full prompt on the next harness,
 			// inside the same attempt.
@@ -1459,24 +1479,7 @@ func (w *worker) runTurn(ctx, daemonCtx context.Context, s *session, spaces Work
 			w.schedule(s, RetryContinuation, l.ContinuationDelay)
 			return true
 		}
-		// The deferral itself makes the issue inactive, so a poll that sees it
-		// must not cancel this write half-way.
-		w.settling.Store(true)
-		if err := l.Tracker.Defer(ctx, s.issue.ID, until, "runner deferred turn: "+reason); err != nil {
-			log.Error("defer failed, falling back to failure retry", "error", err)
-			w.fail(s, "defer failed: "+err.Error())
-			return true
-		}
-		log.Info("turn deferred, attempt preserved", "turn", s.turn, "wake_at", until.UTC().Format(time.RFC3339))
-		l.closeRunnerSession(ctx, s.issue.ID)
-		l.releaseRemoteAgent(ctx, s, remoteStopTimeout)
-		if s.turn > 0 {
-			s.turn--
-		}
-		if err := l.saveCheckpoint(s, checkpointDeferred, &Retry{IssueID: s.issue.ID, Kind: RetryContinuation, At: until}); err != nil {
-			log.Error("persist deferred continuation", "error", err)
-		}
-		w.finished = true
+		w.deferRun(ctx, s, until, reason, log)
 		return true
 	}
 
@@ -1509,6 +1512,29 @@ func (w *worker) runTurn(ctx, daemonCtx context.Context, s *session, spaces Work
 	}
 	w.schedule(s, RetryContinuation, l.ContinuationDelay)
 	return true
+}
+
+// deferRun parks the issue until a provider limit passes, keeping the attempt.
+func (w *worker) deferRun(ctx context.Context, s *session, until time.Time, reason string, log *slog.Logger) {
+	l := w.loop
+	// The deferral itself makes the issue inactive, so a poll that sees it
+	// must not cancel this write half-way.
+	w.settling.Store(true)
+	if err := l.Tracker.Defer(ctx, s.issue.ID, until, "runner deferred turn: "+reason); err != nil {
+		log.Error("defer failed, falling back to failure retry", "error", err)
+		w.fail(s, "defer failed: "+err.Error())
+		return
+	}
+	log.Info("turn deferred, attempt preserved", "turn", s.turn, "wake_at", until.UTC().Format(time.RFC3339))
+	l.closeRunnerSession(ctx, s.issue.ID)
+	l.releaseRemoteAgent(ctx, s, remoteStopTimeout)
+	if s.turn > 0 {
+		s.turn--
+	}
+	if err := l.saveCheckpoint(s, checkpointDeferred, &Retry{IssueID: s.issue.ID, Kind: RetryContinuation, At: until}); err != nil {
+		log.Error("persist deferred continuation", "error", err)
+	}
+	w.finished = true
 }
 
 // turnPrompt renders the first-turn full prompt or the between-turns
@@ -1715,6 +1741,7 @@ func (w *worker) evaluateGate(ctx context.Context, s *session, output string, lo
 	if outcome.Verdict == GateRed {
 		log.Info("gate red, scheduling failure retry with gate output")
 		s.lastGate = outcome.Output
+		s.stages = restartStages(s.stages)
 		if l.OnGateRed != nil {
 			l.OnGateRed(s.issue.ID, s.attempt, outcome.Output)
 		}

@@ -66,6 +66,9 @@ func (d *Daemon) startLoop(runCtx context.Context, primary tracker.Tracker, view
 		if err := b.loader.SetValidator(symphonyReloadValidator(initial)); err != nil {
 			return nil, fmt.Errorf("validate Symphony workflow: %w", err)
 		}
+		if len(b.loader.Current().Stages) > 0 {
+			d.log.Warn("the Symphony profile ignores workflow stages; it runs the prompt body alone")
+		}
 	}
 	if err := b.newLoop(); err != nil {
 		return nil, err

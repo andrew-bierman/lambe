@@ -188,24 +188,24 @@ func (l *Loop) harnessAvailable(choice HarnessChoice) error {
 
 // limitReached handles a provider limit on a run with fallbacks. It returns
 // true when the worker switched harness and scheduled the replay; otherwise
-// until and reason describe the deferral to make.
-func (w *worker) limitReached(s *session, res TurnResult) (switched bool, until time.Time, reason string) {
+// until and reason describe the deferral to make. f is the position in chain of
+// the run, or of the stage, that hit the limit.
+func (w *worker) limitReached(s *session, f *failover, chain []HarnessChoice, res TurnResult) (switched bool, until time.Time, reason string) {
 	l, now := w.loop, time.Now()
 	until, reason = res.WakeAt, res.Output
 	if until.IsZero() {
 		until = now.Add(DefaultDeferHorizon)
 	}
-	chain := s.wf.harnessChain()
 	if len(chain) < 2 || w.interrupted {
 		return false, until, reason
 	}
-	from := s.failover.Active.String()
-	next, ok := s.failover.trip(chain, until, now, res.Output, l.harnessAvailable, func(choice HarnessChoice, err error) {
+	from := f.Active.String()
+	next, ok := f.trip(chain, until, now, res.Output, l.harnessAvailable, func(choice HarnessChoice, err error) {
 		l.Log.Warn("fallback harness unavailable; skipping it", "issue", s.issue.ID, "harness", choice.String(), "error", err)
 	})
 	if !ok {
-		limits := s.failover.describe(chain, now)
-		until = s.failover.exhausted(chain, now)
+		limits := f.describe(chain, now)
+		until = f.exhausted(chain, now)
 		l.Log.Warn("every harness in the fallback chain is limited; deferring", "issue", s.issue.ID, "limits", limits, "wake_at", until.UTC().Format(time.RFC3339))
 		return false, until, fmt.Sprintf("no harness available (%s): %s", limits, cmp.Or(res.Output, "provider limit"))
 	}

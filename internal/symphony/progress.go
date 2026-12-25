@@ -18,6 +18,8 @@ type Progress struct {
 	Workflow   string
 	// Host names the worker host running the issue; empty is this host.
 	Host string `json:",omitempty"`
+	// Stage lists the workflow stages running now, separated by ", ".
+	Stage string `json:",omitempty"`
 }
 
 // phaseClaimLost ends the projection of a run whose claim another owner took.
@@ -34,6 +36,7 @@ func (l *Loop) progress(s *session, phase string, retry *Retry) {
 	const maxGatePreview = 2048
 	p.LastGate = s.lastGate[:min(maxGatePreview, len(s.lastGate))]
 	p.Workflow = s.wf.Name
+	p.Stage = activeStages(s)
 	if retry != nil {
 		p.WakeAt = retry.At
 	}
