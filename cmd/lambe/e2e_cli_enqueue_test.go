@@ -119,3 +119,22 @@ func TestCLIEnqueueReportsALostRace(t *testing.T) {
 		t.Errorf("without a race: code %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 }
+
+// doctor said "0 completion gate(s)" next to ok when the gates came from an
+// override or a workflow's gate_dir.
+func TestCLIDoctorCountsOverrideGates(t *testing.T) {
+	s := newCLIStore(t)
+	must(t, os.WriteFile(overrides.UserPath(), []byte(`global: {gates: {checks: [{type: shell, command: "true"}, {type: shell, command: "true"}]}}`), 0o600))
+	_, stdout, _ := cliExecute("doctor", "--config", s.config, "--json")
+	var results []checkResult
+	must(t, json.Unmarshal([]byte(stdout), &results))
+	for _, r := range results {
+		if r.Name == "gates" {
+			if r.Status != statusOK || r.Detail != "A: 2 completion gate(s); B: 2 completion gate(s)" {
+				t.Errorf("gates = %+v", r)
+			}
+			return
+		}
+	}
+	t.Errorf("no gates check in %s", stdout)
+}

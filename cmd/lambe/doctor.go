@@ -324,10 +324,28 @@ func checkTracker(ctx context.Context, cfg *config.Config) []checkResult {
 		gates.Status, gates.Detail = statusFail, err.Error()
 		gates.Fix = "add a [gate] table to a formula in the directory reported above"
 	} else {
-		specs, _ := gate.LoadDir(tr.FormulasDir())
-		gates.Status, gates.Detail = statusOK, fmt.Sprintf("%d completion gate(s) in the tracker formulas", len(specs))
+		gates.Status, gates.Detail = statusOK, describeGates(cfg)
 	}
 	return append(rs, gates)
+}
+
+// describeGates counts the completion gates of each route.
+func describeGates(cfg *config.Config) string {
+	_, plans, _ := planRuns(cfg) // requireGates just reported any error
+	var details []string
+	for _, plan := range plans {
+		specs, where := plan.Gates, ""
+		if specs == nil {
+			specs, _ = gate.LoadDir(cfg.Trackers[0].FormulasDir())
+			where = " in the tracker formulas"
+		}
+		detail := fmt.Sprintf("%d completion gate(s)%s", len(specs), where)
+		if plan.Role != "" {
+			detail = plan.Role + ": " + detail
+		}
+		details = append(details, detail)
+	}
+	return strings.Join(details, "; ")
 }
 
 func checkBD(ctx context.Context, e doctorEnv) checkResult {
