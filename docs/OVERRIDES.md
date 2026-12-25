@@ -14,6 +14,7 @@ Highest precedence first:
 | `lambe run` flags | Every task of that daemon |
 | `overrides.yaml`, beside `config.yaml` in the user config directory (`lambe config path`) | Yours, across projects |
 | `.lambe.local.yaml` in the task-store directory | One checkout |
+| `WORKFLOW.local.md` front matter, beside `WORKFLOW.md` | One checkout's copy of the workflow |
 | `WORKFLOW.md` front matter | Everyone who uses the workflow |
 | Config file, environment and defaults | The daemon |
 
@@ -86,6 +87,36 @@ roles:
 ```
 
 Add `.lambe.local.yaml` to the repository's `.gitignore`.
+
+## WORKFLOW.local.md
+
+An untracked `WORKFLOW.local.md` beside a `WORKFLOW.md` (or `review.local.md`
+beside a named workflow's `review.md`) changes that workflow's front matter
+for your checkout only. Any front-matter key works, including Symphony keys
+such as `agent.max_turns` and `hooks`:
+
+```markdown
+---
+harness: claude
+model: opus
+gates:
+  checks:
+    - {name: quick, type: shell, command: go vet ./...}
+---
+```
+
+- Mappings merge key by key, so the example keeps the tracked `gates.dir`.
+  Lists, such as `gates.checks` and `fallback_harness`, replace the tracked
+  list whole. A key left empty keeps the tracked value.
+- Only the front matter is read. The prompt always comes from `WORKFLOW.md`;
+  a local file with a prompt body is rejected.
+- Edits to either file reload from the next claim. A bad edit is logged and the
+  last good workflow stays in force.
+- The merged result is still a workflow layer: `.lambe.local.yaml`,
+  `overrides.yaml` and flags override it.
+- `--symphony` reads `WORKFLOW.md` exactly as written and ignores the local file.
+- The same safety rules as `.lambe.local.yaml` apply. Add `WORKFLOW.local.md`
+  to the repository's `.gitignore`.
 
 ## Keys
 
@@ -203,7 +234,7 @@ in `failover.history`.
 
 ## Safety
 
-- `.lambe.local.yaml` can run commands through hooks and gates. Lambe reads it
+- `.lambe.local.yaml` and `WORKFLOW.local.md` can run commands through hooks and gates. Lambe reads it
   from the task-store directory, never from an agent's per-issue workspace. It
   must be a regular file, not a symlink, that you own and nobody else can write.
 - Keep `.lambe.local.yaml` out of Git. Lambe trusts it like the gate files in the

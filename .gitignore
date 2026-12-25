@@ -2,6 +2,10 @@
 /dist/
 *.log
 .env
+
+# Untracked local overrides (config.local.yaml, .lambe.local.yaml, WORKFLOW.local.md)
+*.local.yaml
+WORKFLOW.local.md
 /lambe
 /tmp/
 /.dev/

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Untracked local overlays: `config.local.yaml` beside the config file layers over it (defaults < config file < local file < `LAMBE_*` environment), and `WORKFLOW.local.md` beside a `WORKFLOW.md` merges its front matter over the tracked workflow, so harness, model, gates and hooks can be changed per checkout without editing tracked files. Both must be private regular files; `--symphony` ignores `WORKFLOW.local.md`. See the [configuration reference](docs/reference/config.md) and [WORKFLOW.local.md](docs/OVERRIDES.md#workflowlocalmd).
+
 - Run settings (harness, model, turn limit, hooks, gates, agent environment and supervisor timeouts) can be overridden per project, store and role in `overrides.yaml`, per checkout in `.lambe.local.yaml`, in `WORKFLOW.md`, or with `lambe run` flags such as `--harness-override` and `--override KEY=VALUE`. File edits apply from the next claim without a restart. See [Overrides and failover](docs/OVERRIDES.md).
 - `fallback_harness` lists harnesses to try in order when a provider limit stops the current one. The switch does not use up an attempt, and the task is deferred only when no harness in the list is available.
 - `lambe init` lists the install command for a chosen harness or Beads when it is missing, says how to fix a missing adapter command, and can write a commented starter `overrides.yaml` (`--overrides`, or when asked).

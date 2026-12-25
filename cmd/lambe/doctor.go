@@ -285,7 +285,7 @@ func cmpOr(s, fallback string) string {
 
 func checkWorkflow(cfg *config.Config) checkResult {
 	r := checkResult{Name: "workflow"}
-	data, err := os.ReadFile(cfg.WorkflowPath)
+	data, err := symphony.ReadWorkflow(cfg.WorkflowPath)
 	if err == nil {
 		_, err = symphony.ParseWorkflow(data, symphony.OSEnv)
 	}

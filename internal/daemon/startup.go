@@ -48,8 +48,14 @@ func (d *Daemon) startLoop(runCtx context.Context, primary tracker.Tracker, view
 	if len(d.config().Trackers) > 0 {
 		b.primaryConfig = d.config().Trackers[0]
 	}
+	// The Symphony profile reads WORKFLOW.md exactly as written; lambe's own
+	// loop layers the untracked WORKFLOW.local.md over it.
+	newLoader := symphony.NewLayeredLoader
+	if d.opts.SymphonyProfile {
+		newLoader = symphony.NewLoader
+	}
 	var err error
-	if b.loader, err = symphony.NewLoader(d.opts.WorkflowPath, symphony.OSEnv, d.log); err != nil {
+	if b.loader, err = newLoader(d.opts.WorkflowPath, symphony.OSEnv, d.log); err != nil {
 		return nil, fmt.Errorf("load workflow: %w", err)
 	}
 	if d.opts.SymphonyProfile {
@@ -172,7 +178,7 @@ func (b *loopBuilder) wireRoutes(routes []config.NamedWorkflow) error {
 		routeLoader := b.loader
 		if route.Path != d.opts.WorkflowPath {
 			var err error
-			routeLoader, err = symphony.NewLoader(route.Path, symphony.OSEnv, d.log)
+			routeLoader, err = symphony.NewLayeredLoader(route.Path, symphony.OSEnv, d.log)
 			if err != nil {
 				return fmt.Errorf("load workflow %s: %w", route.Name, err)
 			}

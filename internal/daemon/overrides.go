@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 
@@ -50,7 +49,7 @@ func PlanRuns(cfg *config.Config, layers overrides.Layers) ([]RunPlan, error) {
 	plans := make([]RunPlan, 0, len(routes))
 	for _, route := range routes {
 		wf := &symphony.Workflow{}
-		if content, err := os.ReadFile(route.Path); err == nil { // #nosec G304 -- operator configuration
+		if content, err := symphony.ReadWorkflow(route.Path); err == nil {
 			if parsed, err := symphony.ParseWorkflow(content, symphony.OSEnv); err == nil {
 				wf = parsed
 			}

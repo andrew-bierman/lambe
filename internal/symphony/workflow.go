@@ -653,6 +653,8 @@ type Loader struct {
 	path string
 	env  EnvLookup
 	log  *slog.Logger
+	// layered merges WORKFLOW.local.md front matter over the file.
+	layered bool
 
 	reloadMu sync.Mutex
 	validate func(*Workflow) error
@@ -660,21 +662,46 @@ type Loader struct {
 	wf       *Workflow
 }
 
-// NewLoader loads the initial WORKFLOW.md at path. An invalid initial file
-// is an error: there is no last-good copy to fall back to.
+// NewLoader loads the initial WORKFLOW.md at path exactly as written, the
+// Symphony profile's contract. An invalid initial file is an error: there is
+// no last-good copy to fall back to.
 func NewLoader(path string, env EnvLookup, log *slog.Logger) (*Loader, error) {
+	return newLoader(path, env, log, false)
+}
+
+// NewLayeredLoader is NewLoader with the untracked WORKFLOW.local.md beside
+// path merged over it (see ReadWorkflow). Edits to either file reload.
+func NewLayeredLoader(path string, env EnvLookup, log *slog.Logger) (*Loader, error) {
+	return newLoader(path, env, log, true)
+}
+
+func newLoader(path string, env EnvLookup, log *slog.Logger, layered bool) (*Loader, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	content, err := os.ReadFile(path) // #nosec G304 -- path is operator configuration
+	l := &Loader{path: path, env: env, log: log, layered: layered}
+	content, err := l.read()
 	if err != nil {
-		return nil, fmt.Errorf("%w: read workflow: %w", ErrMissingWorkflowFile, err)
+		return nil, err
 	}
 	wf, err := ParseWorkflow(content, env)
 	if err != nil {
 		return nil, err
 	}
-	return &Loader{path: path, env: env, log: log, wf: wf}, nil
+	l.wf = wf
+	return l, nil
+}
+
+// read returns the workflow content this loader parses.
+func (l *Loader) read() ([]byte, error) {
+	if l.layered {
+		return ReadWorkflow(l.path)
+	}
+	content, err := os.ReadFile(l.path) // #nosec G304 -- path is operator configuration
+	if err != nil {
+		return nil, fmt.Errorf("%w: read workflow: %w", ErrMissingWorkflowFile, err)
+	}
+	return content, nil
 }
 
 // Current returns the last-good workflow. The result is treated as
@@ -705,9 +732,8 @@ func (l *Loader) SetValidator(validate func(*Workflow) error) error {
 func (l *Loader) Reload() error {
 	l.reloadMu.Lock()
 	defer l.reloadMu.Unlock()
-	content, err := os.ReadFile(l.path) // #nosec G304 -- path is operator configuration
+	content, err := l.read()
 	if err != nil {
-		err = fmt.Errorf("%w: read workflow: %w", ErrMissingWorkflowFile, err)
 		l.log.Error("workflow reload failed, keeping last-good", "error", err)
 		return err
 	}
@@ -750,6 +776,12 @@ func (l *Loader) watchTarget(watcher *fsnotify.Watcher) string {
 	return filepath.Base(target)
 }
 
+// watches reports whether a change to name affects this loader's workflow.
+func (l *Loader) watches(name string) bool {
+	base := filepath.Base(name)
+	return base == filepath.Base(l.path) || (l.layered && base == filepath.Base(LocalWorkflowPath(l.path)))
+}
+
 // Watch polls the workflow directory for changes to the configured file and
 // reloads (debounced). It blocks until ctx is done or the watcher fails.
 func (l *Loader) Watch(ctx context.Context) error {
@@ -782,8 +814,7 @@ func (l *Loader) Watch(ctx context.Context) error {
 			if !ok {
 				return nil
 			}
-			name := filepath.Base(ev.Name)
-			if (name != filepath.Base(l.path) && name != target) || ev.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename|fsnotify.Remove) == 0 {
+			if (!l.watches(ev.Name) && (target == "" || filepath.Base(ev.Name) != target)) || ev.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename|fsnotify.Remove) == 0 {
 				continue
 			}
 			if !pending {
