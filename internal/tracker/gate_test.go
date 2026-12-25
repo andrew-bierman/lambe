@@ -269,3 +269,32 @@ func TestAttemptsReadsByDeterministicIDs(t *testing.T) {
 		t.Fatalf("ids = %v...", ids[:2])
 	}
 }
+
+func TestGatePerStoreCapPassesOverAFullStore(t *testing.T) {
+	t.Parallel()
+	g := newGate(2)
+	g.setMax(2, 1)
+	releaseA, err := g.acquire(t.Context(), LaneRead, "a", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A second call for the same store waits even though a slot is free, and
+	// its higher lane does not hold up another store.
+	if _, err := g.acquire(t.Context(), LaneWrite, "a", 10*time.Millisecond); !errors.Is(err, ErrQueueWait) {
+		t.Fatalf("second call for a full store: %v", err)
+	}
+	releaseB, err := g.acquire(t.Context(), LaneBackground, "b", time.Second)
+	if err != nil {
+		t.Fatalf("another store must get the free slot: %v", err)
+	}
+	releaseA()
+	releaseB()
+	again, err := g.acquire(t.Context(), LaneWrite, "a", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again()
+	if g.active != 0 || len(g.stores) != 0 {
+		t.Fatalf("leaked slots: active=%d stores=%v", g.active, g.stores)
+	}
+}

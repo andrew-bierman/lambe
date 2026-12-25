@@ -173,10 +173,11 @@ func (m *Mux) Run(ctx context.Context) error {
 	defer running.Wait()
 	defer cancel()
 
-	firstOpen := make(chan error, len(m.stores))
+	opens := make(chan error, 2*len(m.stores)) // a failure, then a later success
 	for _, s := range m.stores {
-		running.Go(func() { s.supervise(ctx, firstOpen) })
+		running.Go(func() { s.supervise(ctx, opens) })
 	}
+	firstOpen := (<-chan error)(opens)
 	running.Go(func() { m.schedule(ctx) })
 	if len(cfg.WakeCommand) != 0 {
 		running.Go(func() {
