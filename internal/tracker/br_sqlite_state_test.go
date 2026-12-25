@@ -69,7 +69,7 @@ func TestBrSQLiteReopenedEscalationIsDispatched(t *testing.T) {
 	}
 	const reopen = `import sqlite3, sys
 with sqlite3.connect(sys.argv[1]) as c: c.execute("UPDATE issues SET status='open' WHERE id=?", sys.argv[2:])`
-	if out, err := exec.CommandContext(t.Context(), "python3", "-c", reopen, db, issue.ID).CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(t.Context(), "python3", "-c", reopen, db, issue.ID).CombinedOutput(); err != nil { // #nosec G204 -- fixed script, temp database
 		t.Fatalf("reopen: %v\n%s", err, out)
 	}
 	ready, err := c.Dispatchable(t.Context(), tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusReady}})
