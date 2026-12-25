@@ -3,6 +3,7 @@ package daemon
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -284,5 +285,42 @@ func TestStatusSurfacesOrphanScanError(t *testing.T) {
 	}
 	if rep.OrphanedError == "" {
 		t.Fatal("OrphanedError empty; scan failure was swallowed")
+	}
+}
+
+// A daemon that dies mid-append leaves a record without its newline. The next
+// record must not be glued to it and lost with it.
+func TestGateRejectionLogSurvivesATornRecord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "gates.jsonl")
+	log := NewGateRejectionLog(path)
+	now := time.Now()
+	if err := log.Record("whole", 1, "red", now); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0) // #nosec G304 -- temp dir
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"issue":"torn","attem`); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, issue := range []string{"next", "last"} {
+		if err := log.Record(issue, 1, "red", now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recs, err := ReadGateRejections(path, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range recs {
+		got = append(got, r.Issue)
+	}
+	if want := []string{"whole", "next", "last"}; !slices.Equal(got, want) {
+		t.Fatalf("records = %v, want %v", got, want)
 	}
 }

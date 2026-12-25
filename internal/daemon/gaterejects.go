@@ -67,11 +67,17 @@ func (l *GateRejectionLog) Record(issue string, attempt int, output string, at t
 	if err := os.MkdirAll(filepath.Dir(l.path), 0o700); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(l.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) // #nosec G304 -- daemon state directory
+	f, err := os.OpenFile(l.path, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o600) // #nosec G304 -- daemon state directory
 	if err != nil {
 		return err
 	}
-	_, werr := f.Write(append(data, '\n'))
+	line := append(data, '\n')
+	if endsMidLine(f) {
+		// A crash or a full disk cut the last record short; keep it from
+		// swallowing this one.
+		line = append([]byte{'\n'}, line...)
+	}
+	_, werr := f.Write(line)
 	cerr := f.Close()
 	if werr != nil {
 		return werr
@@ -83,6 +89,17 @@ func (l *GateRejectionLog) Record(issue string, attempt int, output string, at t
 		return l.compact()
 	}
 	return nil
+}
+
+// endsMidLine reports whether f's last byte is something other than a newline.
+func endsMidLine(f *os.File) bool {
+	info, err := f.Stat()
+	if err != nil || info.Size() == 0 {
+		return false
+	}
+	var last [1]byte
+	_, err = f.ReadAt(last[:], info.Size()-1)
+	return err == nil && last[0] != '\n'
 }
 
 // compact rewrites the file with only its newest records; the caller holds mu.
