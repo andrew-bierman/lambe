@@ -61,7 +61,9 @@ func (d *Daemon) startLoop(runCtx context.Context, primary tracker.Tracker, view
 			return nil, fmt.Errorf("validate Symphony workflow: %w", err)
 		}
 	}
-	b.newLoop()
+	if err := b.newLoop(); err != nil {
+		return nil, err
+	}
 	if d.opts.SymphonyProfile {
 		d.workflow = b.loader
 		b.loop.SymphonyProfile = true
@@ -134,8 +136,8 @@ func symphonyReloadValidator(initial *symphony.Workflow) func(*symphony.Workflow
 }
 
 // newLoop constructs the loop over the machine-filtered tracker and the
-// workspace manager.
-func (b *loopBuilder) newLoop() {
+// workspace manager, and connects its worker hosts.
+func (b *loopBuilder) newLoop() error {
 	d := b.d
 	filtered := &FilteredTracker{
 		Tracker: b.primary,
@@ -156,6 +158,7 @@ func (b *loopBuilder) newLoop() {
 	}
 	spaces := symphony.NewWorkspaceManager(workspaceRoot, d.log)
 	b.loop = symphony.NewLoop(filtered, b.loader, d.asm.Runner, d.asm.Gates, spaces, d.log)
+	return b.wireHosts(filtered)
 }
 
 // wireRoutes loads each named workflow, and starts watchers for route workflows distinct from the main one.

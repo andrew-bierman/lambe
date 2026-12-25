@@ -30,6 +30,7 @@ import (
 	"github.com/andrew-bierman/lambe/internal/proc"
 	"github.com/andrew-bierman/lambe/internal/symphony"
 	"github.com/andrew-bierman/lambe/internal/tracker"
+	"github.com/andrew-bierman/lambe/internal/worker"
 )
 
 // Driver lifecycle bounds. A wedged agent shutdown must never stall the
@@ -124,6 +125,8 @@ type harnessRunner struct {
 	live     *liveView
 	cfg      *config.Config
 	workflow func() *symphony.Workflow
+	// hosts finds worker hosts; nil means agents only run on this host.
+	hosts hostLookup
 
 	// persist records an agent process group id onto the session's
 	// latest attempt bead for crash recovery; nil disables the seam.
@@ -146,7 +149,11 @@ func newHarnessRunner(name string, cfg *config.Config) *harnessRunner {
 // and remembers the last assistant message so a settled turn can hand the
 // agent's own summary to the gate.
 type supervisedDriver struct {
-	drv      harness.Driver
+	drv harness.Driver
+	// host is where the agent runs, and remote is its process there; remote
+	// is nil on this host.
+	host     string
+	remote   *remoteAgent
 	done     chan struct{} // closed when the drain goroutine exits
 	barriers chan chan struct{}
 
@@ -238,12 +245,24 @@ func (sd *supervisedDriver) awaitAssistantText(bound time.Duration) string {
 	return sd.lastAssistant
 }
 
-// closeDriver closes one driver under a bounded context so a wedged agent
-// shutdown cannot stall the loop.
-func closeDriver(drv harness.Driver) {
-	ctx, cancel := context.WithTimeout(context.Background(), driverCloseBound)
+// close shuts the driver down under a bounded context so a wedged agent
+// shutdown cannot stall the loop. For an agent on a worker host it then stops
+// the agent there, keeping half the time for that, and returns its result.
+func (sd *supervisedDriver) close(ctx context.Context, bound time.Duration) (worker.AgentState, error) {
+	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
-	_ = drv.Close(ctx)
+	if sd.remote == nil {
+		_ = sd.drv.Close(ctx)
+		return "", nil
+	}
+	closeCtx, cancelClose := context.WithTimeout(ctx, bound/2)
+	defer cancelClose()
+	_ = sd.drv.Close(closeCtx)
+	state, err := sd.remote.stop(ctx)
+	if err != nil {
+		logging.Default().Warn("remote agent not confirmed stopped", "host", sd.host, "error", err)
+	}
+	return state, err
 }
 
 // RunTurn implements symphony.AgentRunner: it drives exactly one turn on
@@ -260,36 +279,36 @@ func (r *harnessRunner) RunTurn(ctx context.Context, req symphony.TurnRequest) (
 	name, cfg := r.harnessFor(req)
 	isPi := cfg.Profile(name).Driver == "pi"
 	backend := backendKey(name, cfg)
+	origin := req.ThreadHarness
+	if origin == "" {
+		origin = backend // saved by a version that did not record it, on this host
+	}
 	if req.Harness.Model != "" {
 		// Another model starts over instead of inheriting the conversation.
 		backend += "@" + req.Harness.Model
 	}
-	foreign := req.ThreadID != "" && ((req.ThreadHarness != "" && req.ThreadHarness != backend) || (!isPi && req.ThreadID == r.sessionID(req.SessionID)))
-	if foreign {
+	if req.Host != symphony.LocalHost {
+		// Saved conversations live on the host that held them.
+		backend += "@" + req.Host
+	}
+	foreign := origin != backend || (!isPi && req.ThreadID == r.sessionID(req.SessionID))
+	if foreign && req.ThreadID != "" {
 		if req.Turn > 1 {
 			return symphony.TurnResult{Exit: symphony.TurnFailure}, symphony.ErrRestartFromFullPrompt
 		}
-		logging.Default().Warn("harness changed; starting from the full task prompt", "issue", req.SessionID)
+		logging.Default().Warn("harness or host changed; starting from the full task prompt", "issue", req.SessionID)
 		req.ThreadID = ""
 		if isPi {
 			req.ThreadID = r.sessionID(req.SessionID) + "-" + rand.Text()
 		}
 	}
-	sd, err := r.driverFor(req)
-	if err != nil {
-		return symphony.TurnResult{Exit: symphony.TurnFailure}, err
-	}
-
-	err = sd.drv.Start(ctx)
+	sd, err := r.open(ctx, req)
 	if threadUnavailable(err) && ctx.Err() == nil && req.Turn == 1 && req.ThreadID != "" {
 		// Reconstruct at a full-prompt boundary; a continuation fragment cannot replace lost context.
 		logging.Default().Warn("saved conversation unavailable; reconstructing from the full task prompt", "issue", req.SessionID, "thread", req.ThreadID, "error", err)
-		r.retire(req.SessionID, sd)
+		_, _ = r.retire(req.SessionID, sd)
 		req.ThreadID = ""
-		sd, err = r.driverFor(req)
-		if err == nil {
-			err = sd.drv.Start(ctx)
-		}
+		sd, err = r.open(ctx, req)
 	}
 	if err != nil {
 		if req.Turn > 1 && threadUnavailable(err) {
@@ -298,7 +317,7 @@ func (r *harnessRunner) RunTurn(ctx context.Context, req symphony.TurnRequest) (
 		return symphony.TurnResult{Exit: symphony.TurnFailure}, err
 	}
 	if err := ctx.Err(); err != nil {
-		r.retire(req.SessionID, sd)
+		_, _ = r.retire(req.SessionID, sd)
 		return symphony.TurnResult{Exit: symphony.TurnFailure}, err
 	}
 	thread := r.sessionID(req.SessionID)
@@ -309,7 +328,7 @@ func (r *harnessRunner) RunTurn(ctx context.Context, req symphony.TurnRequest) (
 	} else {
 		stats, statsErr := sd.drv.SessionStats(ctx)
 		if statsErr != nil || stats.SessionID == "" {
-			r.retire(req.SessionID, sd)
+			_, _ = r.retire(req.SessionID, sd)
 			unbound := fmt.Errorf("%w: backend did not supply its session identity", proc.ErrBindingUnavailable)
 			if statsErr != nil {
 				unbound = fmt.Errorf("%w: %w", unbound, statsErr)
@@ -320,18 +339,21 @@ func (r *harnessRunner) RunTurn(ctx context.Context, req symphony.TurnRequest) (
 	}
 	if req.RecordThread != nil {
 		if err := req.RecordThread(thread, backend); err != nil {
-			r.retire(req.SessionID, sd)
+			_, _ = r.retire(req.SessionID, sd)
 			return symphony.TurnResult{Exit: symphony.TurnFailure}, fmt.Errorf("%w: save backend session: %w", proc.ErrBindingUnavailable, err)
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		r.retire(req.SessionID, sd)
+		_, _ = r.retire(req.SessionID, sd)
 		return symphony.TurnResult{Exit: symphony.TurnFailure}, err
+	}
+	if sd.remote != nil && sd.remote.disconnected() {
+		return symphony.TurnResult{Exit: symphony.TurnFailure}, r.failBeforePrompt(ctx, req.SessionID, sd, errors.New("ssh client exited before the prompt was sent"), true)
 	}
 	sd.resetAssistant()
 	outcome, err := sd.drv.Run(ctx, req.Prompt)
 	if deadOutcome(outcome.Kind) {
-		r.retire(req.SessionID, sd)
+		_, _ = r.retire(req.SessionID, sd)
 	}
 	res := symphony.TurnResult{ThreadID: thread, ThreadHarness: backend}
 	switch outcome.Kind {
@@ -374,32 +396,63 @@ func (r *harnessRunner) CloseSession(ctx context.Context, sessionID string) {
 	if deadline, ok := ctx.Deadline(); ok {
 		bound = min(bound, time.Until(deadline))
 	}
-	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), bound)
-	defer cancel()
-	_ = sd.drv.Close(cctx)
+	_, _ = sd.close(context.WithoutCancel(ctx), bound)
 }
 
-// driverFor returns the supervised driver for the session, constructing
-// and draining a new one when none is live.
-func (r *harnessRunner) driverFor(req symphony.TurnRequest) (*supervisedDriver, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if sd, ok := r.drivers[req.SessionID]; ok {
-		return sd, nil
-	}
-	factory := r.factory
-	if factory == nil {
-		factory = r.newDriver
-	}
-	drv, err := factory(req)
+// open returns the session's started driver. A failure to start a remote
+// agent retires the driver, because its launch cannot be repeated.
+func (r *harnessRunner) open(ctx context.Context, req symphony.TurnRequest) (*supervisedDriver, error) {
+	sd, err := r.driverFor(ctx, req)
 	if err != nil {
 		return nil, err
 	}
+	err = sd.drv.Start(ctx)
+	if err != nil && sd.remote != nil {
+		err = r.failBeforePrompt(ctx, req.SessionID, sd, err, false)
+	}
+	return sd, err
+}
+
+// driverFor returns the supervised driver for the session, constructing
+// and draining a new one when none is live on the requested host.
+func (r *harnessRunner) driverFor(ctx context.Context, req symphony.TurnRequest) (*supervisedDriver, error) {
+	r.mu.Lock()
+	live, ok := r.drivers[req.SessionID]
+	r.mu.Unlock()
+	if ok {
+		if live.host == req.Host && (live.remote == nil || !live.remote.disconnected()) {
+			return live, nil
+		}
+		_, _ = r.retire(req.SessionID, live)
+	}
+	var agent *remoteAgent
+	if req.Host != symphony.LocalHost {
+		var err error
+		if agent, err = r.prepareAgent(ctx, req); err != nil {
+			return nil, err
+		}
+	}
+	var drv harness.Driver
+	var err error
+	if r.factory != nil {
+		drv, err = r.factory(req)
+	} else {
+		drv, err = r.newDriver(req, agent)
+	}
+	if err != nil {
+		if agent != nil {
+			_, _ = agent.stop(ctx)
+		}
+		return nil, err
+	}
 	sd := newSupervisedDriver(drv)
+	sd.host, sd.remote = req.Host, agent
 	if r.live != nil {
 		sd.onEvent = func(ev harness.Event) { r.live.event(req.SessionID, ev) }
 	}
+	r.mu.Lock()
 	r.drivers[req.SessionID] = sd
+	r.mu.Unlock()
 	log := logging.Default()
 	if r.workflow != nil {
 		log = log.With("issue_id", req.Issue.ID, "issue_identifier", req.Issue.Identifier)
@@ -409,14 +462,15 @@ func (r *harnessRunner) driverFor(req symphony.TurnRequest) (*supervisedDriver, 
 }
 
 // retire closes a dead driver and removes it from the table (only when it
-// is still the mapped one) so the next turn constructs a fresh driver.
-func (r *harnessRunner) retire(sessionID string, sd *supervisedDriver) {
+// is still the mapped one) so the next turn constructs a fresh driver. For a
+// worker host it returns what became of the agent there.
+func (r *harnessRunner) retire(sessionID string, sd *supervisedDriver) (worker.AgentState, error) {
 	r.mu.Lock()
 	if r.drivers[sessionID] == sd {
 		delete(r.drivers, sessionID)
 	}
 	r.mu.Unlock()
-	closeDriver(sd.drv)
+	return sd.close(context.Background(), driverCloseBound)
 }
 
 // deadOutcome reports whether a run outcome leaves the driver's process
@@ -447,8 +501,10 @@ var streamProtocols = map[string]clistream.Protocol{
 
 // newDriver constructs the configured harness driver bound to one issue's
 // workspace and derived session id, wiring the persist seam so the process
-// group id lands on the session's attempt bead before Start returns.
-func (r *harnessRunner) newDriver(req symphony.TurnRequest) (harness.Driver, error) {
+// group id lands on the session's attempt bead before Start returns. With a
+// remote agent the process is an ssh client: it keeps the daemon's
+// environment, while the agent's overrides were already sent to its host.
+func (r *harnessRunner) newDriver(req symphony.TurnRequest, agent *remoteAgent) (harness.Driver, error) {
 	sess := r.sessionID(req.SessionID)
 	if req.ThreadID != "" {
 		sess = req.ThreadID
@@ -469,12 +525,25 @@ func (r *harnessRunner) newDriver(req symphony.TurnRequest) (harness.Driver, err
 		env = append(env, proc.AgentRunEnv+"="+req.AgentMark)
 	}
 	stderr := agentStderr{log: logging.Default().With("session", sess)}
+	dir, cwd := req.Workspace, ""
+	wrap := func(argv []string) []string { return argv }
+	if agent != nil {
+		dir, cwd, env = remoteClientDir, req.Workspace, nil
+		wrap, persist = agent.agent.Argv, agent.persist(persist)
+	}
 	if r.workflow != nil {
 		wf := r.workflow()
 		command, childEnv := symphonyChildEnvironment(wf, env)
+		readTimeout := wf.CodexReadTimeout
+		var clientPersist func(int, string) error
+		if agent != nil {
+			childEnv = nil
+			readTimeout = max(readTimeout, remoteReadTimeout)
+			clientPersist = persist
+		}
 		return appserver.New(appserver.Options{
-			Argv: []string{"bash", "-lc", command}, Dir: req.Workspace,
-			Env: childEnv, Stderr: stderr, ThreadID: req.ThreadID, ReadTimeout: wf.CodexReadTimeout,
+			Argv: wrap([]string{"bash", "-lc", command}), Dir: dir, CWD: cwd, Persist: clientPersist,
+			Env: childEnv, Stderr: stderr, ThreadID: req.ThreadID, ReadTimeout: readTimeout,
 			ApprovalPolicy: wf.CodexApprovalPolicy, ThreadSandbox: wf.CodexThreadSandbox,
 			TurnSandboxPolicy: wf.CodexTurnSandboxPolicy,
 			SilenceAfter:      wf.CodexStallTimeout, TurnSilenceAfter: wf.CodexTurnTimeout,
@@ -485,32 +554,48 @@ func (r *harnessRunner) newDriver(req symphony.TurnRequest) (harness.Driver, err
 		if err != nil {
 			return nil, err
 		}
-		return pidrv.New(pidrv.Options{Path: argv[0], Args: slices.Concat(argv[1:], modelArgs(profile.Driver, model)), SessionID: sess, Dir: req.Workspace, Env: env, Logger: logging.Default(), Stderr: stderr, Persist: persist, SilenceAfter: silenceTimeout(cfg), MaxRun: turnTimeout(cfg), ProbeWindow: cfg.Supervisor.ProbeWindow}), nil
+		return pidrv.New(pidrv.Options{Path: argv[0], Args: slices.Concat(argv[1:], modelArgs(profile.Driver, model)), Wrap: wrap, SessionID: sess, Dir: dir, Env: env, Logger: logging.Default(), Stderr: stderr, Persist: persist, SilenceAfter: silenceTimeout(cfg), MaxRun: turnTimeout(cfg), ProbeWindow: cfg.Supervisor.ProbeWindow}), nil
 	}
-	argv, err := launchCommand(cfg)
+	var argv []string
+	var err error
+	var readTimeout time.Duration
+	if agent != nil {
+		// The executable and its runtime are the worker host's.
+		argv, err = HarnessCommand(cfg)
+		readTimeout = remoteReadTimeout
+	} else {
+		argv, err = launchCommand(cfg)
+	}
 	if err != nil {
 		return nil, err
 	}
-	if profile.Driver == "codex-app-server" {
-		return appserver.New(appserver.Options{
-			Argv: argv, Dir: req.Workspace, Env: env, ThreadID: req.ThreadID, Model: model,
-			Stderr: stderr, Persist: persist, SilenceAfter: silenceTimeout(cfg), MaxRun: turnTimeout(cfg),
-		})
-	}
 	if protocol, ok := streamProtocols[profile.Driver]; ok {
 		return clistream.New(clistream.Options{
-			Protocol: protocol, Argv: slices.Concat(argv, modelArgs(profile.Driver, model)), Dir: req.Workspace, Env: env, SessionID: req.ThreadID,
+			Protocol: protocol, Argv: slices.Concat(argv, modelArgs(profile.Driver, model)), Wrap: wrap, Dir: dir, Env: env, SessionID: req.ThreadID,
 			Stderr: stderr, Persist: persist, SilenceAfter: silenceTimeout(cfg), MaxRun: turnTimeout(cfg),
 		})
 	}
-	if len(profile.Command) == 0 {
+	argv = wrap(argv)
+	if profile.Driver == "codex-app-server" {
+		return appserver.New(appserver.Options{
+			Argv: argv, Dir: dir, CWD: cwd, Env: env, ThreadID: req.ThreadID, Model: model, ReadTimeout: readTimeout,
+			Stderr: stderr, Persist: persist, SilenceAfter: silenceTimeout(cfg), MaxRun: turnTimeout(cfg),
+		})
+	}
+	if len(profile.Command) == 0 && agent == nil {
 		env = runtimeEnv(argv, env)
 	}
-	return acpdrv.New(acpdrv.Options{SessionID: req.ThreadID, Argv: argv, Dir: req.Workspace, Env: env, Logger: logging.Default(), Stderr: stderr, Persist: persist, SilenceAfter: silenceTimeout(cfg), MaxRun: turnTimeout(cfg)})
+	return acpdrv.New(acpdrv.Options{SessionID: req.ThreadID, Argv: argv, Dir: dir, CWD: cwd, Env: env, Logger: logging.Default(), Stderr: stderr, Persist: persist, SilenceAfter: silenceTimeout(cfg), MaxRun: turnTimeout(cfg)})
 }
 
+// agentEnvironment is the environment of an agent on this host.
 func agentEnvironment(overrides []string, identity config.GitIdentity) []string {
-	env := os.Environ()
+	return append(os.Environ(), agentOverrides(overrides, identity)...)
+}
+
+// agentOverrides lists what an agent's environment adds to its host's.
+func agentOverrides(overrides []string, identity config.GitIdentity) []string {
+	var env []string
 	if identity.Name != "" {
 		env = append(env, "GIT_AUTHOR_NAME="+identity.Name, "GIT_COMMITTER_NAME="+identity.Name)
 	}
@@ -717,7 +802,17 @@ func HarnessCommand(cfg *config.Config) ([]string, error) {
 
 // CheckHarness fails startup before claiming work when the backend executable is missing.
 func CheckHarness(cfg *config.Config) error {
+	// With worker.local: false agents only run on worker hosts.
+	remoteOnly := !cfg.Worker.Local && len(cfg.WorkerHosts()) > 0
 	for _, name := range cfg.Harnesses() {
+		if remoteOnly {
+			one := *cfg
+			one.Harness = name
+			if _, err := HarnessCommand(&one); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := checkOneHarness(cfg, name); err != nil {
 			return err
 		}

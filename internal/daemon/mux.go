@@ -68,6 +68,7 @@ type Mux struct {
 	view    *muxView
 	api     *muxAPI
 	surface *rex.Adapter
+	hosts   *hostPool
 
 	openSlots chan struct{}
 	scanSlots chan struct{}
@@ -167,6 +168,10 @@ func (m *Mux) Run(ctx context.Context) error {
 			}()
 		}
 	}
+	if m.hosts, err = newHostPool(cfg, m.opts.Machine, false, m.log); err != nil {
+		return err
+	}
+	m.hosts.start(ctx)
 	m.view = newMuxView(LivePath(m.opts.StateDir, cfg), m.stores, m.log)
 	m.view.start()
 	defer m.view.close()
@@ -229,6 +234,9 @@ func (m *Mux) reload() {
 		return
 	}
 	cfg.Overrides = m.cfg.Load().Overrides
+	if hostsChanged(m.cfg.Load(), cfg) {
+		m.log.Warn(hostsNeedRestart)
+	}
 	m.cfg.Store(cfg)
 	for i, one := range cfg.Stores(os.Hostname) {
 		s := m.stores[i]

@@ -75,6 +75,9 @@ type Options struct {
 	// Dir is the workspace directory the agent runs in and the ACP
 	// session cwd; empty means the parent's directory.
 	Dir string
+	// CWD is the workspace path reported to the agent when it differs from
+	// Dir, because Argv runs the agent on another host. Empty means Dir.
+	CWD string
 	// Env is the child environment; nil inherits the parent's.
 	Env []string
 	// Stderr receives the agent's diagnostics; never parsed as protocol.
@@ -243,7 +246,10 @@ func (d *Driver) start(ctx context.Context) error {
 		}
 	}
 
-	dir := d.opts.Dir
+	dir := d.opts.CWD
+	if dir == "" {
+		dir = d.opts.Dir
+	}
 	if dir == "" {
 		abs, err := filepath.Abs(".")
 		if err != nil {
@@ -279,7 +285,7 @@ func (d *Driver) start(ctx context.Context) error {
 	ictx, cancel := context.WithTimeout(ctx, d.opts.CallTimeout)
 	defer cancel()
 	if err := client.initialize(ictx); err != nil {
-		_ = client.Close(context.WithoutCancel(ctx), d.opts.TerminateGrace)
+		err = d.closeFailed(ctx, client, err)
 		d.mu.Lock()
 		if d.client == client {
 			d.client = nil
@@ -297,7 +303,7 @@ func (d *Driver) start(ctx context.Context) error {
 		err = client.load(ictx, sessionID, dir)
 	}
 	if err != nil {
-		_ = client.Close(context.WithoutCancel(ctx), d.opts.TerminateGrace)
+		err = d.closeFailed(ctx, client, err)
 		d.mu.Lock()
 		d.replaying = false
 		if d.client == client {
@@ -315,6 +321,22 @@ func (d *Driver) start(ctx context.Context) error {
 	d.mu.Unlock()
 	d.log.Info("acp session ready", "session_id", sessionID, "cwd", dir)
 	return nil
+}
+
+// closeFailed closes a client that failed to start and adds its exit status
+// to err when it had ended by itself.
+func (d *Driver) closeFailed(ctx context.Context, client *client, err error) error {
+	// A failed write can precede the reader's EOF.
+	disconnected := false
+	select {
+	case <-client.Done():
+		disconnected = true
+	case <-time.After(DefaultStopFlush):
+	}
+	if cerr := client.Close(context.WithoutCancel(ctx), d.opts.TerminateGrace); cerr != nil || !disconnected {
+		return err
+	}
+	return harness.WithExit(err, client.WaitErr())
 }
 
 // Events returns the typed event stream; it closes when Close completes.

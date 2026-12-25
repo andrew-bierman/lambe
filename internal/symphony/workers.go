@@ -24,6 +24,7 @@ const (
 // changes active, sessions, the retry queue, or stop; it reads results after done.
 type worker struct {
 	loop        *Loop
+	host        string // reserved by the coordinator for this run
 	session     *session
 	cancel      context.CancelFunc
 	done        chan struct{}
@@ -61,16 +62,17 @@ func (l *Loop) hasStateSlot(wf *Workflow, state string) bool {
 	return true
 }
 
-// start launches a worker. With a Budget, the caller has already taken the
-// slot the worker returns on exit.
-func (l *Loop) start(ctx context.Context, s *session, kind RetryKind) {
+// start runs the session on host, whose slot the caller has reserved; collect
+// releases it. With a Budget, the caller has also taken the slot the worker
+// returns on exit.
+func (l *Loop) start(ctx context.Context, s *session, kind RetryKind, host string) {
 	if l.SymphonyProfile && kind == RetryGate {
 		// A resumed Lambe checkpoint can retain its old gate retry.
 		kind = RetryFailure
 	}
 	workerCtx, cancel := context.WithCancel(ctx)
 	copySession := *s
-	w := &worker{loop: l, session: &copySession, cancel: cancel, done: make(chan struct{}), state: issueState(s.issue)}
+	w := &worker{loop: l, host: host, session: &copySession, cancel: cancel, done: make(chan struct{}), state: issueState(s.issue)}
 	l.active[s.issue.ID] = w
 	go func() {
 		defer func() {
@@ -79,6 +81,7 @@ func (l *Loop) start(ctx context.Context, s *session, kind RetryKind) {
 					// The agent would otherwise idle through the backoff,
 					// outside the budget; the next attempt restarts it anyway.
 					l.closeRunnerSession(workerCtx, s.issue.ID)
+					w.session.agentLive = false
 				}
 				defer l.Budget.Release()
 			}
@@ -90,13 +93,17 @@ func (l *Loop) start(ctx context.Context, s *session, kind RetryKind) {
 				}
 			}
 		}()
-		if kind == RetryGate {
-			w.evaluateGate(workerCtx, w.session, w.session.gateOutput, logging.WithIssue(l.Log, s.issue.ID))
-		} else {
-			w.runAttempt(workerCtx, ctx, w.session, kind == RetryFailure)
-		}
+		w.run(workerCtx, ctx, kind, logging.WithIssue(l.Log, s.issue.ID))
 		if workerCtx.Err() != nil {
 			l.closeRunnerSession(workerCtx, s.issue.ID)
+			w.session.agentLive = false
+			if !w.finished {
+				limit := remoteStopTimeout
+				if ctx.Err() != nil {
+					limit = remoteShutdownStop
+				}
+				l.releaseRemoteAgent(context.WithoutCancel(ctx), w.session, limit)
+			}
 		}
 	}()
 }
@@ -113,12 +120,17 @@ func (l *Loop) collect(ctx context.Context) {
 		case <-w.done:
 			w.cancel()
 			delete(l.active, id)
+			l.releaseHost(id)
 			switch w.stop {
 			case workerRunning:
 			case workerClaimLost:
 				// The worker may have returned before it was canceled, leaving
 				// its agent alive for a next turn that will not come.
 				l.closeRunnerSession(ctx, id)
+				if w.session.agentLive {
+					// The claim was lost after the worker finished, between turns.
+					l.releaseRemoteAgent(ctx, w.session, remoteStopTimeout)
+				}
 				if !w.finished {
 					// A finished worker gave the claim up itself; a deferral
 					// must keep its saved continuation and reported phase.

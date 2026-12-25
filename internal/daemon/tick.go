@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/andrew-bierman/lambe/internal/placement"
 	"github.com/andrew-bierman/lambe/internal/proc"
 	"github.com/andrew-bierman/lambe/internal/symphony"
 	"github.com/andrew-bierman/lambe/internal/tracker"
@@ -47,10 +48,11 @@ func ErrorCategory(err error) string {
 	}
 }
 
-// MachineLabelPrefix is the fixed label namespace of the dispatch affinity
-// rule: an issue labeled "lambe/machine:<name>" runs only on the machine
-// whose configured identity is <name>. No other affinity exists.
-const MachineLabelPrefix = "lambe/machine:"
+// MachineLabelPrefix is the label namespace that pins an issue to one
+// machine: "lambe/machine:<name>" runs only on the machine, this daemon's or
+// one of its worker hosts, named <name>. Package placement also routes by
+// lambe/requires: and lambe/prefers: labels.
+const MachineLabelPrefix = placement.MachinePrefix
 
 // SkipsMachine reports whether the fixed label-skip rule excludes an issue
 // from this machine: some label pins the issue to a different machine's
@@ -98,9 +100,9 @@ func (m MetadataLabelSource) Labels(ctx context.Context, issueID string) ([]stri
 	return strings.Split(raw, ","), nil
 }
 
-// FilteredTracker wraps a tracker and enforces the fixed label-skip rule on
-// every dispatch read: issues labeled for another machine are never
-// dispatched here. Labels are read from the "labels" metadata key already
+// FilteredTracker wraps a tracker and enforces label routing on every
+// dispatch read: issues that no machine of this daemon could ever run are
+// never dispatched here. Labels are read from the "labels" metadata key already
 // present on each dispatch result or from native tracker labels; the LabelSource
 // fallback runs only when neither representation is available, and its failure is logged with the issue
 // kept — an unreadable affinity never silently drops work.
@@ -109,6 +111,10 @@ type FilteredTracker struct {
 	Machine string
 	Labels  LabelSource
 	Log     *slog.Logger
+	// Eligible reports whether this machine or a worker host could ever run
+	// an issue with these labels; see placement.Pool.Eligible. Nil applies
+	// only the SkipsMachine rule.
+	Eligible func(labels []string) bool
 }
 
 // Dispatchable implements tracker.Tracker with the machine filter applied.
@@ -123,7 +129,7 @@ func (f *FilteredTracker) Dispatchable(ctx context.Context, q tracker.DispatchQu
 	}
 	out := issues[:0]
 	for _, issue := range issues {
-		labels := labelsOf(issue)
+		labels := placement.Labels(issue)
 		if _, stamped := issue.Metadata["labels"]; !stamped && issue.Labels == nil && f.Labels != nil {
 			fallback, lerr := f.Labels.Labels(ctx, issue.ID)
 			if lerr != nil {
@@ -135,8 +141,16 @@ func (f *FilteredTracker) Dispatchable(ctx context.Context, q tracker.DispatchQu
 				continue
 			}
 			labels = fallback
+			if f.Eligible != nil {
+				// Placement reads the issue itself and must see the same labels.
+				issue.Labels = fallback
+			}
 		}
-		if SkipsMachine(labels, f.Machine) {
+		skip := SkipsMachine(labels, f.Machine)
+		if f.Eligible != nil {
+			skip = !f.Eligible(labels)
+		}
+		if skip {
 			if f.Log != nil {
 				f.Log.Info("issue labeled for another machine, skipped", "issue", issue.ID, "machine", f.Machine)
 			}
@@ -145,18 +159,6 @@ func (f *FilteredTracker) Dispatchable(ctx context.Context, q tracker.DispatchQu
 		out = append(out, issue)
 	}
 	return out, nil
-}
-
-// labelsOf prefers legacy metadata when stamped, otherwise it uses native labels.
-func labelsOf(issue tracker.Issue) []string {
-	raw, stamped := issue.Metadata["labels"]
-	if !stamped {
-		return issue.Labels
-	}
-	if raw == "" {
-		return nil
-	}
-	return strings.Split(raw, ",")
 }
 
 // Ticker is one tick of the symphony loop; *symphony.Loop satisfies it.

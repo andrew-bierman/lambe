@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/andrew-bierman/lambe/internal/proc"
+	"github.com/andrew-bierman/lambe/internal/remote"
 	"github.com/andrew-bierman/lambe/internal/symphony"
 	"github.com/andrew-bierman/lambe/internal/tracker"
 )
@@ -37,6 +38,13 @@ func (e *ExitFailure) Error() string {
 // could not run at all (missing binary, PATH broken) and is treated as
 // gate-infra failure. It is a field so tests can substitute fakes.
 type ExecFunc func(ctx context.Context, dir string, argv ...string) (string, error)
+
+// RemoteExecFunc runs a shell command (sh -lc) in the workspace dir of a
+// worker host, with env added to its environment and timeout enforced on the
+// host, and returns combined output. A non-zero exit must be reported as
+// *ExitFailure. Any other error means the command did not finish; it must
+// wrap remote.ErrUnreachable when the host could not be contacted.
+type RemoteExecFunc func(ctx context.Context, dir, command string, env []string, timeout time.Duration) (string, error)
 
 // OsExec is the process-level ExecFunc.
 func OsExec(ctx context.Context, dir string, argv ...string) (string, error) {
@@ -259,6 +267,11 @@ type Runner struct {
 	Gh GHChecker
 	// Exec runs shell gate commands; nil uses OsExec.
 	Exec ExecFunc
+	// Remote returns the executor for shell gates whose workspace is on the
+	// named worker host. When it is nil, such gates fail as infrastructure
+	// errors; they never run locally. The gh gates query GitHub without
+	// using the workspace, so they always run on this host.
+	Remote func(host string) (RemoteExecFunc, error)
 	// CheckTimeout bounds each external gate check, separately from tracker writeback.
 	// Non-positive values use the tracker command timeout.
 	CheckTimeout time.Duration
@@ -346,9 +359,11 @@ func (r *Runner) ShouldDispatch(ctx context.Context, issue string) (bool, error)
 }
 
 // Evaluate implements symphony.GateEvaluator. The returned outcome's
-// verdict is the three-valued gate decision; the error return is always
-// nil because infra failures are themselves the error verdict. On
-// GateErr the runner performs no writeback that parks or re-routes the
+// verdict is the three-valued gate decision; infra failures are themselves
+// the error verdict. The error return is nil except when the workspace's
+// worker host is unreachable: it then wraps remote.ErrUnreachable, and the
+// failure is not counted toward escalation, because it says nothing about
+// the gate. On GateErr the runner performs no writeback that parks or re-routes the
 // issue: the caller owns re-evaluation timing (the loop retries the
 // gate), so a defer here would collide with the caller's own retry
 // scheduling and reconcile.
@@ -375,7 +390,10 @@ func (r *Runner) Evaluate(ctx context.Context, req symphony.GateRequest) (sympho
 	var output, errOutput string
 	var infra, anyRed bool
 	for _, spec := range specs {
-		v, out, isInfra := r.evaluateSpec(ctx, spec.Config, req)
+		v, out, isInfra, err := r.evaluateSpec(ctx, spec.Config, req)
+		if errors.Is(err, remote.ErrUnreachable) {
+			return symphony.GateOutcome{Verdict: symphony.GateErr, Output: out}, fmt.Errorf("gate on host %s: %w", req.Host, err)
+		}
 		if v == symphony.GateErr {
 			// An error dominates: a partially observed gate set cannot
 			// certify green, and a red under infra failure would consume
@@ -405,32 +423,58 @@ func (r *Runner) Evaluate(ctx context.Context, req symphony.GateRequest) (sympho
 
 // evaluateSpec runs one gate config and returns its verdict, output, and
 // whether a GateErr verdict was an infra failure (as opposed to a pending
-// external condition).
-func (r *Runner) evaluateSpec(ctx context.Context, cfg Config, req symphony.GateRequest) (symphony.GateVerdict, string, bool) {
+// external condition). The error is the shell command's, when it could not
+// be judged.
+func (r *Runner) evaluateSpec(ctx context.Context, cfg Config, req symphony.GateRequest) (symphony.GateVerdict, string, bool, error) {
 	bound := cmp.Or(max(req.CheckTimeout, 0), r.CheckTimeout)
 	if bound <= 0 {
 		bound = tracker.DefaultCommandTimeout
 	}
-	ctx, cancel := context.WithTimeout(ctx, bound)
-	defer cancel()
-	switch cfg.Kind {
-	case KindShell:
-		fn := r.Exec
-		if fn == nil {
-			fn = OsExec
-		}
-		// Pass the issue ID as data, then restore the gate's empty positional arguments.
-		out, err := fn(ctx, req.Workspace, "sh", "-lc", `export LAMBE_ISSUE_ID="$1"; shift; `+cfg.Command, "sh", req.Issue.ID)
+	if cfg.Kind == KindShell {
+		out, err := r.runShell(ctx, cfg.Command, req, bound)
 		if err == nil {
-			return symphony.GateGreen, trimSpace(out), false
+			return symphony.GateGreen, trimSpace(out), false, nil
 		}
 		var exit *ExitFailure
 		if errors.As(err, &exit) {
-			return symphony.GateRed, trimSpace(exit.Output), false
+			return symphony.GateRed, trimSpace(exit.Output), false, nil
 		}
-		return symphony.GateErr, err.Error(), true
+		return symphony.GateErr, err.Error(), true, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	verdict, out, infra := r.evaluateGH(ctx, req.Workspace, cfg)
+	return verdict, out, infra, nil
+}
+
+// runShell runs a shell gate where the workspace is.
+func (r *Runner) runShell(ctx context.Context, command string, req symphony.GateRequest, timeout time.Duration) (string, error) {
+	if req.Host != symphony.LocalHost {
+		if r.Remote == nil {
+			return "", fmt.Errorf("no executor for worker host %s", req.Host)
+		}
+		run, err := r.Remote(req.Host)
+		if err != nil {
+			return "", err
+		}
+		// The host enforces the timeout; a local deadline would cut off its report.
+		return run(ctx, req.Workspace, command, []string{"LAMBE_ISSUE_ID=" + req.Issue.ID}, timeout)
+	}
+	fn := r.Exec
+	if fn == nil {
+		fn = OsExec
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	// Pass the issue ID as data, then restore the gate's empty positional arguments.
+	return fn(ctx, req.Workspace, "sh", "-lc", `export LAMBE_ISSUE_ID="$1"; shift; `+command, "sh", req.Issue.ID)
+}
+
+// evaluateGH judges a gh gate; its results are as for evaluateSpec.
+func (r *Runner) evaluateGH(ctx context.Context, workspace string, cfg Config) (symphony.GateVerdict, string, bool) {
+	switch cfg.Kind {
 	case KindGhRun:
-		checker := r.ghChecker(req.Workspace)
+		checker := r.ghChecker(workspace)
 		ref := cfg.Ref
 		if cfg.PR != "" {
 			// Judge the attempt's PR head, never a static branch ref.
@@ -443,7 +487,7 @@ func (r *Runner) evaluateSpec(ctx context.Context, cfg Config, req symphony.Gate
 		res, err := checker.CheckRun(ctx, ref)
 		return ghVerdict(res, err, "gh:run "+ref)
 	case KindGhPr:
-		res, err := r.ghChecker(req.Workspace).CheckPR(ctx, cfg.PR)
+		res, err := r.ghChecker(workspace).CheckPR(ctx, cfg.PR)
 		return ghVerdict(res, err, "gh:pr "+cfg.PR)
 	default:
 		return symphony.GateErr, "unknown gate kind", true
