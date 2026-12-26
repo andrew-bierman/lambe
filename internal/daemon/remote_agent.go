@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -95,7 +96,11 @@ func (r *harnessRunner) remoteEnvironment(req symphony.TurnRequest) []string {
 	if cfg == nil {
 		return agentOverrides(nil, config.GitIdentity{})
 	}
-	env := agentOverrides(cfg.Profile(name).Env, cfg.Git)
+	overlay := cfg.Profile(name).Env
+	if req.Run != nil {
+		overlay = append(slices.Clone(overlay), req.Run.Env...)
+	}
+	env := agentOverrides(overlay, cfg.Git)
 	if r.workflow != nil {
 		_, env = symphonyChildEnvironment(r.workflow(), env)
 	}

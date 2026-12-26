@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -67,11 +68,15 @@ func (a *ControlAdapter) SpawnRun(ctx context.Context, spec mcp.RunSpec) (mcp.Ru
 	if title == "" {
 		title = "lambe run " + spec.IssueID
 	}
-	issue, exists, err := lookupIssue(ctx, a.Tracker, spec.IssueID)
+	// Ordinary reads omit closed issues, which must not look missing here.
+	found, err := a.Tracker.Dispatchable(ctx, tracker.DispatchQuery{IDs: []string{spec.IssueID}, IncludeClosed: true})
 	if err != nil {
 		return mcp.RunHandle{}, fmt.Errorf("look up issue %s: %w", spec.IssueID, err)
 	}
-	if !exists {
+	var issue tracker.Issue
+	if i := slices.IndexFunc(found, func(i tracker.Issue) bool { return i.ID == spec.IssueID }); i >= 0 {
+		issue = found[i]
+	} else {
 		// The tracker derives the issue's id from the key, usually by adding
 		// its prefix.
 		issue, err = a.Tracker.EnsureIssue(ctx, spec.IssueID, tracker.IssueSpec{
@@ -82,6 +87,9 @@ func (a *ControlAdapter) SpawnRun(ctx context.Context, spec mcp.RunSpec) (mcp.Ru
 		if err != nil {
 			return mcp.RunHandle{}, fmt.Errorf("ensure issue %s: %w", spec.IssueID, err)
 		}
+	}
+	if issue.Status == tracker.StatusClosed {
+		return mcp.RunHandle{}, fmt.Errorf("issue %s is closed; reopen it before starting a run", issue.ID)
 	}
 	a.Registry.Register(issue.ID, "issues", spec.Prompt, spec.Workspace, runDepth)
 	return mcp.NewRunHandle(issue.ID), nil

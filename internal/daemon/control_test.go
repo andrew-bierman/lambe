@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -293,5 +294,40 @@ func TestControlAdapterCancelRefusesWhatItCannotStop(t *testing.T) {
 	}
 	if st, err := ctl.RunStatus(t.Context(), h); err != nil || st.State != mcp.StatePending {
 		t.Errorf("status after the refused cancel = %+v, %v; want pending", st, err)
+	}
+}
+
+// prefixingTracker hides closed issues from ordinary reads and prefixes the
+// keys it creates, as bd does.
+type prefixingTracker struct{ *fakeTracker }
+
+func (p prefixingTracker) Dispatchable(ctx context.Context, q tracker.DispatchQuery) ([]tracker.Issue, error) {
+	issues, err := p.fakeTracker.Dispatchable(ctx, q)
+	if !q.IncludeClosed {
+		issues = slices.DeleteFunc(issues, func(i tracker.Issue) bool { return i.Status == tracker.StatusClosed })
+	}
+	return issues, err
+}
+
+func (p prefixingTracker) EnsureIssue(ctx context.Context, key string, spec tracker.IssueSpec) (tracker.Issue, error) {
+	return p.fakeTracker.EnsureIssue(ctx, "q-"+key, spec)
+}
+
+// No tick ever dispatches a closed issue, so a spawn that names one, by id or
+// by the key that created it, must fail rather than report a pending run or
+// create a second issue.
+func TestControlAdapterSpawnRefusesAClosedIssue(t *testing.T) {
+	t.Parallel()
+	for _, requested := range []string{"q-sp1", "sp1"} {
+		tr := prefixingTracker{newFakeTracker()}
+		tr.issues["q-sp1"] = tracker.Issue{ID: "q-sp1", Status: tracker.StatusClosed}
+		ctl := &ControlAdapter{Registry: NewRunRegistry(nil, nil), Tracker: tr}
+		h, err := ctl.SpawnRun(t.Context(), mcp.RunSpec{IssueID: requested, Prompt: "p"})
+		if err == nil || !strings.Contains(err.Error(), "closed") {
+			t.Errorf("spawn %s = %q, %v; want a closed-issue error", requested, h, err)
+		}
+		if len(tr.issues) != 1 {
+			t.Errorf("spawn %s created another issue: %v", requested, tr.issues)
+		}
 	}
 }
