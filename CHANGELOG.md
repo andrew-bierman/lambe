@@ -36,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Multi-stage workflows: parallel stages no longer crash the daemon when one of them fails over between harnesses more than once. A stage gate that cannot be evaluated always reaches a human after 5 errors, even when a parallel stage's gate passes in between. A stage interrupted twice in a row keeps its turn count.
+- A run whose gate errors mix failures and pending checks is handed to a human when Lambe gives it up, instead of being released and started over.
+- `WORKFLOW.local.md`: a tracked workflow whose front matter holds only comments no longer crashes Lambe, a different `harness` drops the tracked `model`, `dag` and `stages` replace each other, and correcting the file's permissions applies it without another edit.
 - Stopping the daemon while it cleans up a finished run on a worker host no longer leaves that run's workspace there for good. The cleanup gets up to 10 seconds to finish.
 - A workspace whose creation or removal was cut short, by a daemon crash or a file that cannot be deleted, is created again with `after_create` instead of being reused half-finished.
 - A run whose gate printed several megabytes of output is restored after a restart. Its checkpoint used to be written but was too large to read back.

@@ -53,3 +53,63 @@ func TestStageGateDoesNotCloseTheIssue(t *testing.T) {
 		})
 	}
 }
+
+// The loop gives a run up after its own count of undecided gates. Whatever the
+// issue's counters say then, a human must get the issue: released without that,
+// it would be claimed and run from the start again.
+func TestLastTryAlwaysReachesAHuman(t *testing.T) {
+	t.Parallel()
+	const (
+		broken = `[{"Name":"g","Config":{"Kind":99}}]`
+		green  = `[{"Name":"g","Config":{"Kind":1,"Command":"true"}}]`
+	)
+	type try struct {
+		stage, spec string
+		last        bool
+	}
+	for name, tc := range map[string]struct {
+		tries []try
+		want  int
+	}{
+		"parallel sibling goes green in between": {
+			tries: []try{{"a", broken, false}, {"b", green, false}, {"a", broken, true}},
+			want:  1,
+		},
+		"parallel siblings do not add up": {
+			tries: []try{{"a", broken, false}, {"b", broken, false}, {"a", broken, false}, {"b", broken, false}, {"a", broken, false}, {"b", broken, false}},
+		},
+		"whole run with a short counter": {
+			tries: []try{{"", broken, true}},
+			want:  1,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			hub := newFakeHub()
+			r := gate.NewRunner(t.TempDir(), hub, gate.NewEscalator(newMemKV()), "lambe", discardLog())
+			for _, one := range tc.tries {
+				if _, err := r.Evaluate(t.Context(), symphony.GateRequest{
+					Issue: tracker.Issue{ID: "i-1"}, Attempt: 1, Workspace: t.TempDir(), Stage: one.stage, GateSpec: []byte(one.spec), LastTry: one.last,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(hub.needHuman) != tc.want {
+				t.Errorf("needs human = %+v, want %d", hub.needHuman, tc.want)
+			}
+		})
+	}
+	t.Run("interrupted", func(t *testing.T) {
+		t.Parallel()
+		hub := newFakeHub()
+		r := gate.NewRunner(t.TempDir(), hub, gate.NewEscalator(newMemKV()), "lambe", discardLog())
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := r.Evaluate(ctx, symphony.GateRequest{Issue: tracker.Issue{ID: "i-1"}, Stage: "a", GateSpec: []byte(broken), LastTry: true}); err != nil {
+			t.Fatal(err)
+		}
+		if len(hub.needHuman) != 0 {
+			t.Errorf("an interrupted evaluation escalated: %+v", hub.needHuman)
+		}
+	})
+}

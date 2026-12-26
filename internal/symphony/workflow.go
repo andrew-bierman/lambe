@@ -784,10 +784,16 @@ func (l *Loader) watchTarget(watcher *fsnotify.Watcher) string {
 	return filepath.Base(target)
 }
 
-// watches reports whether a change to name affects this loader's workflow.
-func (l *Loader) watches(name string) bool {
-	base := filepath.Base(name)
-	return base == filepath.Base(l.path) || (l.layered && base == filepath.Base(LocalWorkflowPath(l.path)))
+// watches reports whether ev can change this loader's workflow. target is the
+// file name behind a linked workflow, or "".
+func (l *Loader) watches(ev fsnotify.Event, target string) bool {
+	const edits = fsnotify.Write | fsnotify.Create | fsnotify.Rename | fsnotify.Remove
+	name := filepath.Base(ev.Name)
+	if l.layered && name == filepath.Base(LocalWorkflowPath(l.path)) {
+		// Its permissions decide whether it is accepted.
+		return ev.Op&(edits|fsnotify.Chmod) != 0
+	}
+	return ev.Op&edits != 0 && (name == filepath.Base(l.path) || (target != "" && name == target))
 }
 
 // Watch polls the workflow directory for changes to the configured file and
@@ -822,7 +828,7 @@ func (l *Loader) Watch(ctx context.Context) error {
 			if !ok {
 				return nil
 			}
-			if (!l.watches(ev.Name) && (target == "" || filepath.Base(ev.Name) != target)) || ev.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename|fsnotify.Remove) == 0 {
+			if !l.watches(ev, target) {
 				continue
 			}
 			if !pending {
