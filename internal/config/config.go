@@ -201,6 +201,9 @@ type Config struct {
 	// sharedWorkflow is an operator-selected workflow that every multiplexed
 	// store without its own workflow_path uses.
 	sharedWorkflow string
+	// chosenWorkflow is the workflow UseWorkflow selected; empty when the
+	// file decides.
+	chosenWorkflow string
 	// Labels is the opt-in work lane: when non-empty, the daemon claims
 	// only issues that carry every listed label. An empty slice (the
 	// default) dispatches every ready issue, preserving the pre-filter

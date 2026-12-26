@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -192,6 +193,27 @@ func eachRemoteDriver(t *testing.T, test func(*testing.T, *remoteFixture)) {
 	t.Helper()
 	for _, driver := range remoteDrivers {
 		t.Run(driver, func(t *testing.T) { test(t, newRemoteFixture(t, driver)) })
+	}
+}
+
+// A run's own env settings reach the agent on its host, over the profile's.
+func TestRemoteAgentGetsTheRunEnvironment(t *testing.T) {
+	f := newRemoteFixture(t, "claude")
+	res, err := f.runner.RunTurn(t.Context(), symphony.TurnRequest{
+		SessionID: "issue", Issue: tracker.Issue{ID: "issue"}, Attempt: 1, Turn: 1, Prompt: "work", Host: "box", Workspace: f.dir,
+		Run: &symphony.RunSettings{Env: []string{"LOG_LEVEL=debug", "TOKEN=override"}},
+	})
+	if err != nil || !res.Settled {
+		t.Fatalf("turn = %+v, %v", res, err)
+	}
+	env := "\n" + readFile(f.dir+"/env")
+	for _, want := range []string{"LOG_LEVEL=debug", "TOKEN=override", "GIT_AUTHOR_NAME=Bot"} {
+		if !strings.Contains(env, "\n"+want+"\n") {
+			t.Errorf("agent environment lacks %s", want)
+		}
+	}
+	if want := []string{"TOKEN=s3cr3t"}; !slices.Equal(f.runner.cfg.HarnessProfiles["h"].Env, want) {
+		t.Errorf("the run changed the shared profile: %q", f.runner.cfg.HarnessProfiles["h"].Env)
 	}
 }
 

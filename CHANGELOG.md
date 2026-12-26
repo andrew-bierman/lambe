@@ -36,6 +36,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `env.NAME` run settings now reach agents on worker hosts, not only local ones.
+- With `worker.local: false`, `lambe run`, `lambe doctor`, claims and harness failover no longer require the agent to be installed on the daemon's own machine.
+- Reloading the configuration with `SIGHUP` keeps the workflow given to `lambe run WORKFLOW.md` when one daemon supervises many stores.
+- `lambe status` reports a failed read of deferred runs instead of printing that there are none.
+- `lambe_spawn` refuses a closed issue. It used to create a duplicate issue or return a run that never started.
 - Multi-stage workflows: parallel stages no longer crash the daemon when one of them fails over between harnesses more than once. A stage gate that cannot be evaluated always reaches a human after 5 errors, even when a parallel stage's gate passes in between. A stage interrupted twice in a row keeps its turn count.
 - A run whose gate errors mix failures and pending checks is handed to a human when Lambe gives it up, instead of being released and started over.
 - `WORKFLOW.local.md`: a tracked workflow whose front matter holds only comments no longer crashes Lambe, a different `harness` drops the tracked `model`, `dag` and `stages` replace each other, and correcting the file's permissions applies it without another edit.

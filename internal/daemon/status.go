@@ -143,18 +143,19 @@ func buildReport(ctx context.Context, tr tracker.Tracker, labels []string) (Repo
 	// the multi-status read must not include it; a deferred run's issue
 	// stays open until its wake fires.
 	deferred, err := tr.Dispatchable(ctx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusOpen, tracker.StatusDeferred}, Labels: labels, Unlimited: true})
-	if err == nil {
-		now := time.Now()
-		for _, issue := range deferred {
-			for _, a := range attempts[issue.ID] {
-				if a.WakeAt.After(now) {
-					rep.Deferred = append(rep.Deferred, DeferredRun{Issue: issue.ID, WakeAt: a.WakeAt})
-					break
-				}
+	if err != nil {
+		return rep, fmt.Errorf("read deferred runs: %w", err)
+	}
+	now := time.Now()
+	for _, issue := range deferred {
+		for _, a := range attempts[issue.ID] {
+			if a.WakeAt.After(now) {
+				rep.Deferred = append(rep.Deferred, DeferredRun{Issue: issue.ID, WakeAt: a.WakeAt})
+				break
 			}
 		}
-		sort.Slice(rep.Deferred, func(i, j int) bool { return rep.Deferred[i].WakeAt.Before(rep.Deferred[j].WakeAt) })
 	}
+	sort.Slice(rep.Deferred, func(i, j int) bool { return rep.Deferred[i].WakeAt.Before(rep.Deferred[j].WakeAt) })
 
 	query := tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusBlocked, gate.StatusNeedsHuman}, Labels: labels, Unlimited: true}
 	parked, err := tr.Dispatchable(ctx, query)

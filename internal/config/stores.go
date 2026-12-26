@@ -31,7 +31,17 @@ func (c *Config) Multiplexed() bool { return c.Multiplex.Enable && len(c.Tracker
 
 // UseWorkflow selects one workflow file for the whole configuration,
 // including every multiplexed store without its own workflow_path.
-func (c *Config) UseWorkflow(path string) { c.WorkflowPath, c.sharedWorkflow = path, path }
+func (c *Config) UseWorkflow(path string) {
+	c.WorkflowPath, c.sharedWorkflow, c.chosenWorkflow = path, path, path
+}
+
+// KeepWorkflow repeats the UseWorkflow selection made on running, if any, so
+// that a configuration reloaded from its file does not undo it.
+func (c *Config) KeepWorkflow(running *Config) {
+	if running.chosenWorkflow != "" {
+		c.UseWorkflow(running.chosenWorkflow)
+	}
+}
 
 // Stores narrows a multiplexed configuration to one configuration per
 // tracker, in file order. Every per-instance path (lock, checkpoints,

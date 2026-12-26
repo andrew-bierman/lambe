@@ -852,17 +852,7 @@ func HarnessCommand(cfg *config.Config) ([]string, error) {
 
 // CheckHarness fails startup before claiming work when the backend executable is missing.
 func CheckHarness(cfg *config.Config) error {
-	// With worker.local: false agents only run on worker hosts.
-	remoteOnly := !cfg.Worker.Local && len(cfg.WorkerHosts()) > 0
 	for _, name := range cfg.Harnesses() {
-		if remoteOnly {
-			one := *cfg
-			one.Harness = name
-			if _, err := HarnessCommand(&one); err != nil {
-				return err
-			}
-			continue
-		}
 		if err := checkOneHarness(cfg, name); err != nil {
 			return err
 		}

@@ -238,6 +238,7 @@ func (m *Mux) reload() {
 		return
 	}
 	cfg.Overrides = m.cfg.Load().Overrides
+	cfg.KeepWorkflow(m.cfg.Load())
 	if hostsChanged(m.cfg.Load(), cfg) {
 		m.log.Warn(hostsNeedRestart)
 	}

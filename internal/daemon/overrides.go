@@ -331,9 +331,16 @@ func (r *harnessRunner) HarnessAvailable(choice symphony.HarnessChoice) error {
 	return checkOneHarness(r.cfg, choice.Name)
 }
 
+// checkOneHarness reports why this machine cannot launch the named harness.
+// With worker.local: false agents only run on worker hosts, so the harness
+// need only be known here.
 func checkOneHarness(cfg *config.Config, name string) error {
 	one := *cfg
 	one.Harness = name
+	if !cfg.Worker.Local && len(cfg.WorkerHosts()) > 0 {
+		_, err := HarnessCommand(&one)
+		return err
+	}
 	argv, err := launchCommand(&one)
 	if err != nil {
 		return err
