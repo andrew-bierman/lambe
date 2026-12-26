@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/fsnotify/fsnotify"
 )
 
 const layeredBase = `---
@@ -129,6 +131,66 @@ func TestMergeLocalWorkflow(t *testing.T) {
 				t.Helper()
 				if wf.Extensions["harness"] != "agy" || wf.PromptBody != "Just a prompt.\n" {
 					t.Errorf("harness=%v body=%q", wf.Extensions["harness"], wf.PromptBody)
+				}
+			},
+		},
+		"base with comment-only front matter": {
+			base:  "---\n# harness: pi\n---\nJust a prompt.\n",
+			local: "---\nharness: agy\n---\n",
+			check: func(t *testing.T, wf *Workflow) {
+				t.Helper()
+				if wf.Extensions["harness"] != "agy" || wf.PromptBody != "Just a prompt.\n" {
+					t.Errorf("harness=%v body=%q", wf.Extensions["harness"], wf.PromptBody)
+				}
+			},
+		},
+		"another harness drops the base model": {
+			base:  "---\nharness: claude\nmodel: opus\n---\n",
+			local: "---\nharness: pi\n---\n",
+			check: func(t *testing.T, wf *Workflow) {
+				t.Helper()
+				if model, set := wf.Extensions["model"]; wf.Extensions["harness"] != "pi" || set {
+					t.Errorf("harness=%v model=%v, want pi without claude's model", wf.Extensions["harness"], model)
+				}
+			},
+		},
+		"the same harness keeps the base model": {
+			base:  "---\nharness: claude\nmodel: opus\n---\n",
+			local: "---\nharness: claude\n---\n",
+			check: func(t *testing.T, wf *Workflow) {
+				t.Helper()
+				if wf.Extensions["model"] != "opus" {
+					t.Errorf("model = %v, want opus", wf.Extensions["model"])
+				}
+			},
+		},
+		"a malformed harness reaches validation": {
+			base:  "---\nharness: [a]\n---\n",
+			local: "---\nharness: [b]\n---\n",
+			check: func(t *testing.T, wf *Workflow) {
+				t.Helper()
+				if got := wf.Extensions["harness"]; !reflect.DeepEqual(got, []any{"b"}) {
+					t.Errorf("harness = %v, want the local value for the settings check to refuse", got)
+				}
+			},
+		},
+		"dag replaces base stages": {
+			base:  "---\nstages:\n  - {id: a, prompt: x}\n  - {id: b, prompt: x}\n---\n",
+			local: "---\ndag:\n  stages:\n    - {id: c, prompt: x}\n---\n",
+			check: func(t *testing.T, wf *Workflow) {
+				t.Helper()
+				if len(wf.Stages) != 1 || wf.Stages[0].ID != "c" {
+					t.Errorf("stages = %+v, want only c", wf.Stages)
+				}
+			},
+		},
+		"stages replace base dag": {
+			base:  "---\ndag:\n  - {id: a, prompt: x}\n---\n",
+			local: "---\nstages:\n  - {id: c, prompt: x}\n---\n",
+			check: func(t *testing.T, wf *Workflow) {
+				t.Helper()
+				if len(wf.Stages) != 1 || wf.Stages[0].ID != "c" {
+					t.Errorf("stages = %+v, want only c", wf.Stages)
 				}
 			},
 		},
@@ -360,13 +422,21 @@ func TestLoaderWatchesLocalFileOnlyWhenLayered(t *testing.T) {
 	t.Parallel()
 	exact := &Loader{path: "/repo/WORKFLOW.md"}
 	layered := &Loader{path: "/repo/WORKFLOW.md", layered: true}
-	for name, want := range map[string][2]bool{
-		"/repo/WORKFLOW.md":       {true, true},
-		"/repo/WORKFLOW.local.md": {false, true},
-		"/repo/other.md":          {false, false},
+	for _, tc := range []struct {
+		name string
+		op   fsnotify.Op
+		want [2]bool
+	}{
+		{"/repo/WORKFLOW.md", fsnotify.Write, [2]bool{true, true}},
+		{"/repo/WORKFLOW.md", fsnotify.Chmod, [2]bool{false, false}},
+		{"/repo/WORKFLOW.local.md", fsnotify.Write, [2]bool{false, true}},
+		{"/repo/WORKFLOW.local.md", fsnotify.Chmod, [2]bool{false, true}},
+		{"/shared/target.md", fsnotify.Write, [2]bool{true, true}},
+		{"/repo/other.md", fsnotify.Write, [2]bool{false, false}},
 	} {
-		if got := [2]bool{exact.watches(name), layered.watches(name)}; got != want {
-			t.Errorf("watches(%q) exact/layered = %v, want %v", name, got, want)
+		ev := fsnotify.Event{Name: tc.name, Op: tc.op}
+		if got := [2]bool{exact.watches(ev, "target.md"), layered.watches(ev, "target.md")}; got != tc.want {
+			t.Errorf("watches(%v) exact/layered = %v, want %v", ev, got, tc.want)
 		}
 	}
 }
@@ -404,4 +474,62 @@ func TestLayeredLoaderWatchAppliesLocalEdit(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+// reloadFailures is a log handler that signals each rejected reload.
+type reloadFailures struct {
+	slog.Handler
+	seen chan struct{}
+}
+
+func (h reloadFailures) Handle(_ context.Context, r slog.Record) error {
+	if strings.HasPrefix(r.Message, "workflow reload failed") {
+		select {
+		case h.seen <- struct{}{}:
+		default:
+		}
+	}
+	return nil
+}
+
+// The refusal tells the operator to fix the permissions, so doing that, which
+// writes to no file, must be enough to apply the overlay.
+func TestLayeredLoaderWatchAppliesPermissionFix(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path, local := filepath.Join(dir, "WORKFLOW.md"), filepath.Join(dir, "WORKFLOW.local.md")
+	writeFile(t, path, layeredBase, 0o600)
+	refused := make(chan struct{}, 1)
+	loader, err := NewLayeredLoader(path, fixedEnv(nil), slog.New(reloadFailures{slog.Default().Handler(), refused}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, local, "---\nharness: claude\n---\n", 0o666)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- loader.Watch(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	// The first reload follows the watch, so from here on only the chmod
+	// event can cause another.
+	select {
+	case <-refused:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the unsafe overlay was not refused")
+	}
+	if loader.Current().Extensions["harness"] != "pi" {
+		t.Fatal("the unsafe overlay was applied")
+	}
+	if err := os.Chmod(local, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); loader.Current().Extensions["harness"] != "claude"; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("watcher did not apply the overlay once its permissions were fixed")
+		}
+	}
 }
