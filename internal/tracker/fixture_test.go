@@ -18,3 +18,6 @@ func writeExecutable(t *testing.T, path, content string) {
 		t.Fatal(err)
 	}
 }
+
+// WriteExecutable is writeExecutable for the external test package.
+var WriteExecutable = writeExecutable

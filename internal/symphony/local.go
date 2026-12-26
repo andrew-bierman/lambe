@@ -53,7 +53,8 @@ func ReadWorkflow(path string) ([]byte, error) {
 // MergeLocalWorkflow layers the front matter of a WORKFLOW.local.md over a
 // WORKFLOW.md. Mappings merge key by key, recursively; any other value,
 // including a list such as gates.checks or fallback_harness, replaces the
-// base value whole. A key left empty (null) keeps the base value. As in the
+// base value whole; gates.dir and gates.checks are alternatives, so setting
+// either drops the other from the base. A key left empty (null) keeps the base value. As in the
 // other override layers, another harness drops the base model, which was chosen
 // for the base harness. A stage graph replaces the base graph under either of
 // its keys, stages and dag. The prompt
@@ -146,6 +147,15 @@ func dropReplaced(base, overlay map[string]any) {
 	for key, alias := range map[string]string{"stages": "dag", "dag": "stages"} {
 		if overlay[key] != nil {
 			delete(base, alias)
+		}
+	}
+	// gates.dir and gates.checks are alternative gate sources, and the layer
+	// that sets either one decides which is used. Merging them key by key would
+	// leave both set, which the workflow then rejects.
+	if over, ok := overlay["gates"].(map[string]any); ok && (over["dir"] != nil || over["checks"] != nil) {
+		if gates, ok := base["gates"].(map[string]any); ok {
+			delete(gates, "dir")
+			delete(gates, "checks")
 		}
 	}
 }

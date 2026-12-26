@@ -129,3 +129,19 @@ func TestWatchdogLoserTimerDoesNotParkBehindCallback(t *testing.T) {
 		t.Fatalf("goroutines in expire = %d, callbacks = %d; want 1 and 1", inExpire, calls.Load())
 	}
 }
+
+// A frame that arrives after Stop must not re-arm the silence timer: the
+// expiry callback runs the kill ladder, which must never reach a finished child.
+func TestWatchdogFrameAfterStopStaysDisarmed(t *testing.T) {
+	var fired atomic.Bool
+	wd := proc.NewWatchdog(0, 30*time.Millisecond, func(proc.ExpiryReason) { fired.Store(true) })
+	wd.Stop()
+	wd.FrameSeen()
+	time.Sleep(150 * time.Millisecond)
+	if fired.Load() {
+		t.Fatal("watchdog fired after Stop")
+	}
+	if wd.Expired() {
+		t.Fatal("watchdog reports expiry after Stop")
+	}
+}
