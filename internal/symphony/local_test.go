@@ -95,8 +95,8 @@ func TestMergeLocalWorkflow(t *testing.T) {
 			check: func(t *testing.T, wf *Workflow) {
 				t.Helper()
 				gates, _ := wf.Extensions["gates"].(map[string]any)
-				if gates["dir"] != "formulas" {
-					t.Errorf("gates.dir = %v, want the base value kept", gates["dir"])
+				if _, kept := gates["dir"]; kept {
+					t.Errorf("gates.dir = %v, want the base gate source dropped for the local one", gates["dir"])
 				}
 				checks, _ := gates["checks"].([]any)
 				if len(checks) != 1 || checks[0].(map[string]any)["name"] != "quick" {

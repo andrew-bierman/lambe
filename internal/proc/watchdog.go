@@ -40,6 +40,7 @@ type Watchdog struct {
 	silence      *time.Timer
 	deadline     *time.Timer
 	fired        atomic.Bool
+	stopped      atomic.Bool
 }
 
 // NewWatchdog arms the requested timers. A non-positive duration disables
@@ -61,7 +62,9 @@ func NewWatchdog(maxRun, silenceAfter time.Duration, onExpire func(ExpiryReason)
 
 // FrameSeen resets the silence timer after a valid frame arrived.
 func (w *Watchdog) FrameSeen() {
-	if w.silence != nil {
+	// A stopped watchdog must stay disarmed: Reset would re-arm its timer and
+	// run the expiry callback, and with it the kill ladder, on a finished child.
+	if w.silence != nil && !w.stopped.Load() {
 		w.silence.Reset(w.silenceAfter)
 	}
 }
@@ -74,6 +77,7 @@ func (w *Watchdog) Expired() bool {
 // Stop disarms both timers. It is idempotent and must be called on every path
 // that ends a supervised child so a late expiry cannot fire the ladder.
 func (w *Watchdog) Stop() {
+	w.stopped.Store(true)
 	if w.silence != nil {
 		w.silence.Stop()
 	}
@@ -86,7 +90,7 @@ func (w *Watchdog) expire(reason ExpiryReason) {
 	// First timer wins. The loser returns at once: parking it behind the
 	// winner's callback (a kill ladder that can run for seconds) would leave a
 	// stuck timer goroutine for the ladder's whole duration.
-	if !w.fired.CompareAndSwap(false, true) {
+	if w.stopped.Load() || !w.fired.CompareAndSwap(false, true) {
 		return
 	}
 	if w.onExpire != nil {

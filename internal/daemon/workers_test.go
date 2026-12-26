@@ -20,6 +20,11 @@ func (f daemonTurnFunc) RunTurn(ctx context.Context, req symphony.TurnRequest) (
 	return f(ctx, req)
 }
 
+// loaded bounds every wait below. The test only needs the waits to end, and a
+// tight bound failed it on an oversubscribed machine, where the first tick of
+// a race-built daemon can start seconds late.
+const loaded = 30 * time.Second
+
 func TestDaemonRefreshesWhileWorkersRunAndJoinsThemAtShutdown(t *testing.T) {
 	dir := t.TempDir()
 	workflow := filepath.Join(dir, "WORKFLOW.md")
@@ -64,18 +69,18 @@ func TestDaemonRefreshesWhileWorkersRunAndJoinsThemAtShutdown(t *testing.T) {
 			if err != nil {
 				t.Errorf("daemon shutdown: %v", err)
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(loaded):
 			t.Error("daemon failed to stop")
 		}
 	})
 	for range 2 {
 		select {
 		case <-entered:
-		case <-time.After(5 * time.Second):
+		case <-time.After(loaded):
 			t.Fatal("assembled daemon did not start two workers")
 		}
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(loaded)
 	for {
 		rep, at := reports.Load()
 		if !at.IsZero() && len(rep.Active) == 2 {
@@ -90,7 +95,7 @@ func TestDaemonRefreshesWhileWorkersRunAndJoinsThemAtShutdown(t *testing.T) {
 	for range 2 {
 		select {
 		case <-stopped:
-		case <-time.After(3 * time.Second):
+		case <-time.After(loaded):
 			t.Fatal("worker outlived daemon cancellation")
 		}
 	}
