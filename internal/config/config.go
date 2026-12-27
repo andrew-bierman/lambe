@@ -171,6 +171,8 @@ type Config struct {
 	Capabilities []string
 	// Hosts lists the other machines this one can reach, in preference order.
 	Hosts []Host
+	// Global configures multi-host `lambe global` aggregation.
+	Global Global
 	// Worker tunes placement of runs across this host and the worker Hosts.
 	Worker Worker
 
@@ -381,6 +383,9 @@ func Load(opts Options) (*Config, error) {
 		return nil, err
 	}
 	if cfg.Hosts, err = loadHosts(k); err != nil {
+		return nil, err
+	}
+	if cfg.Global.Peers, err = loadGlobalPeers(k); err != nil {
 		return nil, err
 	}
 
@@ -795,6 +800,7 @@ func validate(cfg *Config) []error {
 	}
 
 	errs = append(errs, validateHosts(cfg)...)
+	errs = append(errs, validateGlobalPeers(cfg)...)
 
 	if cfg.StateAPI.Enable {
 		if err := validateLoopbackAddr(cfg.StateAPI.Addr); err != nil {

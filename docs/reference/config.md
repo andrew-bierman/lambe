@@ -49,6 +49,7 @@ can only be set in the file.
 | `rex.enable` | boolean | false | `LAMBE_REX_ENABLE` | Opt in to daemon-side Rex sessions and status badges. Rex palette actions can read Lambe state without it. |
 | `capabilities` | list | unset | file only | Names describing this host, matched by `lambe/requires:<name>` and `lambe/prefers:<name>` task labels. See MULTI-MACHINE.md. |
 | `hosts` | list | unset | file only | Other machines, each with `name`, `transport` (`ssh` or `rex`), optional `target`, `capabilities`, `state_dirs`, and `lambe` (path of the remote binary). `worker: true` also runs agents there and accepts `workspace_root`, `max_concurrent`, `max_load`, and `env`. See MULTI-MACHINE.md. |
+| `global.peers` | list | unset | file only | Remote `stateapi` peers queried by `lambe global`, each with `url` (`http://` or `https://`), optional `name`, and optional `token`. |
 | `worker.local` | boolean | true | `LAMBE_WORKER_LOCAL` | Run agents on this host as well as on worker `hosts`. Turning it off requires a worker host. |
 | `worker.local_max_concurrent` | integer | 0 | `LAMBE_WORKER_LOCAL_MAX_CONCURRENT` | Most agents on this host when worker `hosts` are configured. `0` leaves only the workflow's own limit. |
 | `worker.offline_grace` | duration | 10m | `LAMBE_WORKER_OFFLINE_GRACE` | How long a worker host that already ran part of a task must stay unreachable before the task restarts elsewhere as a new attempt. Work that never started moves immediately. |

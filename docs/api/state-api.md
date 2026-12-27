@@ -187,6 +187,7 @@ re-derive the default or guess at an override:
 | Method | Path | Response DTO | Success status |
 | --- | --- | --- | --- |
 | GET | `/api/v1/state` | `SnapshotResponse` | 200 |
+| GET | `/api/v1/status` | `StatusResponse` | 200 |
 | GET | `/api/v1/queue` | `QueueResponse` | 200 |
 | GET | `/api/v1/history` | `HistoryResponse` | 200 |
 | GET | `/api/v1/config` | `ConfigResponse` | 200 |
@@ -205,12 +206,12 @@ for changes.
 
 ### Route precedence
 
-The literal path names `state`, `queue`, `history`, `config`, `claims`,
-`refresh`, and `enqueue` under `/api/v1/` are **reserved**: they match their
-own routes before the `/api/v1/{issue}` wildcard. An issue whose identifier
-collides with a reserved name — `state` or `config`, for example — is shadowed:
-`GET /api/v1/state` always returns the snapshot, never that issue's detail.
-This is pinned by test.
+The literal path names `state`, `status`, `queue`, `history`, `config`,
+`claims`, `refresh`, and `enqueue` under `/api/v1/` are **reserved**: they
+match their own routes before the `/api/v1/{issue}` wildcard. An issue whose
+identifier collides with a reserved name — `state` or `config`, for example —
+is shadowed: `GET /api/v1/state` always returns the snapshot, never that
+issue's detail. This is pinned by test.
 
 Multi-segment POST endpoints `/api/v1/claims/release`, `/api/v1/runs/spawn`,
 and `/api/v1/runs/cancel` accept POST only; other methods on those exact paths
