@@ -24,9 +24,11 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"time"
 	"unicode"
@@ -147,11 +149,11 @@ type RunStatus struct {
 // reference artifacts by path; contents are never inlined.
 type Artifact struct {
 	// Path is the absolute path of the artifact file.
-	Path string
+	Path string `json:"path"`
 	// Bytes is the artifact's size in bytes.
-	Bytes int64
+	Bytes int64 `json:"bytes"`
 	// Kind names the artifact kind, e.g. "transcript" or "diff".
-	Kind string
+	Kind string `json:"kind"`
 }
 
 // RunOutput is the output view of one run: artifact paths plus a bounded
@@ -163,6 +165,9 @@ type RunOutput struct {
 	// implementations should bound it to [maxTailBytes]; the server
 	// enforces the bound regardless.
 	Tail string
+	// Truncated reports whether Tail was already cut at the output bound by
+	// an upstream source (such as the daemon HTTP state API).
+	Truncated bool
 }
 
 // CancelResult reports what a cancel did.
@@ -213,12 +218,20 @@ type Options struct {
 	// Env is the server's environment, read for LAMBE_DEPTH to detect
 	// supervised callers. Nil means os.Environ.
 	Env []string
+	// Version is reported in the MCP implementation block; empty defaults to
+	// "0.1.0".
+	Version string
+	// Operations, when non-nil (or when control also implements Operations),
+	// enables the full operator parity tool set (state, queue, history, issue,
+	// config, claims, refresh, enqueue, instances) alongside run control.
+	Operations Operations
 }
 
-// Server is the lambe MCP server: five tools over a [Control], plus a
-// stdio serving loop. It holds no run state.
+// Server is the lambe MCP server: supervised run control and operator parity
+// tools served over stdio or Streamable HTTP. It holds no run state.
 type Server struct {
 	control Control
+	ops     Operations
 	guard   depthGuard
 	depth   int
 	sdk     *mcp.Server
@@ -234,14 +247,34 @@ func New(control Control, opts Options) *Server {
 	if env == nil {
 		env = os.Environ()
 	}
+	ops := opts.Operations
+	if ops == nil {
+		if combined, ok := control.(Operations); ok {
+			ops = combined
+		}
+	}
 	s := &Server{
 		control: control,
+		ops:     ops,
 		guard:   newDepthGuard(opts.MaxDepth),
 		depth:   depthFromEnv(env),
 	}
-	s.sdk = mcp.NewServer(&mcp.Implementation{Name: "lambe", Version: "0.1.0"}, nil)
+	s.sdk = mcp.NewServer(&mcp.Implementation{Name: "lambe", Version: cmp.Or(opts.Version, "0.1.0")}, nil)
 	s.registerTools()
 	return s
+}
+
+// HTTPHandler returns a Streamable HTTP MCP handler suitable for mounting at
+// /mcp behind loopback and bearer-token middleware (see
+// httpstate.Server.SetMCPHandler). Stateless JSON responses keep every tool
+// call self-contained and resilient across daemon restarts.
+func (s *Server) HTTPHandler() http.Handler {
+	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
+		return s.sdk
+	}, &mcp.StreamableHTTPOptions{
+		Stateless:    true,
+		JSONResponse: true,
+	})
 }
 
 // Connect attaches the server to a transport and returns the MCP session.

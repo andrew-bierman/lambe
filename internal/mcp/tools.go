@@ -118,34 +118,64 @@ type listResult struct {
 	Runs []statusResult `json:"runs"`
 }
 
-// registerTools wires the five lambe tools onto the SDK server. Tool
-// descriptions are the agent-facing contract and say the same things the
-// package doc does: spawn returns fast, output never inlines transcripts.
+func boolPtr(v bool) *bool { return &v }
+
+func readOnlyAnnotations(title string) *mcp.ToolAnnotations {
+	return &mcp.ToolAnnotations{
+		Title:         title,
+		ReadOnlyHint:  true,
+		OpenWorldHint: boolPtr(false),
+	}
+}
+
+func mutateAnnotations(title string, destructive, idempotent bool) *mcp.ToolAnnotations {
+	return &mcp.ToolAnnotations{
+		Title:           title,
+		ReadOnlyHint:    false,
+		DestructiveHint: boolPtr(destructive),
+		IdempotentHint:  idempotent,
+		OpenWorldHint:   boolPtr(false),
+	}
+}
+
+// registerTools wires the core lambe run-control tools onto the SDK server,
+// plus the operator parity tools when Operations is wired. Tool descriptions
+// are the agent-facing contract and say the same things the package doc does:
+// spawn returns fast, output never inlines transcripts.
 func (s *Server) registerTools() {
 	mcp.AddTool(s.sdk, &mcp.Tool{
 		Name:        ToolSpawn,
 		Description: "Spawn a new SUPERVISED coding-agent run and return immediately. Returns {handle, issue_id, status} without waiting for the run: poll lambe_status with the handle. Runs are supervised by the lambe daemon (attempt caps, watchdogs, verified-completion gates); this server only proxies. Trust note: an agent that is itself lambe-supervised (LAMBE_DEPTH >= 1) cannot spawn further runs unless depth is configured higher — this bounds prompt-injection recursion.",
+		Annotations: mutateAnnotations("Spawn supervised run", false, false),
 	}, s.spawn)
 
 	mcp.AddTool(s.sdk, &mcp.Tool{
 		Name:        ToolStatus,
 		Description: "Get the current status of a supervised run: state (pending/running/deferred/settled/failed/canceled), attempt number, seconds since the run's last event, and the RFC3339 wake time when the run is deferred (e.g. waiting out a provider limit).",
+		Annotations: readOnlyAnnotations("Get run status"),
 	}, s.status)
 
 	mcp.AddTool(s.sdk, &mcp.Tool{
 		Name:        ToolOutput,
 		Description: "Get a supervised run's output: paths to full artifact files (transcripts, diffs) plus at most a 4KB tail of recent output. Never returns full transcripts inline — read the artifact paths for complete content.",
+		Annotations: readOnlyAnnotations("Get run output"),
 	}, s.output)
 
 	mcp.AddTool(s.sdk, &mcp.Tool{
 		Name:        ToolCancel,
 		Description: "Best-effort cancel of a supervised run. Returns the run's state and outcome after the cancel was applied; a run may still report a non-canceled state if it finished before the cancel landed.",
+		Annotations: mutateAnnotations("Cancel supervised run", true, true),
 	}, s.cancel)
 
 	mcp.AddTool(s.sdk, &mcp.Tool{
 		Name:        ToolList,
 		Description: "Snapshot of all supervised runs: handle, issue, state, and attempt for each.",
+		Annotations: readOnlyAnnotations("List supervised runs"),
 	}, s.list)
+
+	if s.ops != nil {
+		s.registerOperationTools()
+	}
 }
 
 // spawn implements lambe_spawn: depth-check, register, return the handle.
@@ -241,6 +271,7 @@ func (s *Server) output(ctx context.Context, _ *mcp.CallToolRequest, args output
 		res.Artifacts = append(res.Artifacts, artifactInfo(a))
 	}
 	res.Tail = out.Tail
+	res.Truncated = out.Truncated
 	if len(res.Tail) > maxTailBytes {
 		res.Tail = trimToRuneStart(res.Tail[len(res.Tail)-maxTailBytes:])
 		res.Truncated = true
