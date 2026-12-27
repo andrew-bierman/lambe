@@ -38,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `go install github.com/andrew-bierman/lambe/cmd/lambe@latest` works again. It failed for v0.12.0 to v0.16.0 because the module held a test file named `nul`, which Go does not allow.
 - GitHub releases show their release notes. They were blank.
+- Crash recovery no longer refuses to stop a leftover agent or hook process group because one of its processes was starting a program or exiting at the moment it was checked (Linux).
 - `env.NAME` run settings now reach agents on worker hosts, not only local ones.
 - With `worker.local: false`, `lambe run`, `lambe doctor`, claims and harness failover no longer require the agent to be installed on the daemon's own machine.
 - Reloading the configuration with `SIGHUP` keeps the workflow given to `lambe run WORKFLOW.md` when one daemon supervises many stores.

@@ -138,22 +138,176 @@ examples:
   lambe global --state-dir ~/.local/state/lambe --state-dir ~/work/queue-state
 `},
 	{"status", "print the morning report", `usage:
-  lambe status [--config FILE] [--store NAME] [--json]
+  lambe status [--config FILE] [--store NAME] [--live] [--json]
 
 Prints what ran, what is running, and what needs a human, read from the
-tracker. It never contacts a daemon, so it works whether or not one runs.
+tracker. By default it never contacts a daemon, so it works whether or not
+one runs; --live queries the running daemon's local state API when available
+for live phases, stall verdicts, tick heartbeat, and usage totals.
 With multiplex.enable it reads every store: stores with nothing to report share
 one line, and an unreadable store is reported in place and makes the exit code 1.
 
 flags:
   --config FILE   ` + configFlagHelp + `
   --store NAME    ` + storeFlagHelp + `
+  --live          query the running daemon's live state API when available
   --json          print a state API snapshot as JSON
 
 examples:
   lambe status
   lambe status --store api
+  lambe status --live --json
   lambe status --json | jq '.needs_human'
+`},
+	{"queue", "show ready and blocked tasks in the dispatch queue", `usage:
+  lambe queue [--config FILE] [--store NAME] [--json]
+
+Prints ready tasks first and blocked tasks with their reasons and blockers.
+Reads from the running daemon's local state API when available, falling back
+to a direct tracker readiness read offline.
+
+flags:
+  --config FILE   ` + configFlagHelp + `
+  --store NAME    ` + storeFlagHelp + `
+                  (required when multiplex.enable supervises several)
+  --json          print the queue as a state API QueueResponse JSON document
+
+examples:
+  lambe queue
+  lambe queue --json
+`},
+	{"history", "show recent finished and archived run history", `usage:
+  lambe history [--config FILE] [--store NAME] [--json]
+
+Prints finished and restart-archived attempts grouped per issue, newest first,
+bounded at 100 entries. Reads from the running daemon's state API when
+available, falling back to the on-disk live projection offline.
+
+flags:
+  --config FILE   ` + configFlagHelp + `
+  --store NAME    ` + storeFlagHelp + `
+                  (required when multiplex.enable supervises several)
+  --json          print run history as a state API HistoryResponse JSON document
+
+examples:
+  lambe history
+  lambe history --json
+`},
+	{"issue", "inspect one supervised issue's run detail", `usage:
+  lambe issue [--config FILE] [--store NAME] [--json] ISSUE_ID
+
+Prints state, operator phase, attempt, turn, session, workspace, workflow,
+last gate output, stall verdict, and bounded tail for one issue. Reads from
+the running daemon's state API when available, falling back to the live
+projection and tracker offline.
+
+flags:
+  --config FILE   ` + configFlagHelp + `
+  --store NAME    ` + storeFlagHelp + `
+                  (required when multiplex.enable supervises several)
+  --json          print issue detail as a state API IssueResponse JSON document
+
+examples:
+  lambe issue lambe-abc
+  lambe issue --json lambe-abc
+`},
+	{"refresh", "trigger one immediate supervision cycle on a live daemon", `usage:
+  lambe refresh [--config FILE] [--store NAME] [--json]
+
+Requests one immediate background supervision cycle via the running daemon's
+local state API (POST /api/v1/refresh). Overlapping requests coalesce.
+
+flags:
+  --config FILE   ` + configFlagHelp + `
+  --store NAME    ` + storeFlagHelp + `
+                  (required when multiplex.enable supervises several)
+  --json          print the refresh result as JSON
+
+examples:
+  lambe refresh
+  lambe refresh --json
+`},
+	{"runs", "inspect, spawn, or cancel supervised runs", `usage:
+  lambe runs list [--config FILE] [--store NAME] [--json]
+  lambe runs status [--config FILE] [--store NAME] [--json] HANDLE
+  lambe runs output [--config FILE] [--store NAME] [--json] HANDLE
+  lambe runs spawn [--config FILE] [--store NAME] [--prompt TEXT] [--workspace DIR] [--json] ISSUE_ID
+  lambe runs cancel [--config FILE] [--store NAME] [--json] HANDLE
+
+subcommands:
+  list      list all supervised runs
+  status    get status for one run handle
+  output    get artifact paths and bounded 4KB output tail
+  spawn     register a new supervised run
+  cancel    request best-effort cancel of a supervised run
+
+examples:
+  lambe runs list --json
+  lambe runs status lambe-abc
+  lambe runs spawn --prompt "Fix tests" lambe-abc
+`},
+	{"runs list", "", `usage:
+  lambe runs list [--config FILE] [--store NAME] [--json]
+
+flags:
+  --config FILE   ` + configFlagHelp + `
+  --store NAME    ` + storeFlagHelp + `
+                  (required when multiplex.enable supervises several)
+  --json          print runs as JSON
+
+examples:
+  lambe runs list
+  lambe runs list --json
+`},
+	{"runs status", "", `usage:
+  lambe runs status [--config FILE] [--store NAME] [--json] HANDLE
+
+flags:
+  --config FILE   ` + configFlagHelp + `
+  --store NAME    ` + storeFlagHelp + `
+                  (required when multiplex.enable supervises several)
+  --json          print run status as JSON
+
+examples:
+  lambe runs status lambe-abc
+`},
+	{"runs output", "", `usage:
+  lambe runs output [--config FILE] [--store NAME] [--json] HANDLE
+
+flags:
+  --config FILE   ` + configFlagHelp + `
+  --store NAME    ` + storeFlagHelp + `
+                  (required when multiplex.enable supervises several)
+  --json          print run output as JSON
+
+examples:
+  lambe runs output lambe-abc --json
+`},
+	{"runs spawn", "", `usage:
+  lambe runs spawn [--config FILE] [--store NAME] [--prompt TEXT] [--workspace DIR] [--json] ISSUE_ID
+
+flags:
+  --config FILE      ` + configFlagHelp + `
+  --store NAME       ` + storeFlagHelp + `
+                     (required when multiplex.enable supervises several)
+  --prompt TEXT      initial prompt for the spawned agent
+  --workspace DIR    working directory for the run
+  --json             print spawn result as JSON
+
+examples:
+  lambe runs spawn --prompt "Investigate CI failure" lambe-abc
+`},
+	{"runs cancel", "", `usage:
+  lambe runs cancel [--config FILE] [--store NAME] [--json] HANDLE
+
+flags:
+  --config FILE   ` + configFlagHelp + `
+  --store NAME    ` + storeFlagHelp + `
+                  (required when multiplex.enable supervises several)
+  --json          print cancel result as JSON
+
+examples:
+  lambe runs cancel lambe-abc
 `},
 	{"config", "show which config file is in effect (project or user level)", `usage:
   lambe config path [--config FILE] [--json]
@@ -202,40 +356,43 @@ examples:
   lambe state-dir --json
 `},
 	{"claims", "inspect or release orphaned claims", `usage:
-  lambe claims list [--config FILE] [--store NAME]
-  lambe claims release [--config FILE] [--store NAME] [--force] ISSUE
+  lambe claims list [--config FILE] [--store NAME] [--json]
+  lambe claims release [--config FILE] [--store NAME] [--force] [--json] ISSUE
 
 subcommands:
   list      show claims whose run is gone
   release   release one orphaned claim
 
 examples:
-  lambe claims list
+  lambe claims list --json
   lambe claims release lambe-abc
 `},
 	{"claims list", "", `usage:
-  lambe claims list [--config FILE] [--store NAME]
+  lambe claims list [--config FILE] [--store NAME] [--json]
 
 flags:
   --config FILE   ` + configFlagHelp + `
   --store NAME    ` + storeFlagHelp + `
                   (required when multiplex.enable supervises several)
+  --json          print orphaned claims as JSON
 
 examples:
   lambe claims list
+  lambe claims list --json
 `},
 	{"claims release", "", `usage:
-  lambe claims release [--config FILE] [--store NAME] [--force] ISSUE
+  lambe claims release [--config FILE] [--store NAME] [--force] [--json] ISSUE
 
 flags:
   --config FILE   ` + configFlagHelp + `
   --store NAME    ` + storeFlagHelp + `
                   (required when multiplex.enable supervises several)
   --force         release without checking the workspace and agent
+  --json          print the release result as JSON
 
 examples:
   lambe claims release lambe-abc
-  lambe claims release --force lambe-abc
+  lambe claims release --force --json lambe-abc
 `},
 	{"doctor", "check for anything that could stall your agents", `usage:
   lambe doctor [--config FILE] [--json] [--label NAME]
@@ -255,7 +412,7 @@ examples:
 `},
 	{"service", "keep the daemon alive under launchd, systemd, or Windows SCM", `usage:
   lambe service install [--config FILE] [--dry-run] [--no-start] [--force] [--label NAME] [--root DIR] [--manager launchd|systemd|windows]
-  lambe service status  [--label NAME] [--root DIR] [--manager launchd|systemd|windows]
+  lambe service status  [--label NAME] [--root DIR] [--manager launchd|systemd|windows] [--json]
   lambe service uninstall [--label NAME] [--root DIR] [--manager launchd|systemd|windows]
 
 examples:
@@ -283,7 +440,7 @@ examples:
   lambe service install
 `},
 	{"service status", "", `usage:
-  lambe service status [--label NAME] [--root DIR] [--manager launchd|systemd|windows]
+  lambe service status [--label NAME] [--root DIR] [--manager launchd|systemd|windows] [--json]
 
 Exits 1 if the service is not installed or not running.
 
@@ -291,9 +448,11 @@ flags:
   --label NAME    launchd label / systemd unit name / Windows service name
   --root DIR      look under DIR instead of $HOME (launchd/systemd only)
   --manager launchd|systemd|windows  service manager (default: by OS)
+  --json          print service status as JSON
 
 examples:
   lambe service status
+  lambe service status --json
 `},
 	{"service uninstall", "", `usage:
   lambe service uninstall [--label NAME] [--root DIR] [--manager launchd|systemd|windows]
@@ -345,6 +504,12 @@ examples:
 	{"mcp", "serve lambe's MCP tools over stdio", `usage:
   lambe mcp [--config FILE] [--store NAME]
 
+Exposes lambe's supervised run control and operator parity tools (state,
+queue, history, issue, config, claims, refresh, enqueue, instances, plus
+spawn/status/output/cancel/list) over stdio JSON-RPC 2.0. Proxies through
+the running daemon's local state API when available and falls back to the
+local tracker and live projection offline.
+
 flags:
   --config FILE   ` + configFlagHelp + `
   --store NAME    ` + storeFlagHelp + `
@@ -374,22 +539,24 @@ examples:
   lambe logs --json --brief
 `},
 	{"enqueue", "queue a task onto a named workflow", `usage:
-  lambe enqueue [--config FILE] [--store NAME] --workflow NAME [--apply] ISSUE_ID
+  lambe enqueue [--config FILE] [--store NAME] --workflow NAME [--apply] [--idempotency-key KEY] [--json] ISSUE_ID
 
 Preview by default: the task is only labeled with --apply.
 
 flags:
-  --config FILE     ` + configFlagHelp + `
-  --store NAME      ` + storeFlagHelp + `
-                    (required when multiplex.enable supervises several)
-  --workflow NAME   named workflow to run
-  --apply           add the workflow label to the task
-  --json            print one object with schema_version, issue, workflow,
-                    applied and would_add_label
+  --config FILE          ` + configFlagHelp + `
+  --store NAME           ` + storeFlagHelp + `
+                         (required when multiplex.enable supervises several)
+  --workflow NAME        named workflow to run
+  --apply                add the workflow label to the task
+  --idempotency-key KEY  replay-safe key routed through the running daemon's state API (requires --apply)
+  --json                 print one object with schema_version, issue, workflow,
+                         applied, would_add_label, and optional receipt_id
 
 examples:
   lambe enqueue --workflow review lambe-abc
   lambe enqueue --workflow review --apply lambe-abc
+  lambe enqueue --workflow review --apply --idempotency-key ev-1 --json lambe-abc
 `},
 	{"tui", "interactive dashboard (split panes, scrollback)", `usage:
   lambe tui [--config FILE] [--store NAME]
@@ -492,7 +659,7 @@ func helpRequested(args []string) bool {
 // isCommand reports whether name is a dispatchable command.
 func isCommand(name string) bool {
 	switch name {
-	case "init", "run", "status", "global", "state-dir", "config", "claims", "doctor", "service", "setup", "mcp", "logs", "enqueue", "tui", "version", "completion":
+	case "init", "run", "status", "queue", "history", "issue", "refresh", "runs", "global", "state-dir", "config", "claims", "doctor", "service", "setup", "mcp", "logs", "enqueue", "tui", "version", "completion":
 		return true
 	}
 	return false
@@ -576,6 +743,16 @@ func dispatch(name string, args []string, in io.Reader, out io.Writer) error {
 		return runSetup(args, hostRexSetupEnv(), out)
 	case "status":
 		return runStatus(args, out)
+	case "queue":
+		return runQueue(args, out)
+	case "history":
+		return runHistory(args, out)
+	case "issue":
+		return runIssue(args, out)
+	case "refresh":
+		return runRefresh(args, out)
+	case "runs":
+		return runRuns(args, out)
 	case "global":
 		return runGlobal(args, out)
 	case "config":

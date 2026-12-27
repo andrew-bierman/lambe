@@ -190,31 +190,40 @@ re-derive the default or guess at an override:
 | GET | `/api/v1/status` | `StatusResponse` | 200 |
 | GET | `/api/v1/queue` | `QueueResponse` | 200 |
 | GET | `/api/v1/history` | `HistoryResponse` | 200 |
+| GET | `/api/v1/config` | `ConfigResponse` | 200 |
+| GET | `/api/v1/claims` | `ClaimsResponse` | 200 |
 | GET | `/api/v1/{issue}` | `IssueResponse` | 200 |
 | POST | `/api/v1/refresh` | `RefreshResponse` | 202 |
 | POST | `/api/v1/enqueue` | `EnqueueResponse` | 200 |
+| POST | `/api/v1/claims/release` | `ClaimReleaseResponse` | 200 |
+| POST | `/api/v1/runs/spawn` | `RunSpawnResponse` | 202 |
+| POST | `/api/v1/runs/cancel` | `RunCancelResponse` | 200 |
+| POST | `/mcp` | MCP JSON-RPC 2.0 (Streamable HTTP) | 200 |
 
-The bearer token grants access to both POST routes. Read-only clients
-should restrict requests to GET. Use GET to poll for changes.
+The bearer token grants access to all routes, including mutating POST actions
+and `/mcp`. Read-only clients should restrict requests to GET. Use GET to poll
+for changes.
 
 ### Route precedence
 
-The literal path names `state`, `status`, `queue`, `history`, `refresh`, and `enqueue` under
-`/api/v1/` are **reserved**: they match their own routes before the
-`/api/v1/{issue}` wildcard. An issue whose identifier collides with a
-reserved name — `state`, for example — is shadowed: `GET /api/v1/state`
-always returns the snapshot, never that issue's detail. This is pinned by
-test.
+The literal path names `state`, `status`, `queue`, `history`, `config`,
+`claims`, `refresh`, and `enqueue` under `/api/v1/` are **reserved**: they
+match their own routes before the `/api/v1/{issue}` wildcard. An issue whose
+identifier collides with a reserved name — `state` or `config`, for example —
+is shadowed: `GET /api/v1/state` always returns the snapshot, never that
+issue's detail. This is pinned by test.
 
-Every wrong method on a known endpoint answers 405 with the error envelope
-and an `Allow` header naming the accepted methods (`GET /api/v1/refresh`,
-`POST` on any GET route, and `PUT`, `PATCH` or `DELETE` anywhere included). Every unmatched
-request answers 404 with the error envelope — never the net/http plaintext
-page. The two 404 shapes differ by source: a single-segment identifier under
-`/api/v1/` that names no issue reaches the wildcard and answers
-`unknown issue "<id>"`; paths that match no route at all — an empty
-identifier (`/api/v1/`), or a multi-segment path such as `/api/v1/a/b` —
-answer the catch-all `unknown route`.
+Multi-segment POST endpoints `/api/v1/claims/release`, `/api/v1/runs/spawn`,
+and `/api/v1/runs/cancel` accept POST only; other methods on those exact paths
+answer 405 with `Allow: POST`. Every wrong method on a known endpoint answers
+405 with the error envelope and an `Allow` header naming the accepted methods
+(`GET /api/v1/refresh`, `POST` on any GET route, and `PUT`, `PATCH` or `DELETE`
+anywhere included). Every unmatched request answers 404 with the error envelope
+— never the net/http plaintext page. The two 404 shapes differ by source: a
+single-segment identifier under `/api/v1/` that names no issue reaches the
+wildcard and answers `unknown issue "<id>"`; paths that match no route at all
+— an empty identifier (`/api/v1/`), or an unknown multi-segment path such as
+`/api/v1/a/b` — answer the catch-all `unknown route`.
 
 ### `POST /api/v1/refresh` is a mutating operator action
 
@@ -472,6 +481,71 @@ key for a different assignment returns 409. Invalid requests return 400,
 ineligible issues or workflows return 422, and an unavailable tracker or
 ambiguous outcome returns 503. Retry an ambiguous response with the same key.
 Receipts live under the daemon state directory and are retained for replay.
+
+### `ConfigResponse` — `GET /api/v1/config`
+
+Non-secret runtime configuration summary shared with `lambe config show --json`
+and the `lambe_config` MCP tool. Credentials, bearer tokens, and raw harness
+profile environment maps are never included.
+
+| Field | Type | Presence | Meaning |
+| --- | --- | --- | --- |
+| `schema_version` | number | always | Wire schema version (1). |
+| `daemon` | object | always | `DaemonDTO`. |
+| `config` | object | always | `ConfigSummaryDTO` (`machine`, `actor`, `harness`, `workflow_path`, `workspace_root`, `labels`, `stateapi_enable`, `stateapi_addr`, `multiplex_enable`, `rex_enable`, `tick_seconds`, `attempt_cap`, `stall_after_seconds`, `trackers` (`[]` when empty), `workflows` (`[]` when empty), `hosts`). |
+
+### `ClaimsResponse` — `GET /api/v1/claims`
+
+Orphaned claims recorded on disk that remain claimed in the tracker, oldest
+first. Shared with `lambe claims list --json` and `lambe_claims_list`.
+
+| Field | Type | Presence | Meaning |
+| --- | --- | --- | --- |
+| `schema_version` | number | always | Wire schema version (1). |
+| `daemon` | object | always | `DaemonDTO`. |
+| `as_of` | string | optional | When the claims list was read, RFC 3339 UTC. |
+| `claims` | list | always, `[]` when empty | `OrphanClaimDTO` entries (`issue`, `owner`, `workspace`, `workspace_present`, `since`, `age_seconds`, `reason`). |
+
+### `POST /api/v1/claims/release`
+
+Explicitly release one orphaned claim back to the open pool (shared with
+`lambe claims release [--force] [--json]` and `lambe_claims_release`). Body:
+`{"issue":"proj-42","force":false}`. Unless `force` is `true`, the daemon
+refuses with 422 (`claim_release_refused`) when the issue is not a recorded
+orphan, still has a workspace on disk, or its agent is not provably gone.
+Success answers 200 with `ClaimReleaseResponse` (`schema_version`, `daemon`,
+`issue`, `released`, `forced`).
+
+### `POST /api/v1/runs/spawn` and `POST /api/v1/runs/cancel`
+
+Guarded supervised run control (shared with `lambe runs spawn|cancel` and
+`lambe_spawn` / `lambe_cancel`):
+
+- `POST /api/v1/runs/spawn`: body `{"issue_id":"proj-42","prompt":"...","workspace":"...","caller_depth":0}`.
+  Enforces the supervision depth ceiling (403 `depth_refused` when
+  `caller_depth + 1 > max_depth`; negative `caller_depth` returns 400) and
+  rejects closed issues (422 `run_invalid`). Returns 202 with
+  `RunSpawnResponse` (`schema_version`, `daemon`, `handle`, `issue_id`,
+  `status`) immediately without blocking on execution.
+- `POST /api/v1/runs/cancel`: body `{"handle":"proj-42"}`. Best-effort cancel
+  via the daemon's kill ladder. Returns 200 with `RunCancelResponse`
+  (`schema_version`, `daemon`, `handle`, `state`, `outcome`), 404 `not_found`
+  for unknown handles, or 422 `run_cancel_refused` when a run cannot be
+  canceled directly.
+
+### Streamable HTTP MCP endpoint — `POST /mcp`
+
+When `stateapi.enable` is true, the daemon mounts its MCP server at `/mcp`
+behind the exact same loopback `Host: 127.0.0.1` check and per-start
+`Authorization: Bearer <token>` middleware (no CORS headers, uniform 401/403
+JSON envelopes). It serves stateless JSON-RPC 2.0 responses
+(`Content-Type: application/json`) over MCP Streamable HTTP and exposes the
+same 15 operator and run-control tools as stdio `lambe mcp` (`lambe_spawn`,
+`lambe_status`, `lambe_output`, `lambe_cancel`, `lambe_list`, `lambe_state`,
+`lambe_queue`, `lambe_history`, `lambe_issue`, `lambe_config`,
+`lambe_claims_list`, `lambe_claims_release`, `lambe_refresh`, `lambe_enqueue`,
+`lambe_instances`). In multiplexed daemons, each store's bearer token routes
+`/mcp` to that store's MCP server automatically.
 
 ### `ErrorResponse` — every non-2xx response
 

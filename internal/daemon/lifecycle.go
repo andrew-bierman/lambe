@@ -169,6 +169,8 @@ type Daemon struct {
 	// live is the projection the cycle stamps its heartbeat on; nil before
 	// Run starts it.
 	live *liveView
+	// handOver stops the startup signal watcher before serve takes over sig.
+	handOver func()
 }
 
 // config returns the running configuration snapshot; it never changes in
@@ -208,13 +210,22 @@ func OpenControl(ctx context.Context, opts Options) (mcp.Control, func(), error)
 }
 
 // StateSource returns the httpstate.StateSource adapter over the daemon's
-// live run state and cached report, for the read-only HTTP state surface.
+// live run state, cached report, and operator parity operations.
 // The adapter also serves the daemon identity block and reads the live
 // projection file for the operator phases, gate rejections, and restart
 // history the registry alone does not carry.
 func (d *Daemon) StateSource() httpstate.StateSource {
+	return d.stateSourceAdapter()
+}
+
+func (d *Daemon) stateSourceAdapter() *StateSourceAdapter {
 	src := NewStateSource(d.asm.Registry, d.asm.Reports, d.poke)
 	src.enqueue = d.enqueue
+	src.configFn = d.configSummary
+	src.claimsFn = d.listClaims
+	src.releaseClaimFn = d.releaseClaim
+	src.spawnRunFn = d.spawnRunHTTP
+	src.cancelRunFn = d.cancelRunHTTP
 	src.Identify(d.opts.Machine, d.opts.Version, d.opts.ConfigPath)
 	src.SetActor(d.opts.Actor)
 	src.SetStallAfter(func() time.Duration { return d.config().Supervisor.StallAfter })
@@ -356,6 +367,15 @@ func (d *Daemon) Run(ctx context.Context) error {
 	if d.opts.mux == nil {
 		notifyLifecycleSignals(sig)
 		defer signal.Stop(sig)
+		// serve is the only reader of sig, so without a startup watcher a
+		// SIGTERM during a slow tracker open or recovery would sit unread
+		// until startup finished.
+		serving := make(chan struct{})
+		var handOver sync.Once
+		stopWatching := func() { handOver.Do(func() { close(serving) }) }
+		watched := d.watchStartupSignals(sig, serving)
+		defer func() { stopWatching(); <-watched }()
+		d.handOver = func() { stopWatching(); <-watched }
 	}
 
 	lockName := d.lockName()
@@ -451,7 +471,49 @@ func (d *Daemon) Run(ctx context.Context) error {
 	}
 	d.logRunning(len(trackers))
 	ticksDone := d.startTicks(runCtx)
+	if d.handOver != nil {
+		d.handOver()
+	}
 	return d.serve(ctx, sig, ticksDone)
+}
+
+// watchStartupSignals reads sig until serving closes, so a terminating signal
+// that arrives while startup is still opening trackers or recovering orphans
+// cancels the daemon instead of waiting for startup to finish. The signal is
+// handed back on sig for serve, so the graceful shutdown still runs. A reload
+// signal is held and handed back the same way. The returned channel closes
+// when the watcher has stopped reading sig.
+func (d *Daemon) watchStartupSignals(sig chan os.Signal, serving <-chan struct{}) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var held os.Signal
+		requeue := func(s os.Signal) {
+			select {
+			case sig <- s:
+			default: // a newer signal already waits; it carries the same intent
+			}
+		}
+		for {
+			select {
+			case <-serving:
+				if held != nil {
+					requeue(held)
+				}
+				return
+			case s := <-sig:
+				if isReloadSignal(s) {
+					held = s
+					continue
+				}
+				d.log.Info("stop signal during startup, cancelling", "signal", s.String())
+				d.cancel()
+				requeue(s)
+				return
+			}
+		}
+	}()
+	return done
 }
 
 // lockName is the single-instance lock file name for this life.
@@ -645,8 +707,12 @@ func (d *Daemon) startStateAPI() *stateAPISurface {
 	srv.SetLogger(func(format string, args ...any) {
 		d.log.Warn("stateapi server error", "detail", fmt.Sprintf(format, args...))
 	})
-	// One middleware in front of every route; the §13.7 handlers and DTOs
-	// stay untouched behind it.
+	// Mount the Streamable HTTP MCP surface behind the same loopback Host
+	// check and per-start bearer token so /api/v1/* and /mcp share one auth
+	// boundary and one per-store router in multiplexed daemons.
+	srv.SetMCPHandler(d.MCPServer(mcp.Options{Version: d.opts.Version}).HTTPHandler())
+	// One middleware in front of every route; the §13.7 handlers, parity
+	// routes, and /mcp stay untouched behind it.
 	srv.Wrap(httpstate.BearerAuth(token, loopbackHost(ln.Addr())))
 
 	descriptorPath := StateAPIPath(d.opts.StateDir, cfg)

@@ -443,6 +443,16 @@ func queryService(ctx context.Context, e sysEnv, manager, root string, query boo
 	return st
 }
 
+// serviceStatusInfo is the machine-readable form of `lambe service status --json`.
+type serviceStatusInfo struct {
+	Manager   string `json:"manager"`
+	Unit      string `json:"unit"`
+	Installed bool   `json:"installed"`
+	Queried   bool   `json:"queried"`
+	Running   bool   `json:"running"`
+	Detail    string `json:"detail"`
+}
+
 // runService dispatches `lambe service install|status|uninstall`.
 func runService(args []string, e sysEnv, out io.Writer) error {
 	if len(args) == 0 || (args[0] != "install" && args[0] != "status" && args[0] != "uninstall") {
@@ -457,11 +467,15 @@ func runService(args []string, e sysEnv, out io.Writer) error {
 	force := fs.Bool("force", false, "replace a different existing unit or service (install)")
 	extraPath := fs.String("path", "", "extra directories appended to the service's PATH (install)")
 	label := fs.String("label", "", "launchd label / systemd unit name / Windows service name instead of "+launchdLabel+" / lambe (isolated installs)")
+	asJSON := fs.Bool("json", false, "print service status as JSON (status)")
 	if err := parseFlags(fs, args[1:]); err != nil {
 		return err
 	}
 	if err := noArgs(fs); err != nil {
 		return err
+	}
+	if *asJSON && args[0] != "status" {
+		return usageError{errors.New("--json is only supported on `lambe service status`")}
 	}
 	if *label != "" && !labelPattern.MatchString(*label) {
 		return usageError{fmt.Errorf("invalid --label %q: use letters, digits, '.', '_' and '-'", *label)}
@@ -482,7 +496,20 @@ func runService(args []string, e sysEnv, out io.Writer) error {
 		return serviceInstall(ctx, e, out, mgr, *root, *configFile, *extraPath, *dryRun, *noStart || !live, *force)
 	case "status":
 		st := queryService(ctx, e, mgr, *root, live)
-		say(out, "manager: %s\nunit:    %s\nstatus:  %s\n", st.Manager, st.Path, st.Detail)
+		if *asJSON {
+			if err := writeJSONOut(out, serviceStatusInfo{
+				Manager:   st.Manager,
+				Unit:      st.Path,
+				Installed: st.Installed,
+				Queried:   st.Queried,
+				Running:   st.Running,
+				Detail:    st.Detail,
+			}); err != nil {
+				return err
+			}
+		} else {
+			say(out, "manager: %s\nunit:    %s\nstatus:  %s\n", st.Manager, st.Path, st.Detail)
+		}
 		if !st.Installed || (st.Queried && !st.Running) {
 			return errors.New("lambe service is not running; run `lambe service install`")
 		}

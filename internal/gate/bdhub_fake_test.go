@@ -223,3 +223,17 @@ func TestBdHubEnsureNeedsHumanStatus(t *testing.T) {
 		t.Fatal("bd failure not reported")
 	}
 }
+
+// TestBdHubCommentSucceedsWhenDescendantHoldsPipes pins that a committed bd
+// write is not reported as failed when bd exits zero but a descendant (a
+// hook or server it started) keeps the output pipes open past WaitDelay.
+func TestBdHubCommentSucceedsWhenDescendantHoldsPipes(t *testing.T) {
+	hub, calls := newFakeBdHub(t, `sleep 5 &
+exit 0`)
+	if err := hub.Comment(t.Context(), "bd-1", "red gate"); err != nil {
+		t.Fatalf("Comment() error = %v, want nil: bd exited zero", err)
+	}
+	if got := calls(); len(got) != 1 {
+		t.Fatalf("bd calls = %q, want exactly one", got)
+	}
+}

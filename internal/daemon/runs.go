@@ -322,9 +322,15 @@ func (r *RunRegistry) emit(handle, agent string, state mcp.RunState) {
 // them in order, each with its own timeout, and failures are logged, never
 // propagated. A full queue drops the effect rather than slowing the loop.
 func (r *RunRegistry) effect(what, handle string, do func(context.Context) error) {
+	r.enqueue(what, handle, false, do)
+}
+
+// enqueue is effect with an override: a forced effect is queued even when the
+// queue is full, for the shutdown clear whose loss would strand every badge.
+func (r *RunRegistry) enqueue(what, handle string, force bool, do func(context.Context) error) {
 	r.mu.Lock()
 	log := r.log
-	if len(r.effects) >= maxEffects {
+	if len(r.effects) >= maxEffects && !force {
 		r.mu.Unlock()
 		log.Warn("rex surface: queue full, dropped "+what, "run", handle)
 		return
@@ -386,7 +392,7 @@ func (r *RunRegistry) ClearSurface() {
 		return
 	}
 	done := make(chan struct{})
-	r.effect("clear", "", func(ctx context.Context) error {
+	r.enqueue("clear", "", true, func(ctx context.Context) error {
 		defer close(done)
 		return adapter.Handle(ctx, rex.RunClearedEvent{})
 	})

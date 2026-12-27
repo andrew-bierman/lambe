@@ -13,6 +13,15 @@ import (
 	"github.com/andrew-bierman/lambe/internal/tracker"
 )
 
+// Sentinel errors for typed run-control outcomes across MCP, HTTP, and CLI.
+var (
+	// ErrUnknownRun reports a handle not present in the run registry.
+	ErrUnknownRun = errors.New("unknown run")
+	// ErrRunControlRefused reports a valid handle whose spawn or cancel was
+	// refused by policy or ownership (closed issue, loop-owned run, missing PGID).
+	ErrRunControlRefused = errors.New("run control refused")
+)
+
 // cancelGrace bounds the kill ladder a Control cancel may run against a
 // live run's process group.
 const cancelGrace = 10 * time.Second
@@ -89,7 +98,7 @@ func (a *ControlAdapter) SpawnRun(ctx context.Context, spec mcp.RunSpec) (mcp.Ru
 		}
 	}
 	if issue.Status == tracker.StatusClosed {
-		return mcp.RunHandle{}, fmt.Errorf("issue %s is closed; reopen it before starting a run", issue.ID)
+		return mcp.RunHandle{}, fmt.Errorf("%w: issue %s is closed; reopen it before starting a run", ErrRunControlRefused, issue.ID)
 	}
 	a.Registry.Register(issue.ID, "issues", spec.Prompt, spec.Workspace, runDepth)
 	return mcp.NewRunHandle(issue.ID), nil
@@ -99,7 +108,7 @@ func (a *ControlAdapter) SpawnRun(ctx context.Context, spec mcp.RunSpec) (mcp.Ru
 func (a *ControlAdapter) RunStatus(_ context.Context, handle mcp.RunHandle) (mcp.RunStatus, error) {
 	run, ok := a.Registry.Lookup(handle.String())
 	if !ok {
-		return mcp.RunStatus{}, fmt.Errorf("unknown run %q", handle.String())
+		return mcp.RunStatus{}, fmt.Errorf("%w %q", ErrUnknownRun, handle.String())
 	}
 	return mcp.RunStatus{
 		IssueID:     run.IssueID,
@@ -118,7 +127,7 @@ func (a *ControlAdapter) RunStatus(_ context.Context, handle mcp.RunHandle) (mcp
 func (a *ControlAdapter) RunOutput(_ context.Context, handle mcp.RunHandle) (mcp.RunOutput, error) {
 	run, ok := a.Registry.Lookup(handle.String())
 	if !ok {
-		return mcp.RunOutput{}, fmt.Errorf("unknown run %q", handle.String())
+		return mcp.RunOutput{}, fmt.Errorf("%w %q", ErrUnknownRun, handle.String())
 	}
 	return mcp.RunOutput{Tail: run.Tail}, nil
 }
@@ -129,16 +138,16 @@ func (a *ControlAdapter) RunOutput(_ context.Context, handle mcp.RunHandle) (mcp
 func (a *ControlAdapter) CancelRun(_ context.Context, handle mcp.RunHandle) (mcp.CancelResult, error) {
 	run, ok := a.Registry.Lookup(handle.String())
 	if !ok {
-		return mcp.CancelResult{}, fmt.Errorf("unknown run %q", handle.String())
+		return mcp.CancelResult{}, fmt.Errorf("%w %q", ErrUnknownRun, handle.String())
 	}
 	if !runLive(run.State) {
 		return mcp.CancelResult{State: run.State, Outcome: run.Outcome}, nil
 	}
 	if run.PGID <= 0 && !run.ProjectionOnly {
-		return mcp.CancelResult{}, fmt.Errorf("run %q was not canceled: no agent process is recorded here, and a daemon can still run its issue; change its tracker state to stop it", handle.String())
+		return mcp.CancelResult{}, fmt.Errorf("%w: run %q was not canceled: no agent process is recorded here, and a daemon can still run its issue; change its tracker state to stop it", ErrRunControlRefused, handle.String())
 	}
 	if run.ProjectionOnly {
-		return mcp.CancelResult{}, fmt.Errorf("run %q is owned by the supervisor; change its tracker state to stop it", handle.String())
+		return mcp.CancelResult{}, fmt.Errorf("%w: run %q is owned by the supervisor; change its tracker state to stop it", ErrRunControlRefused, handle.String())
 	}
 	if err := a.Registry.TerminateGroup(handle.String(), cancelGrace); err != nil {
 		log := a.Log

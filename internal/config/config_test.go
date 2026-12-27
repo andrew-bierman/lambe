@@ -472,6 +472,11 @@ func TestStateAPIAddrValidationTable(t *testing.T) {
 		{"all interfaces", "0.0.0.0:8080", false},
 		{"missing port", "127.0.0.1", false},
 		{"hostname", "dashboard.internal:8080", false},
+		{"port out of range", "127.0.0.1:65536", false},
+		{"non-numeric port", "127.0.0.1:http", false},
+		{"empty port", "127.0.0.1:", false},
+		{"negative port", "127.0.0.1:-1", false},
+		{"highest port", "127.0.0.1:65535", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			file := writeTemp(t, "stateapi:\n  enable: true\n  addr: "+strconv.Quote(tt.addr)+"\n")
@@ -794,5 +799,30 @@ func TestLoadRejectsAnOversizedConfigFile(t *testing.T) {
 	_, err := Load(Options{File: path, Env: []string{}})
 	if err == nil || !strings.Contains(err.Error(), "larger than") {
 		t.Fatalf("err = %v, want an oversized-file error", err)
+	}
+}
+
+func TestHeartbeatTTLValidation(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		yaml    string
+		wantErr string
+	}{
+		{"defaults", "", ""},
+		{"interval below ttl", "supervisor:\n  heartbeat_interval: 30s\n  heartbeat_ttl_second: 60\n", ""},
+		{"interval equals ttl", "supervisor:\n  heartbeat_interval: 60s\n  heartbeat_ttl_second: 60\n", "must be shorter than heartbeat_ttl_second"},
+		{"interval above ttl", "supervisor:\n  heartbeat_interval: 10m\n", "must be shorter than heartbeat_ttl_second"},
+		{"zero ttl", "supervisor:\n  heartbeat_ttl_second: 0\n", "heartbeat_ttl_second must be >= 1"},
+		{"negative ttl", "supervisor:\n  heartbeat_ttl_second: -5\n", "heartbeat_ttl_second must be >= 1"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Load(Options{File: writeTemp(t, tt.yaml), Env: []string{}})
+			switch {
+			case tt.wantErr == "" && err != nil:
+				t.Fatalf("valid config rejected: %v", err)
+			case tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)):
+				t.Fatalf("want error containing %q, got %v", tt.wantErr, err)
+			}
+		})
 	}
 }

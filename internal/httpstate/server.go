@@ -289,14 +289,15 @@ const (
 	shutdownDrain = 3 * time.Second
 )
 
-// Server serves the read-only state HTTP surface on a listener the caller
-// owns. Use New to construct one with defaults; the daemon wires the
-// StateSource and owns the lifecycle via Start/Shutdown.
+// Server serves the HTTP state surface (and optional mounted /mcp endpoint) on
+// a listener the caller owns. Use New to construct one with defaults; the
+// daemon wires the StateSource and owns the lifecycle via Start/Shutdown.
 type Server struct {
-	source StateSource
-	http   *http.Server
-	ln     net.Listener
-	log    func(format string, args ...any)
+	source     StateSource
+	mcpHandler http.Handler
+	http       *http.Server
+	ln         net.Listener
+	log        func(format string, args ...any)
 	// bodyTimeout and drain are requestBodyTimeout and shutdownDrain, except
 	// in tests.
 	bodyTimeout time.Duration
@@ -313,12 +314,18 @@ func New(source StateSource, ln net.Listener) *Server {
 	mux.HandleFunc("GET /api/v1/status", s.handleStatus)
 	mux.HandleFunc("GET /api/v1/queue", s.handleQueue)
 	mux.HandleFunc("GET /api/v1/history", s.handleHistory)
+	mux.HandleFunc("GET /api/v1/config", s.handleConfig)
+	mux.HandleFunc("GET /api/v1/claims", s.handleClaims)
 	mux.HandleFunc("GET /api/v1/{issue}", s.handleIssue)
 	mux.HandleFunc("POST /api/v1/refresh", s.handleRefresh)
 	mux.HandleFunc("POST /api/v1/enqueue", s.handleEnqueue)
-	// GET on a POST-only route would otherwise match the issue wildcard.
+	mux.HandleFunc("POST /api/v1/claims/release", s.handleClaimRelease)
+	mux.HandleFunc("POST /api/v1/runs/spawn", s.handleRunSpawn)
+	mux.HandleFunc("POST /api/v1/runs/cancel", s.handleRunCancel)
+	// GET on a POST-only single-segment route would otherwise match {issue}.
 	mux.HandleFunc("GET /api/v1/refresh", s.jsonNotFound)
 	mux.HandleFunc("GET /api/v1/enqueue", s.jsonNotFound)
+	mux.HandleFunc("/mcp", s.handleMCP)
 	mux.HandleFunc("/", s.jsonNotFound)
 	s.http = &http.Server{
 		Handler:           s.canonicalPaths(mux),
@@ -326,6 +333,11 @@ func New(source StateSource, ln net.Listener) *Server {
 	}
 	return s
 }
+
+// SetMCPHandler mounts an optional HTTP MCP handler at /mcp behind any
+// middleware installed with Wrap (including BearerAuth). When unset, /mcp
+// answers with the standard 404 JSON envelope. It must be called before Start.
+func (s *Server) SetMCPHandler(h http.Handler) { s.mcpHandler = h }
 
 // canonicalPaths answers 404 for a path http.ServeMux would redirect, such as
 // one with a doubled slash: the contract has no redirects, and clients must
@@ -524,14 +536,18 @@ func NewStatusResponse(snap Snapshot, queue Queue, id Daemon, now time.Time) Sta
 // handleQueue serves the cached readiness projection; it never touches the
 // tracker, so repeated calls cost one cache read.
 func (s *Server) handleQueue(w http.ResponseWriter, _ *http.Request) {
-	queue := s.source.Queue()
-	resp := QueueResponse{
+	writeJSON(w, http.StatusOK, NewQueueResponse(s.source.Queue(), s.source.Identity()))
+}
+
+// NewQueueResponse converts a readiness queue and daemon identity to the
+// GET /api/v1/queue wire DTO so HTTP, CLI, and MCP share one conversion.
+func NewQueueResponse(queue Queue, id Daemon) QueueResponse {
+	return QueueResponse{
 		SchemaVersion: SchemaVersion,
-		Daemon:        daemonDTO(s.source.Identity()),
+		Daemon:        daemonDTO(id),
 		AsOf:          formatTime(queue.AsOf),
 		Rows:          queueRowsDTO(queue.Rows),
 	}
-	writeJSON(w, http.StatusOK, resp)
 }
 
 func queueRowsDTO(rows []QueueRow) []QueueRowDTO {
@@ -553,10 +569,15 @@ func queueRowsDTO(rows []QueueRow) []QueueRowDTO {
 
 // handleHistory serves the merged terminal-and-archived runs.
 func (s *Server) handleHistory(w http.ResponseWriter, _ *http.Request) {
-	history := s.source.History()
+	writeJSON(w, http.StatusOK, NewHistoryResponse(s.source.History(), s.source.Identity()))
+}
+
+// NewHistoryResponse converts a grouped history read and daemon identity to
+// the GET /api/v1/history wire DTO so HTTP, CLI, and MCP share one conversion.
+func NewHistoryResponse(history History, id Daemon) HistoryResponse {
 	resp := HistoryResponse{
 		SchemaVersion: SchemaVersion,
-		Daemon:        daemonDTO(s.source.Identity()),
+		Daemon:        daemonDTO(id),
 		AsOf:          formatTime(history.AsOf),
 		Runs:          make([]HistoryRunDTO, 0, len(history.Runs)),
 	}
@@ -582,7 +603,7 @@ func (s *Server) handleHistory(w http.ResponseWriter, _ *http.Request) {
 		}
 		resp.Runs = append(resp.Runs, hr)
 	}
-	writeJSON(w, http.StatusOK, resp)
+	return resp
 }
 
 func (s *Server) handleIssue(w http.ResponseWriter, r *http.Request) {
@@ -604,16 +625,22 @@ func (s *Server) handleIssue(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	writeJSON(w, http.StatusOK, NewIssueResponse(id, st, s.source.Identity(), time.Now()))
+}
+
+// NewIssueResponse converts one issue's state and daemon identity to the
+// GET /api/v1/{issue} wire DTO so HTTP, CLI, and MCP share one conversion.
+func NewIssueResponse(id string, st IssueState, daemonID Daemon, now time.Time) IssueResponse {
 	tail, truncated := boundTail(st.Tail)
-	writeJSON(w, http.StatusOK, IssueResponse{
+	return IssueResponse{
 		SchemaVersion:     SchemaVersion,
-		Daemon:            daemonDTO(s.source.Identity()),
+		Daemon:            daemonDTO(daemonID),
 		Issue:             cmp.Or(st.ID, id),
 		Identifier:        st.Identifier,
 		State:             st.State,
 		Attempt:           st.Attempt,
 		Session:           st.Session,
-		LastEventAge:      formatAge(st.LastEvent, time.Now()),
+		LastEventAge:      formatAge(st.LastEvent, now),
 		LastEventAt:       formatTime(st.LastEvent),
 		Summary:           st.Summary,
 		Phase:             st.Phase,
@@ -630,7 +657,7 @@ func (s *Server) handleIssue(w http.ResponseWriter, r *http.Request) {
 		LastActivityAt:    formatTime(st.LastActivity),
 		Stalled:           st.Stalled,
 		StallAfterSeconds: int(st.StallAfter.Seconds()),
-	})
+	}
 }
 
 func (s *Server) handleRefresh(w http.ResponseWriter, _ *http.Request) {
@@ -649,11 +676,18 @@ func (s *Server) handleRefresh(w http.ResponseWriter, _ *http.Request) {
 // is exactly one non-empty segment under /api/v1/; an escaped slash is part of
 // the segment.
 func allowedMethods(escapedPath string) string {
-	segment, ok := strings.CutPrefix(escapedPath, "/api/v1/")
-	if !ok || segment == "" || segment == "." || segment == ".." || strings.Contains(segment, "/") {
+	rest, ok := strings.CutPrefix(escapedPath, "/api/v1/")
+	if !ok || rest == "" || rest == "." || rest == ".." {
 		return ""
 	}
-	if name, err := url.PathUnescape(segment); err == nil && (name == "refresh" || name == "enqueue") {
+	switch rest {
+	case "claims/release", "runs/spawn", "runs/cancel":
+		return http.MethodPost
+	}
+	if strings.Contains(rest, "/") {
+		return ""
+	}
+	if name, err := url.PathUnescape(rest); err == nil && (name == "refresh" || name == "enqueue") {
 		return http.MethodPost
 	}
 	return http.MethodGet + ", " + http.MethodHead

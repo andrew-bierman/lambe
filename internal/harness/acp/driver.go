@@ -233,7 +233,7 @@ func (d *Driver) start(ctx context.Context) error {
 	d.mu.Lock()
 	old := d.client
 	if old != nil {
-		if !old.ended() {
+		if !old.ended() && !old.killed.Load() {
 			d.mu.Unlock()
 			return nil
 		}
@@ -677,7 +677,13 @@ func (d *Driver) handlePermissionDenied(toolTitle string) {
 // cancelled ends a run whose context is done: the kill ladder runs in the
 // background and the run fails as retryable.
 func (d *Driver) cancelled(ctx context.Context, client *client) (harness.Outcome, error) {
-	go d.kill(client, "run context cancelled") //nolint:gosec // G118: deliberate; the kill ladder must outlive the cancelled run context.
+	// Claim the kill before returning so a Run that follows at once sees the
+	// client as dying and starts a fresh process instead of reusing it.
+	if client.killed.CompareAndSwap(false, true) {
+		d.stopWatchdog()
+		resultCh := d.currentResult()
+		go d.runKill(client, "run context cancelled", resultCh) //nolint:gosec // G118: deliberate; the kill ladder must outlive the cancelled run context.
+	}
 	return harness.Outcome{
 		Kind:            harness.OutcomeFailed,
 		Retryable:       true,
@@ -1042,9 +1048,26 @@ func (d *Driver) onExpiry(reason proc.ExpiryReason) {
 // kill delivers the retryable watchdog-kill outcome, then runs the group
 // kill ladder. Idempotent per driver once closed.
 func (d *Driver) kill(client *client, reason string) {
+	if !client.killed.CompareAndSwap(false, true) {
+		return
+	}
 	d.stopWatchdog()
+	d.runKill(client, reason, d.currentResult())
+}
+
+// currentResult returns the active run's result channel.
+func (d *Driver) currentResult() chan harness.Outcome {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.result
+}
+
+// runKill delivers the outcome to the run that was active when the kill was
+// claimed, so a later run on a fresh process never receives it, then runs
+// the ladder. The caller has claimed client.killed.
+func (d *Driver) runKill(client *client, reason string, resultCh chan<- harness.Outcome) {
 	d.log.Warn("killing acp agent process group", "reason", reason)
-	d.deliverResult(harness.Outcome{
+	harness.DeliverResult(resultCh, harness.Outcome{
 		Kind:            harness.OutcomeWatchdogKilled,
 		Retryable:       true,
 		AttemptConsumed: true,

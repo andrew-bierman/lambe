@@ -379,3 +379,195 @@ type ErrorResponse struct {
 	// Message is a human-readable explanation.
 	Message string `json:"message"`
 }
+
+// ConfigTrackerDTO describes one configured task store without secrets.
+type ConfigTrackerDTO struct {
+	// Name is the tracker's configured identifier.
+	Name string `json:"name"`
+	// Type is the tracker kind ("hub", "repo", or "command").
+	Type string `json:"type"`
+	// Path is the tracker's local directory.
+	Path string `json:"path,omitempty"`
+	// FormulaDir is the resolved formulas directory, when known.
+	FormulaDir string `json:"formula_dir,omitempty"`
+	// WorkflowPath is the store's dedicated WORKFLOW.md, when set.
+	WorkflowPath string `json:"workflow_path,omitempty"`
+}
+
+// ConfigWorkflowDTO describes one configured named workflow route.
+type ConfigWorkflowDTO struct {
+	// Name is the human-facing workflow name.
+	Name string `json:"name"`
+	// Label is the tracker routing label for this workflow.
+	Label string `json:"label"`
+	// Path is the WORKFLOW.md path for this route.
+	Path string `json:"path"`
+	// GateDir is the workflow's completion-gate directory, when set.
+	GateDir string `json:"gate_dir,omitempty"`
+	// Harness is the workflow's harness override, when set.
+	Harness string `json:"harness,omitempty"`
+}
+
+// ConfigHostDTO describes one configured remote worker or query host.
+type ConfigHostDTO struct {
+	// Name is the configured host name.
+	Name string `json:"name"`
+	// Transport is the remote transport ("ssh" or "rex").
+	Transport string `json:"transport"`
+	// Target is the transport target address or identifier.
+	Target string `json:"target"`
+	// Capabilities lists the host's advertised placement capabilities.
+	Capabilities []string `json:"capabilities,omitempty"`
+	// MaxConcurrent is the host's concurrency cap, when configured.
+	MaxConcurrent int `json:"max_concurrent,omitempty"`
+	// StateDirs lists the host's configured remote state directories.
+	StateDirs []string `json:"state_dirs,omitempty"`
+}
+
+// ConfigSummaryDTO is the non-secret runtime configuration view shared by
+// GET /api/v1/config, lambe config show --json, and the lambe_config MCP tool.
+// Credentials and raw environment maps are deliberately excluded.
+type ConfigSummaryDTO struct {
+	// Machine is the resolved dispatch identity.
+	Machine string `json:"machine,omitempty"`
+	// Actor is the resolved tracker claim identity.
+	Actor string `json:"actor,omitempty"`
+	// Harness is the configured default agent harness or profile name.
+	Harness string `json:"harness,omitempty"`
+	// WorkflowPath is the resolved default WORKFLOW.md path.
+	WorkflowPath string `json:"workflow_path,omitempty"`
+	// WorkspaceRoot is the configured per-issue workspace root, when set.
+	WorkspaceRoot string `json:"workspace_root,omitempty"`
+	// Labels lists the top-level dispatch lane labels, when configured.
+	Labels []string `json:"labels,omitempty"`
+	// StateAPIEnable reports whether the local HTTP state API is enabled.
+	StateAPIEnable bool `json:"stateapi_enable"`
+	// StateAPIAddr is the configured loopback bind address.
+	StateAPIAddr string `json:"stateapi_addr,omitempty"`
+	// MultiplexEnable reports whether multi-store multiplexing is active.
+	MultiplexEnable bool `json:"multiplex_enable"`
+	// RexEnable reports whether daemon-side Rex integration is enabled.
+	RexEnable bool `json:"rex_enable"`
+	// TickSeconds is the supervisor tick interval in seconds.
+	TickSeconds int `json:"tick_seconds,omitempty"`
+	// AttemptCap is the configured maximum attempts per issue.
+	AttemptCap int `json:"attempt_cap,omitempty"`
+	// StallAfterSeconds is the configured stall threshold in seconds.
+	StallAfterSeconds int `json:"stall_after_seconds,omitempty"`
+	// Trackers lists the configured task stores; empty ([]), never null.
+	Trackers []ConfigTrackerDTO `json:"trackers"`
+	// Workflows lists the configured named workflows; empty ([]), never null.
+	Workflows []ConfigWorkflowDTO `json:"workflows"`
+	// Hosts lists configured remote hosts, when any.
+	Hosts []ConfigHostDTO `json:"hosts,omitempty"`
+}
+
+// ConfigResponse is the DTO for GET /api/v1/config.
+type ConfigResponse struct {
+	// SchemaVersion is the version of this wire schema.
+	SchemaVersion int `json:"schema_version"`
+	// Daemon identifies the serving daemon.
+	Daemon DaemonDTO `json:"daemon"`
+	// Config is the non-secret runtime configuration summary.
+	Config ConfigSummaryDTO `json:"config"`
+}
+
+// OrphanClaimDTO describes one orphaned claim held in the tracker without
+// live continuation state.
+type OrphanClaimDTO struct {
+	// Issue is the claimed issue identifier.
+	Issue string `json:"issue"`
+	// Owner is the actor recorded as holding the claim.
+	Owner string `json:"owner,omitempty"`
+	// Workspace is the issue's recorded workspace directory, when known.
+	Workspace string `json:"workspace,omitempty"`
+	// WorkspacePresent reports whether Workspace currently exists on disk.
+	WorkspacePresent bool `json:"workspace_present"`
+	// Since is when the claim was marked blocked, RFC 3339 UTC.
+	Since string `json:"since,omitempty"`
+	// AgeSeconds is whole seconds elapsed since Since, when Since is known.
+	AgeSeconds int64 `json:"age_seconds,omitempty"`
+	// Reason explains why the claim is orphaned.
+	Reason string `json:"reason,omitempty"`
+}
+
+// ClaimsResponse is the DTO for GET /api/v1/claims.
+type ClaimsResponse struct {
+	// SchemaVersion is the version of this wire schema.
+	SchemaVersion int `json:"schema_version"`
+	// Daemon identifies the serving daemon.
+	Daemon DaemonDTO `json:"daemon"`
+	// AsOf is when the claims list was read, RFC 3339 UTC.
+	AsOf string `json:"as_of,omitempty"`
+	// Claims lists orphaned claims oldest first; empty ([]), never null.
+	Claims []OrphanClaimDTO `json:"claims"`
+}
+
+// ClaimReleaseRequest is the request body for POST /api/v1/claims/release.
+type ClaimReleaseRequest struct {
+	// Issue is the issue identifier whose claim should be released.
+	Issue string `json:"issue"`
+	// Force releases without checking the orphan record, workspace, or agent.
+	Force bool `json:"force,omitempty"`
+}
+
+// ClaimReleaseResponse is the DTO for POST /api/v1/claims/release.
+type ClaimReleaseResponse struct {
+	// SchemaVersion is the version of this wire schema.
+	SchemaVersion int `json:"schema_version"`
+	// Daemon identifies the serving daemon.
+	Daemon DaemonDTO `json:"daemon"`
+	// Issue is the released issue identifier.
+	Issue string `json:"issue"`
+	// Released reports that the claim was released.
+	Released bool `json:"released"`
+	// Forced reports whether safety checks were bypassed.
+	Forced bool `json:"forced,omitempty"`
+}
+
+// RunSpawnRequest is the request body for POST /api/v1/runs/spawn.
+type RunSpawnRequest struct {
+	// IssueID is the tracker issue identifier to register a supervised run for.
+	IssueID string `json:"issue_id"`
+	// Prompt is the initial prompt handed to the spawned agent.
+	Prompt string `json:"prompt,omitempty"`
+	// Workspace is the optional working directory for the run.
+	Workspace string `json:"workspace,omitempty"`
+	// CallerDepth is the non-negative supervision depth of a proxied caller;
+	// the daemon computes run depth as CallerDepth+1 and enforces its ceiling.
+	CallerDepth int `json:"caller_depth,omitempty"`
+}
+
+// RunSpawnResponse is the DTO for POST /api/v1/runs/spawn.
+type RunSpawnResponse struct {
+	// SchemaVersion is the version of this wire schema.
+	SchemaVersion int `json:"schema_version"`
+	// Daemon identifies the serving daemon.
+	Daemon DaemonDTO `json:"daemon"`
+	// Handle identifies the run for status, output, and cancel operations.
+	Handle string `json:"handle"`
+	// IssueID is the tracker issue identifier the run works on.
+	IssueID string `json:"issue_id"`
+	// Status is the run's initial coarse state name.
+	Status string `json:"status"`
+}
+
+// RunCancelRequest is the request body for POST /api/v1/runs/cancel.
+type RunCancelRequest struct {
+	// Handle identifies the supervised run to cancel.
+	Handle string `json:"handle"`
+}
+
+// RunCancelResponse is the DTO for POST /api/v1/runs/cancel.
+type RunCancelResponse struct {
+	// SchemaVersion is the version of this wire schema.
+	SchemaVersion int `json:"schema_version"`
+	// Daemon identifies the serving daemon.
+	Daemon DaemonDTO `json:"daemon"`
+	// Handle echoes the canceled run handle.
+	Handle string `json:"handle"`
+	// State is the run's coarse state after applying the cancel.
+	State string `json:"state"`
+	// Outcome describes the cancel result, when available.
+	Outcome string `json:"outcome,omitempty"`
+}

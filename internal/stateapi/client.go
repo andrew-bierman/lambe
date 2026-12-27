@@ -1,23 +1,28 @@
 // Package stateapi is the Go shared client over the daemon's local HTTP
-// state surface: the §13.7 routes plus the additive queue and history
-// reads, all documented in docs/api/state-api.md. It resolves the
-// per-instance descriptor a daemon publishes under the state dir's live
-// directory by enumerating the files — never by rebuilding any lock-name
-// hash — and serves typed reads over internal/httpstate's DTOs, so no Go
-// consumer duplicates discovery or wire decoding.
+// state surface: the §13.7 routes plus the additive queue, history, config,
+// claims, enqueue, and run-control endpoints documented in
+// docs/api/state-api.md. It resolves the per-instance descriptor a daemon
+// publishes under the state dir's live directory by enumerating the files —
+// never by rebuilding any lock-name hash — and serves typed operations over
+// internal/httpstate's DTOs, so no Go consumer duplicates discovery or wire
+// decoding.
 //
-// The client is read-only: every call is a GET, and the mutating refresh
-// POST is an operator action no client here makes. The hardening is the
-// contract's, shared with the Swift client: the endpoint address must be
-// the literal IPv4 loopback 127.0.0.1 before the bearer token is attached,
-// redirects are refused rather than followed, requests are bounded by a
-// per-attempt timeout with a small retry budget, and the token never
-// appears in logs or error values. Last responses are cached per route for
-// a short TTL outside the call path, so repeated reads — a smoke's or a
-// viewer's — do not multiply daemon or tracker work.
+// Read-only callers use the GET methods (State, Queue, History, Issue, Config,
+// Claims); mutating operator actions (Refresh, Enqueue, ReleaseClaim,
+// SpawnRun, CancelRun) are explicit POST methods that run with a single
+// attempt (never silently retrying a mutation) and invalidate cached GET
+// responses. The hardening is the contract's, shared with the Swift client:
+// the endpoint address must be the literal IPv4 loopback 127.0.0.1 before the
+// bearer token is attached, redirects are refused rather than followed,
+// requests are bounded by a per-attempt timeout with a small retry budget on
+// reads, and the token never appears in logs or error values. Last GET
+// responses are cached per route for a short TTL outside the call path, so
+// repeated reads — a smoke's or a viewer's — do not multiply daemon or tracker
+// work.
 package stateapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,6 +34,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -391,8 +397,8 @@ type cacheEntry struct {
 	body []byte
 }
 
-// Client is a typed read-only client for one resolved endpoint. Construct
-// with NewClient; all methods are safe for concurrent use.
+// Client is a typed client for one resolved daemon state API endpoint.
+// Construct with NewClient; all methods are safe for concurrent use.
 type Client struct {
 	endpoint Endpoint
 	http     *http.Client
@@ -402,6 +408,9 @@ type Client struct {
 
 	mu    sync.Mutex
 	cache map[string]cacheEntry
+	// gen counts cache invalidations so a read that began before one cannot
+	// store its now-stale body afterwards.
+	gen uint64
 }
 
 // NewClient builds a client for a validated endpoint. The endpoint must
@@ -530,13 +539,177 @@ func (c *Client) Issue(ctx context.Context, id string) (httpstate.IssueResponse,
 	return out, nil
 }
 
+// Config returns the daemon's non-secret runtime configuration summary.
+func (c *Client) Config(ctx context.Context) (httpstate.ConfigResponse, error) {
+	body, err := c.get(ctx, "config", "config")
+	if err != nil {
+		return httpstate.ConfigResponse{}, err
+	}
+	var out httpstate.ConfigResponse
+	if err := json.Unmarshal(body, &out); err != nil {
+		return httpstate.ConfigResponse{}, &DecodeError{Route: "config", Err: err}
+	}
+	return out, nil
+}
+
+// Claims returns orphaned tracker claims recorded on disk for this daemon.
+func (c *Client) Claims(ctx context.Context) (httpstate.ClaimsResponse, error) {
+	body, err := c.get(ctx, "claims", "claims")
+	if err != nil {
+		return httpstate.ClaimsResponse{}, err
+	}
+	var out httpstate.ClaimsResponse
+	if err := json.Unmarshal(body, &out); err != nil {
+		return httpstate.ClaimsResponse{}, &DecodeError{Route: "claims", Err: err}
+	}
+	return out, nil
+}
+
+// Refresh requests one immediate background supervision cycle on the daemon.
+// It is a mutating operator action; overlapping requests coalesce server-side.
+func (c *Client) Refresh(ctx context.Context) (httpstate.RefreshResponse, error) {
+	body, err := c.post(ctx, "refresh", nil, nil, http.StatusAccepted)
+	if err != nil {
+		return httpstate.RefreshResponse{}, err
+	}
+	c.clearCache()
+	var out httpstate.RefreshResponse
+	if err := json.Unmarshal(body, &out); err != nil {
+		return httpstate.RefreshResponse{}, &DecodeError{Route: "refresh", Err: err}
+	}
+	return out, nil
+}
+
+// Enqueue previews (dry_run true/nil) or applies (dry_run false with
+// idempotencyKey) a workflow assignment on the daemon.
+func (c *Client) Enqueue(ctx context.Context, req httpstate.EnqueueRequest, idempotencyKey string) (httpstate.EnqueueResponse, error) {
+	var headers map[string]string
+	if idempotencyKey != "" {
+		headers = map[string]string{"Idempotency-Key": idempotencyKey}
+	}
+	body, err := c.post(ctx, "enqueue", req, headers, http.StatusOK)
+	if err != nil {
+		return httpstate.EnqueueResponse{}, err
+	}
+	if req.DryRun != nil && !*req.DryRun {
+		c.clearCache()
+	}
+	var out httpstate.EnqueueResponse
+	if err := json.Unmarshal(body, &out); err != nil {
+		return httpstate.EnqueueResponse{}, &DecodeError{Route: "enqueue", Err: err}
+	}
+	return out, nil
+}
+
+// ReleaseClaim explicitly releases one orphaned claim on the daemon.
+func (c *Client) ReleaseClaim(ctx context.Context, req httpstate.ClaimReleaseRequest) (httpstate.ClaimReleaseResponse, error) {
+	body, err := c.post(ctx, "claims/release", req, nil, http.StatusOK)
+	if err != nil {
+		return httpstate.ClaimReleaseResponse{}, err
+	}
+	c.clearCache()
+	var out httpstate.ClaimReleaseResponse
+	if err := json.Unmarshal(body, &out); err != nil {
+		return httpstate.ClaimReleaseResponse{}, &DecodeError{Route: "claims/release", Err: err}
+	}
+	return out, nil
+}
+
+// SpawnRun registers a new supervised run on the daemon and returns immediately.
+func (c *Client) SpawnRun(ctx context.Context, req httpstate.RunSpawnRequest) (httpstate.RunSpawnResponse, error) {
+	body, err := c.post(ctx, "runs/spawn", req, nil, http.StatusAccepted, http.StatusOK)
+	if err != nil {
+		return httpstate.RunSpawnResponse{}, err
+	}
+	c.clearCache()
+	var out httpstate.RunSpawnResponse
+	if err := json.Unmarshal(body, &out); err != nil {
+		return httpstate.RunSpawnResponse{}, &DecodeError{Route: "runs/spawn", Err: err}
+	}
+	return out, nil
+}
+
+// CancelRun requests a best-effort cancel of a supervised run on the daemon.
+func (c *Client) CancelRun(ctx context.Context, req httpstate.RunCancelRequest) (httpstate.RunCancelResponse, error) {
+	body, err := c.post(ctx, "runs/cancel", req, nil, http.StatusOK)
+	if err != nil {
+		return httpstate.RunCancelResponse{}, err
+	}
+	c.clearCache()
+	var out httpstate.RunCancelResponse
+	if err := json.Unmarshal(body, &out); err != nil {
+		return httpstate.RunCancelResponse{}, &DecodeError{Route: "runs/cancel", Err: err}
+	}
+	return out, nil
+}
+
+func (c *Client) clearCache() {
+	c.mu.Lock()
+	clear(c.cache)
+	c.gen++
+	c.mu.Unlock()
+}
+
+// post executes a single authenticated POST request without automatic retries
+// so mutating actions are never silently duplicated.
+func (c *Client) post(ctx context.Context, path string, payload any, headers map[string]string, okStatuses ...int) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var reqBody io.Reader
+	if payload != nil {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return nil, &TransportError{Route: path, Err: err}
+		}
+		reqBody = bytes.NewReader(raw)
+	}
+	endpointURL := "http://" + c.endpoint.Addr + "/api/v1/" + path
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointURL, reqBody)
+	if err != nil {
+		return nil, &TransportError{Route: path, Err: err}
+	}
+	req.Header.Set("Authorization", "Bearer "+c.endpoint.Token)
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, &TransportError{Route: path, Err: err}
+	}
+	accepted := slices.Contains(okStatuses, resp.StatusCode)
+	limit := maxErrorBodyBytes
+	if accepted {
+		limit = maxBodyBytes
+	}
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
+	_ = resp.Body.Close()
+	if readErr != nil {
+		return nil, &TransportError{Route: path, Err: readErr}
+	}
+	if len(body) > limit {
+		return nil, &TransportError{Route: path, Err: fmt.Errorf("%w: %d bytes exceeds %d", ErrBodyTooLarge, len(body), limit)}
+	}
+	if !accepted {
+		var env httpstate.ErrorResponse
+		_ = json.Unmarshal(body, &env)
+		return nil, &StatusError{Code: resp.StatusCode, Envelope: env}
+	}
+	return body, nil
+}
+
 // get serves route from the cache while fresh, otherwise fetches. The
 // cache key and URL path segment are separate so the issue route's
 // escaped path never collides with another issue's cache entry.
 func (c *Client) get(ctx context.Context, cacheKey, path string) ([]byte, error) {
+	var gen uint64
 	if c.ttl > 0 {
 		c.mu.Lock()
 		ent, ok := c.cache[cacheKey]
+		gen = c.gen
 		c.mu.Unlock()
 		if ok && c.now().Sub(ent.at) < c.ttl {
 			return ent.body, nil
@@ -548,7 +721,11 @@ func (c *Client) get(ctx context.Context, cacheKey, path string) ([]byte, error)
 	}
 	if c.ttl > 0 {
 		c.mu.Lock()
-		c.cache[cacheKey] = cacheEntry{at: c.now(), body: body}
+		// A mutation that invalidated the cache while this GET was in flight
+		// may have made body stale; serve it once but do not cache it.
+		if c.gen == gen {
+			c.cache[cacheKey] = cacheEntry{at: c.now(), body: body}
+		}
 		c.mu.Unlock()
 	}
 	return body, nil

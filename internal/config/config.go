@@ -774,6 +774,12 @@ func validate(cfg *Config) []error {
 	if s.HeartbeatInterval <= 0 {
 		errs = append(errs, fmt.Errorf("supervisor.heartbeat_interval must be positive, got %s", s.HeartbeatInterval))
 	}
+	if s.HeartbeatTTLSecond < 1 {
+		errs = append(errs, fmt.Errorf("supervisor.heartbeat_ttl_second must be >= 1, got %d", s.HeartbeatTTLSecond))
+	} else if s.HeartbeatInterval > 0 && s.HeartbeatInterval >= time.Duration(s.HeartbeatTTLSecond)*time.Second {
+		// A lease that lapses before its renewal lets another host reclaim live work.
+		errs = append(errs, fmt.Errorf("supervisor.heartbeat_interval (%s) must be shorter than heartbeat_ttl_second (%ds)", s.HeartbeatInterval, s.HeartbeatTTLSecond))
+	}
 	if s.OrphanClaimTTL < 0 {
 		errs = append(errs, fmt.Errorf("supervisor.orphan_claim_ttl must not be negative, got %s", s.OrphanClaimTTL))
 	}
@@ -837,12 +843,17 @@ func validate(cfg *Config) []error {
 // and the middleware's strict Host check both pin the bound host to this
 // one literal.
 func validateLoopbackAddr(addr string) error {
-	host, _, err := net.SplitHostPort(addr)
+	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return fmt.Errorf("must be host:port, got %q", addr)
 	}
 	if host != "127.0.0.1" {
 		return fmt.Errorf("must be the loopback IP address 127.0.0.1, got %q", host)
+	}
+	// Reject here, at load, what the listener would only refuse at bind time,
+	// when the daemon logs a warning and runs without its state surface.
+	if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+		return fmt.Errorf("port must be a number from 0 to 65535, got %q", port)
 	}
 	return nil
 }
