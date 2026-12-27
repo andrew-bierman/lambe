@@ -11,10 +11,10 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/andrew-bierman/lambe/internal/daemon"
+	"github.com/andrew-bierman/lambe/internal/httpstate"
 )
 
-const claimsUsage = "usage: lambe claims list [--config FILE] [--store NAME] | lambe claims release [--config FILE] [--store NAME] [--force] ISSUE"
+const claimsUsage = "usage: lambe claims list [--config FILE] [--store NAME] [--json] | lambe claims release [--config FILE] [--store NAME] [--force] [--json] ISSUE"
 
 // runClaims implements `lambe claims list|release`: the operator's view of
 // orphaned claims and the only path that ever releases one.
@@ -27,53 +27,54 @@ func runClaims(args []string, out io.Writer) error {
 	configFile := fs.String("config", "", configFlagHelp)
 	store := storeFlag(fs)
 	force := fs.Bool("force", false, "release without checking workspace and agent (release only)")
+	asJSON := fs.Bool("json", false, "print JSON")
 	if err := parseFlags(fs, args[1:]); err != nil {
 		return err
 	}
 	if (sub == "list" && fs.NArg() != 0) || (sub == "release" && fs.NArg() != 1) || (sub == "list" && *force) {
 		return usageError{errors.New(claimsUsage)}
 	}
-	cfg, _, err := loadConfig(*configFile)
+	svc, err := openOps(*configFile, *store, true)
 	if err != nil {
 		return err
 	}
-	if cfg, err = requireStore(cfg, *store); err != nil {
-		return err
-	}
-	if err := requireLocalTracker(cfg); err != nil {
-		return err
-	}
-	_, actor := hostIdentity(cfg)
-	local, err := daemon.OpenTracker(cfg.Trackers[0], "", actor)
-	if err != nil {
-		return fmt.Errorf("open tracker %s: %w", cfg.Trackers[0].Name, err)
-	}
-	stateDir := daemon.DefaultStateDir()
+	defer svc.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	if sub == "release" {
-		if err := daemon.ReleaseOrphanClaim(ctx, local, stateDir, cfg, fs.Arg(0), *force); err != nil {
+		resp, err := svc.ReleaseClaim(ctx, httpstate.ClaimReleaseRequest{
+			Issue: fs.Arg(0),
+			Force: *force,
+		})
+		if err != nil {
 			return err
 		}
-		_, err := fmt.Fprintf(out, "released %s\n", fs.Arg(0))
+		if *asJSON {
+			return writeJSONOut(out, resp)
+		}
+		_, err = fmt.Fprintf(out, "released %s\n", resp.Issue)
 		return err
 	}
-	claims, err := daemon.ListOrphanClaims(ctx, local, stateDir, cfg)
+	resp, err := svc.Claims(ctx)
 	if err != nil {
 		return err
 	}
-	if len(claims) == 0 {
+	if *asJSON {
+		return writeJSONOut(out, resp)
+	}
+	if len(resp.Claims) == 0 {
 		_, err := fmt.Fprintln(out, "no orphaned claims")
 		return err
 	}
 	tw := tabwriter.NewWriter(out, 2, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "ISSUE\tAGE\tOWNER\tWORKSPACE\tREASON")
-	for _, c := range claims {
+	for _, c := range resp.Claims {
 		ws := "absent"
 		if c.WorkspacePresent {
 			ws = "present"
 		}
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", c.Issue, time.Since(c.Since).Truncate(time.Minute), c.Owner, ws, c.Reason)
+		age := (time.Duration(c.AgeSeconds) * time.Second).Truncate(time.Minute)
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", c.Issue, age, c.Owner, ws, c.Reason)
 	}
 	return tw.Flush()
 }

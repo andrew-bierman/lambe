@@ -43,6 +43,10 @@ func ListOrphanClaims(ctx context.Context, tr tracker.Tracker, stateDir string, 
 	return out, nil
 }
 
+// ErrClaimReleaseRefused reports an orphaned-claim release blocked by safety
+// checks or claim ownership.
+var ErrClaimReleaseRefused = errors.New("claim release refused")
+
 // ReleaseOrphanClaim gives one orphaned claim back to the open pool. It is
 // the only way lambe ever releases such a claim, and only on explicit
 // operator request. Unless force is set it refuses when the issue is not a
@@ -63,17 +67,17 @@ func ReleaseOrphanClaim(ctx context.Context, tr tracker.Tracker, stateDir string
 		}
 		switch {
 		case c == nil:
-			return fmt.Errorf("%s is not a recorded orphaned claim (see `lambe claims list`); use --force to release any claim held by this actor", issue)
+			return fmt.Errorf("%w: %s is not a recorded orphaned claim (see `lambe claims list`); use --force to release any claim held by this actor", ErrClaimReleaseRefused, issue)
 		case c.WorkspacePresent:
-			return fmt.Errorf("%s still has a workspace at %s; inspect it, or use --force", issue, c.Workspace)
+			return fmt.Errorf("%w: %s still has a workspace at %s; inspect it, or use --force", ErrClaimReleaseRefused, issue, c.Workspace)
 		}
 		if gone, why := symphony.AgentGone(ctx, tr, issue); !gone {
-			return fmt.Errorf("%s: %s; stop that agent first, or use --force", issue, why)
+			return fmt.Errorf("%w: %s: %s; stop that agent first, or use --force", ErrClaimReleaseRefused, issue, why)
 		}
 	}
 	if err := tr.Release(ctx, issue); err != nil {
 		if errors.Is(err, tracker.ErrNotOwner) {
-			return fmt.Errorf("%s is not claimed by this actor: %w", issue, err)
+			return fmt.Errorf("%w: %s is not claimed by this actor: %w", ErrClaimReleaseRefused, issue, err)
 		}
 		return fmt.Errorf("release %s: %w", issue, err)
 	}

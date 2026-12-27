@@ -14,27 +14,40 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"text/template"
 	"time"
+
+	kservice "github.com/kardianos/service"
 
 	"github.com/andrew-bierman/lambe/internal/config"
 	"github.com/andrew-bierman/lambe/internal/daemon"
 )
 
 const (
-	launchdLabel = "com.lambe.daemon"
-	systemdUnit  = "lambe.service"
+	launchdLabel       = "com.lambe.daemon"
+	systemdUnit        = "lambe.service"
+	windowsServiceName = "lambe"
 )
 
+// nopServiceProgram satisfies kardianos/service.Interface for management
+// operations (Install, Uninstall, Start, Stop, Status) that never call Run.
+type nopServiceProgram struct{}
+
+func (nopServiceProgram) Start(kservice.Service) error { return nil }
+func (nopServiceProgram) Stop(kservice.Service) error  { return nil }
+
 // sysEnv is the slice of the host that service management touches. Tests
-// swap Run for a fake so no real launchctl or systemctl ever executes.
+// swap Run (and OpenService for Windows) for fakes so no real launchctl,
+// systemctl, or Windows SCM calls ever execute.
 type sysEnv struct {
 	GOOS string
 	Home string
 	UID  int
 	// Label overrides the launchd label / systemd unit name (without
-	// ".service"), so an isolated unit never collides with the real one.
+	// ".service") / Windows service name, so an isolated unit never collides
+	// with the real one.
 	Label string
 	// StopWait bounds how long install and uninstall wait for launchd to finish
 	// stopping the job (its kill ladder takes up to the unit's ExitTimeOut).
@@ -42,6 +55,9 @@ type sysEnv struct {
 	StopWait time.Duration
 	// Run executes a command and returns its combined output.
 	Run func(ctx context.Context, name string, args ...string) (string, error)
+	// OpenService opens a kardianos/service handle for Windows SCM operations.
+	// Nil defaults to kardianos/service on Windows hosts.
+	OpenService func(cfg *kservice.Config) (kservice.Service, error)
 }
 
 func hostEnv() sysEnv {
@@ -74,42 +90,64 @@ func ignoreHeldPipe(err error) error {
 
 var labelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
-// unitName is the launchd label or systemd unit name for manager.
+// unitName is the launchd label, systemd unit name, or Windows service name.
 func (e sysEnv) unitName(manager string) string {
-	if manager == "launchd" {
+	switch manager {
+	case "launchd":
 		if e.Label != "" {
 			return e.Label
 		}
 		return launchdLabel
+	case "windows":
+		if e.Label != "" {
+			return e.Label
+		}
+		return windowsServiceName
+	default:
+		if e.Label != "" {
+			return e.Label + ".service"
+		}
+		return systemdUnit
 	}
-	if e.Label != "" {
-		return e.Label + ".service"
-	}
-	return systemdUnit
 }
 
 // managerFor picks the init system: an explicit override wins, otherwise
 // the host OS decides.
 func (e sysEnv) managerFor(override string) (string, error) {
 	switch override {
-	case "launchd", "systemd":
+	case "launchd", "systemd", "windows":
 		return override, nil
 	case "":
 	default:
-		return "", usageError{fmt.Errorf("unknown service manager %q; choose launchd or systemd", override)}
+		return "", usageError{fmt.Errorf("unknown service manager %q; choose launchd, systemd, or windows", override)}
 	}
 	switch e.GOOS {
 	case "darwin":
 		return "launchd", nil
 	case "linux":
 		return "systemd", nil
+	case "windows":
+		return "windows", nil
 	}
 	return "", fmt.Errorf("no supported service manager on %s", e.GOOS)
+}
+
+func (e sysEnv) openWindowsService(cfg *kservice.Config) (kservice.Service, error) {
+	if e.OpenService != nil {
+		return e.OpenService(cfg)
+	}
+	if runtime.GOOS != "windows" {
+		return nil, errors.New("windows service management requires running on Windows (use --dry-run to preview)")
+	}
+	return kservice.New(nopServiceProgram{}, cfg)
 }
 
 // unitPath is where the unit lives under root (the home directory when
 // root is empty).
 func (e sysEnv) unitPath(manager, root string) string {
+	if manager == "windows" {
+		return "SCM:" + e.unitName(manager)
+	}
 	if root == "" {
 		root = e.Home
 	}
@@ -130,6 +168,9 @@ func (e sysEnv) configHome() string {
 }
 
 func (e sysEnv) logPath() string {
+	if e.GOOS == "windows" {
+		return "Windows Event Log (" + e.unitName("windows") + ")"
+	}
 	name := "daemon"
 	if e.Label != "" {
 		name = e.Label
@@ -286,10 +327,90 @@ type serviceState struct {
 	Unit    string // unit file contents when installed
 }
 
-// queryService inspects the unit file and, when query is true, asks the
-// init system whether it is loaded and running. It never changes anything.
+// windowsServiceConfig builds the kardianos/service configuration for the
+// Windows Service Control Manager.
+func windowsServiceConfig(e sysEnv, bin, cfgPath, pathEnv, stateDir string) *kservice.Config {
+	name := e.unitName("windows")
+	displayName := "Lambe Supervisor Daemon"
+	if e.Label != "" {
+		displayName = "Lambe Supervisor Daemon (" + e.Label + ")"
+	}
+	envVars := map[string]string{
+		"PATH": pathEnv,
+	}
+	if stateDir != "" {
+		envVars["LAMBE_STATE_DIR"] = stateDir
+	}
+	return &kservice.Config{
+		Name:        name,
+		DisplayName: displayName,
+		Description: "Supervises coding agents from your task queue until completion gates pass.",
+		Executable:  bin,
+		Arguments:   []string{"run", "--config", cfgPath},
+		EnvVars:     envVars,
+		Option: kservice.KeyValue{
+			"StartType":              "automatic",
+			"OnFailure":              "restart",
+			"OnFailureDelayDuration": "5s",
+			"OnFailureResetPeriod":   60,
+		},
+	}
+}
+
+// renderWindowsService formats a Windows Service configuration for --dry-run.
+func renderWindowsService(cfg *kservice.Config) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Name:        %s\n", cfg.Name)
+	fmt.Fprintf(&b, "DisplayName: %s\n", cfg.DisplayName)
+	fmt.Fprintf(&b, "Description: %s\n", cfg.Description)
+	fmt.Fprintf(&b, "Executable:  %s\n", cfg.Executable)
+	fmt.Fprintf(&b, "Arguments:   %s\n", strings.Join(cfg.Arguments, " "))
+	fmt.Fprintf(&b, "StartType:   %v\n", cfg.Option["StartType"])
+	fmt.Fprintf(&b, "OnFailure:   %v (delay %v)\n", cfg.Option["OnFailure"], cfg.Option["OnFailureDelayDuration"])
+	keys := make([]string, 0, len(cfg.EnvVars))
+	for k := range cfg.EnvVars {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		fmt.Fprintf(&b, "Env:         %s=%s\n", k, cfg.EnvVars[k])
+	}
+	return b.String()
+}
+
+// queryService inspects the unit file (or Windows SCM) and, when query is true,
+// asks the init system whether it is loaded and running. It never changes anything.
 func queryService(ctx context.Context, e sysEnv, manager, root string, query bool) serviceState {
 	st := serviceState{Manager: manager, Path: e.unitPath(manager, root)}
+	if manager == "windows" {
+		if !query {
+			st.Detail = "Windows SCM not queried"
+			return st
+		}
+		st.Queried = true
+		svc, err := e.openWindowsService(&kservice.Config{Name: e.unitName(manager)})
+		if err != nil {
+			st.Detail = err.Error()
+			return st
+		}
+		status, err := svc.Status()
+		switch {
+		case errors.Is(err, kservice.ErrNotInstalled):
+			st.Detail = "Windows service " + e.unitName(manager) + " is not installed"
+		case err != nil:
+			st.Detail = fmt.Sprintf("query Windows service %s: %v", e.unitName(manager), err)
+		case status == kservice.StatusRunning:
+			st.Installed, st.Running = true, true
+			st.Detail = "Windows service " + e.unitName(manager) + " is running"
+		case status == kservice.StatusStopped:
+			st.Installed = true
+			st.Detail = "Windows service " + e.unitName(manager) + " is stopped"
+		default:
+			st.Installed = true
+			st.Detail = "Windows service " + e.unitName(manager) + " status is unknown"
+		}
+		return st
+	}
 	data, err := os.ReadFile(st.Path) // #nosec G304 -- derived from the home directory
 	if err != nil {
 		st.Detail = "no unit file at " + st.Path
@@ -322,6 +443,16 @@ func queryService(ctx context.Context, e sysEnv, manager, root string, query boo
 	return st
 }
 
+// serviceStatusInfo is the machine-readable form of `lambe service status --json`.
+type serviceStatusInfo struct {
+	Manager   string `json:"manager"`
+	Unit      string `json:"unit"`
+	Installed bool   `json:"installed"`
+	Queried   bool   `json:"queried"`
+	Running   bool   `json:"running"`
+	Detail    string `json:"detail"`
+}
+
 // runService dispatches `lambe service install|status|uninstall`.
 func runService(args []string, e sysEnv, out io.Writer) error {
 	if len(args) == 0 || (args[0] != "install" && args[0] != "status" && args[0] != "uninstall") {
@@ -330,17 +461,21 @@ func runService(args []string, e sysEnv, out io.Writer) error {
 	fs := flag.NewFlagSet("lambe service "+args[0], flag.ContinueOnError)
 	configFile := fs.String("config", "", "config file the service runs with (install; env LAMBE_CONFIG; default: the default config path)")
 	root := fs.String("root", "", "write the unit under this directory instead of $HOME and never call launchctl/systemctl")
-	manager := fs.String("manager", "", "launchd or systemd (default: by OS)")
+	manager := fs.String("manager", "", "launchd, systemd, or windows (default: by OS)")
 	dryRun := fs.Bool("dry-run", false, "print the unit and its destination without writing anything (install)")
-	noStart := fs.Bool("no-start", false, "write the unit but do not load/start it (install)")
-	force := fs.Bool("force", false, "replace a different existing unit (install)")
-	extraPath := fs.String("path", "", "extra directories (colon-separated) appended to the unit's PATH (install)")
-	label := fs.String("label", "", "launchd label / systemd unit name instead of "+launchdLabel+" / lambe (isolated installs)")
+	noStart := fs.Bool("no-start", false, "write/register the service but do not load/start it (install)")
+	force := fs.Bool("force", false, "replace a different existing unit or service (install)")
+	extraPath := fs.String("path", "", "extra directories appended to the service's PATH (install)")
+	label := fs.String("label", "", "launchd label / systemd unit name / Windows service name instead of "+launchdLabel+" / lambe (isolated installs)")
+	asJSON := fs.Bool("json", false, "print service status as JSON (status)")
 	if err := parseFlags(fs, args[1:]); err != nil {
 		return err
 	}
 	if err := noArgs(fs); err != nil {
 		return err
+	}
+	if *asJSON && args[0] != "status" {
+		return usageError{errors.New("--json is only supported on `lambe service status`")}
 	}
 	if *label != "" && !labelPattern.MatchString(*label) {
 		return usageError{fmt.Errorf("invalid --label %q: use letters, digits, '.', '_' and '-'", *label)}
@@ -361,7 +496,20 @@ func runService(args []string, e sysEnv, out io.Writer) error {
 		return serviceInstall(ctx, e, out, mgr, *root, *configFile, *extraPath, *dryRun, *noStart || !live, *force)
 	case "status":
 		st := queryService(ctx, e, mgr, *root, live)
-		say(out, "manager: %s\nunit:    %s\nstatus:  %s\n", st.Manager, st.Path, st.Detail)
+		if *asJSON {
+			if err := writeJSONOut(out, serviceStatusInfo{
+				Manager:   st.Manager,
+				Unit:      st.Path,
+				Installed: st.Installed,
+				Queried:   st.Queried,
+				Running:   st.Running,
+				Detail:    st.Detail,
+			}); err != nil {
+				return err
+			}
+		} else {
+			say(out, "manager: %s\nunit:    %s\nstatus:  %s\n", st.Manager, st.Path, st.Detail)
+		}
 		if !st.Installed || (st.Queried && !st.Running) {
 			return errors.New("lambe service is not running; run `lambe service install`")
 		}
@@ -406,7 +554,10 @@ func serviceInstall(ctx context.Context, e sysEnv, out io.Writer, mgr, root, con
 			return fmt.Errorf("resolve LAMBE_STATE_DIR: %w", err)
 		}
 	}
-	unit, err := renderUnit(mgr, unitParams{Binary: bin, Config: cfgPath, Path: servicePATH(e.Home, cfg, extraPath), Log: e.logPath(), Label: e.unitName("launchd"), StateDir: stateDir, ConfigHome: e.configHome()})
+	if mgr == "windows" {
+		return serviceInstallWindows(e, out, root, bin, cfgPath, cfg, extraPath, stateDir, dryRun, noStart, force)
+	}
+	unit, err := renderUnit(mgr, unitParams{Binary: bin, Config: cfgPath, Path: servicePATHFor(e.GOOS, e.Home, cfg, extraPath), Log: e.logPath(), Label: e.unitName("launchd"), StateDir: stateDir, ConfigHome: e.configHome()})
 	if err != nil {
 		return err
 	}
@@ -415,11 +566,11 @@ func serviceInstall(ctx context.Context, e sysEnv, out io.Writer, mgr, root, con
 		say(out, "# would write %s\n%s", path, unit)
 		return nil
 	}
-	existing, readErr := os.ReadFile(path) // #nosec G304 -- derived from the home directory
+	existing, readErr := os.ReadFile(path) // #nosec G304 G703 -- derived from the home directory or operator --root
 	if readErr == nil && string(existing) != unit && !force {
 		return fmt.Errorf("%s exists with different content; re-run with --force to replace it", path)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil { // #nosec G703 -- derived from the home directory or operator --root
 		return err
 	}
 	if mgr == "launchd" {
@@ -428,7 +579,7 @@ func serviceInstall(ctx context.Context, e sysEnv, out io.Writer, mgr, root, con
 			return err
 		}
 	}
-	if err := os.WriteFile(path, []byte(unit), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(unit), 0o600); err != nil { // #nosec G703 -- derived from the home directory or operator --root
 		return err
 	}
 	say(out, "wrote %s\n", path)
@@ -483,7 +634,73 @@ func (e sysEnv) bootout(ctx context.Context) {
 	}
 }
 
+func serviceInstallWindows(e sysEnv, out io.Writer, root, bin, cfgPath string, cfg *config.Config, extraPath, stateDir string, dryRun, noStart, force bool) error {
+	if root != "" {
+		return usageError{errors.New("--root is not supported for Windows services (Windows SCM stores services in the registry); use --dry-run to preview")}
+	}
+	svcCfg := windowsServiceConfig(e, bin, cfgPath, servicePATHFor(e.GOOS, e.Home, cfg, extraPath), stateDir)
+	if dryRun {
+		say(out, "# would register Windows service %s\n%s", svcCfg.Name, renderWindowsService(svcCfg))
+		return nil
+	}
+	svc, err := e.openWindowsService(svcCfg)
+	if err != nil {
+		return err
+	}
+	status, statusErr := svc.Status()
+	switch {
+	case statusErr == nil:
+		if !force {
+			return fmt.Errorf("windows service %s already exists; re-run with --force to replace it", svcCfg.Name)
+		}
+		if status == kservice.StatusRunning {
+			_ = svc.Stop()
+		}
+		if err := svc.Uninstall(); err != nil {
+			return fmt.Errorf("remove existing Windows service %s: %w", svcCfg.Name, err)
+		}
+	case !errors.Is(statusErr, kservice.ErrNotInstalled):
+		return fmt.Errorf("query Windows service %s: %w", svcCfg.Name, statusErr)
+	}
+	if err := svc.Install(); err != nil {
+		return fmt.Errorf("install Windows service %s: %w", svcCfg.Name, err)
+	}
+	say(out, "installed Windows service %s\n", svcCfg.Name)
+	if noStart {
+		say(out, "not started; start it with `lambe service install --force` or Services (services.msc)\n")
+		return nil
+	}
+	if err := svc.Start(); err != nil {
+		return fmt.Errorf("start Windows service %s: %w", svcCfg.Name, err)
+	}
+	say(out, "started; check with `lambe service status` and `lambe doctor`\n")
+	return nil
+}
+
 func serviceUninstall(ctx context.Context, e sysEnv, out io.Writer, mgr, root string, live bool) error {
+	if mgr == "windows" {
+		if root != "" {
+			return usageError{errors.New("--root is not supported for Windows services (Windows SCM stores services in the registry)")}
+		}
+		name := e.unitName(mgr)
+		svc, err := e.openWindowsService(&kservice.Config{Name: name})
+		if err != nil {
+			return err
+		}
+		status, err := svc.Status()
+		if errors.Is(err, kservice.ErrNotInstalled) {
+			say(out, "Windows service %s is not installed\n", name)
+			return nil
+		}
+		if err == nil && status == kservice.StatusRunning {
+			_ = svc.Stop()
+		}
+		if err := svc.Uninstall(); err != nil {
+			return fmt.Errorf("uninstall Windows service %s: %w", name, err)
+		}
+		say(out, "removed Windows service %s\n", name)
+		return nil
+	}
 	path := e.unitPath(mgr, root)
 	if live {
 		ctx, cancel := context.WithTimeout(ctx, time.Minute)
@@ -496,7 +713,7 @@ func serviceUninstall(ctx context.Context, e sysEnv, out io.Writer, mgr, root st
 			_, _ = e.Run(ctx, "systemctl", "--user", "disable", "--now", e.unitName(mgr))
 		}
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) { // #nosec G703 -- derived from the home directory or operator --root
 		return err
 	}
 	if live && mgr == "systemd" {
@@ -511,16 +728,34 @@ func serviceUninstall(ctx context.Context, e sysEnv, out io.Writer, mgr, root st
 // directories): just the system and user bin directories, plus wherever the
 // tools the daemon shells out to are installed right now.
 func servicePATH(home string, cfg *config.Config, extra string) string {
-	dirs := []string{filepath.Join(home, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"}
-	if shims := filepath.Join(home, ".local", "share", "mise", "shims"); dirExists(shims) {
-		dirs = append(dirs, shims)
+	return servicePATHFor(runtime.GOOS, home, cfg, extra)
+}
+
+func servicePATHFor(goos, home string, cfg *config.Config, extra string) string {
+	var dirs []string
+	sep := string(os.PathListSeparator)
+	if goos == "windows" {
+		sep = ";"
+		dirs = append(dirs, filepath.Join(home, ".local", "bin"))
+		if sysRoot := os.Getenv("SystemRoot"); sysRoot != "" {
+			dirs = append(dirs, filepath.Join(sysRoot, "System32"), sysRoot)
+		}
+	} else {
+		dirs = []string{filepath.Join(home, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"}
+		if shims := filepath.Join(home, ".local", "share", "mise", "shims"); dirExists(shims) {
+			dirs = append(dirs, shims)
+		}
 	}
 	for _, tool := range serviceTools(cfg) {
 		if p, err := exec.LookPath(tool); err == nil {
 			dirs = append(dirs, filepath.Dir(p))
 		}
 	}
-	dirs = append(dirs, filepath.SplitList(extra)...)
+	if goos == "windows" {
+		dirs = append(dirs, strings.Split(extra, ";")...)
+	} else {
+		dirs = append(dirs, filepath.SplitList(extra)...)
+	}
 	seen := map[string]bool{}
 	var uniq []string
 	for _, d := range dirs {
@@ -532,7 +767,7 @@ func servicePATH(home string, cfg *config.Config, extra string) string {
 			uniq = append(uniq, d)
 		}
 	}
-	return strings.Join(uniq, string(os.PathListSeparator))
+	return strings.Join(uniq, sep)
 }
 
 func serviceTools(cfg *config.Config) []string {

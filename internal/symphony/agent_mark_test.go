@@ -33,12 +33,12 @@ func TestRecoveryStopsMarkedMembersThatOutlivedTheirLeader(t *testing.T) {
 			t.Parallel()
 			leader := exec.Command("sh", "-c", "sleep 30 & sleep 30 & sleep 0.3")
 			leader.Env = append(os.Environ(), proc.AgentRunEnv+"="+tc.env)
-			leader.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			proc.PrepareGroup(leader)
 			if err := leader.Start(); err != nil {
 				t.Fatal(err)
 			}
 			pgid := leader.Process.Pid
-			defer func() { _ = syscall.Kill(-pgid, syscall.SIGKILL) }()
+			defer func() { _ = proc.Kill(pgid, syscall.SIGKILL) }()
 			identity, err := proc.ProcessIdentity(pgid)
 			if err != nil {
 				t.Fatal(err)

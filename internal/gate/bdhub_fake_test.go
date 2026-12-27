@@ -6,11 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/andrew-bierman/lambe/internal/gate"
+	"github.com/andrew-bierman/lambe/internal/proc"
 	"github.com/andrew-bierman/lambe/internal/tracker"
 )
 
@@ -23,9 +23,10 @@ func fakeBd(t *testing.T, body string) (bin string, readLog func() []string) {
 	logPath := filepath.Join(dir, "calls.log")
 	bin = filepath.Join(dir, "bd")
 	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$*\" >> %q\n%s\n", logPath, body)
-	syscall.ForkLock.RLock()                        // avoid ETXTBSY: no fork while the write fd is open
-	err := os.WriteFile(bin, []byte(script), 0o700) //nolint:gosec // G306: the fake bd must be executable.
-	syscall.ForkLock.RUnlock()
+	var err error
+	proc.WithForkLock(func() {
+		err = os.WriteFile(bin, []byte(script), 0o700) //nolint:gosec // G306: the fake bd must be executable.
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

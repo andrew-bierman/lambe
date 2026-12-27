@@ -8,8 +8,9 @@ import (
 	"io"
 	"os/exec"
 	"strings"
-	"syscall"
 	"time"
+
+	"github.com/andrew-bierman/lambe/internal/proc"
 )
 
 // OsExec is the process-level ExecFunc. Of long output it keeps the end: a
@@ -48,10 +49,15 @@ func exitFailure(err error, argv []string, output string) error {
 func runProcess(ctx context.Context, dir string, stdout, stderr io.Writer, argv []string) error {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) // #nosec G204 -- validated operator configuration or fixed argv
 	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, stdout, stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	proc.PrepareGroup(cmd)
 	cmd.WaitDelay = time.Second // a descendant holding the pipe must not outlive the command
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	err := cmd.Run()
+	cmd.Cancel = func() error { return proc.CancelGroup(cmd) }
+	err := cmd.Start()
+	if err == nil {
+		release := proc.AttachGroup(cmd)
+		defer release()
+		err = cmd.Wait()
+	}
 	if cmd.Process != nil {
 		_ = cmd.Cancel()
 	}

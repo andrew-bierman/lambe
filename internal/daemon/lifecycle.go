@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/andrew-bierman/lambe/internal/config"
@@ -209,13 +208,22 @@ func OpenControl(ctx context.Context, opts Options) (mcp.Control, func(), error)
 }
 
 // StateSource returns the httpstate.StateSource adapter over the daemon's
-// live run state and cached report, for the read-only HTTP state surface.
+// live run state, cached report, and operator parity operations.
 // The adapter also serves the daemon identity block and reads the live
 // projection file for the operator phases, gate rejections, and restart
 // history the registry alone does not carry.
 func (d *Daemon) StateSource() httpstate.StateSource {
+	return d.stateSourceAdapter()
+}
+
+func (d *Daemon) stateSourceAdapter() *StateSourceAdapter {
 	src := NewStateSource(d.asm.Registry, d.asm.Reports, d.poke)
 	src.enqueue = d.enqueue
+	src.configFn = d.configSummary
+	src.claimsFn = d.listClaims
+	src.releaseClaimFn = d.releaseClaim
+	src.spawnRunFn = d.spawnRunHTTP
+	src.cancelRunFn = d.cancelRunHTTP
 	src.Identify(d.opts.Machine, d.opts.Version, d.opts.ConfigPath)
 	src.SetActor(d.opts.Actor)
 	src.SetStallAfter(func() time.Duration { return d.config().Supervisor.StallAfter })
@@ -355,7 +363,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 
 	sig := make(chan os.Signal, 1)
 	if d.opts.mux == nil {
-		signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+		notifyLifecycleSignals(sig)
 		defer signal.Stop(sig)
 	}
 
@@ -603,12 +611,11 @@ func (d *Daemon) serve(ctx context.Context, sig <-chan os.Signal, ticksDone <-ch
 			if !ok {
 				continue
 			}
-			switch s {
-			case syscall.SIGHUP:
+			if isReloadSignal(s) {
 				d.reload()
-			default:
-				return d.shutdown(ticksDone)
+				continue
 			}
+			return d.shutdown(ticksDone)
 		}
 	}
 }
@@ -647,8 +654,12 @@ func (d *Daemon) startStateAPI() *stateAPISurface {
 	srv.SetLogger(func(format string, args ...any) {
 		d.log.Warn("stateapi server error", "detail", fmt.Sprintf(format, args...))
 	})
-	// One middleware in front of every route; the §13.7 handlers and DTOs
-	// stay untouched behind it.
+	// Mount the Streamable HTTP MCP surface behind the same loopback Host
+	// check and per-start bearer token so /api/v1/* and /mcp share one auth
+	// boundary and one per-store router in multiplexed daemons.
+	srv.SetMCPHandler(d.MCPServer(mcp.Options{Version: d.opts.Version}).HTTPHandler())
+	// One middleware in front of every route; the §13.7 handlers, parity
+	// routes, and /mcp stay untouched behind it.
 	srv.Wrap(httpstate.BearerAuth(token, loopbackHost(ln.Addr())))
 
 	descriptorPath := StateAPIPath(d.opts.StateDir, cfg)

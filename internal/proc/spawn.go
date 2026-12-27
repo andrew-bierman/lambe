@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -55,12 +54,13 @@ type Child struct {
 	stdout  *os.File // pipe read end; closed only by waitOwner
 	frames  chan Frame
 
-	waitDelay time.Duration
-	waitDone  chan struct{}
-	waitErr   error
-	state     *os.ProcessState
-	pumpDone  chan struct{}
-	closeOnce sync.Once
+	waitDelay    time.Duration
+	waitDone     chan struct{}
+	waitErr      error
+	state        *os.ProcessState
+	pumpDone     chan struct{}
+	releaseGroup func()
+	closeOnce    sync.Once
 }
 
 // Start launches the child described by opts in a new process group
@@ -89,18 +89,20 @@ func Start(opts Options) (*Child, error) {
 	cmd.Dir = opts.Dir
 	cmd.Stdout = stdoutWrite
 	cmd.Stderr = opts.Stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	PrepareGroup(cmd)
 	cmd.WaitDelay = waitDelay
 	if err := cmd.Start(); err != nil {
 		_ = stdoutRead.Close()
 		_ = stdoutWrite.Close()
 		return nil, fmt.Errorf("spawn %s: %w", opts.Path, err)
 	}
-	// Setpgid makes the child its own group leader, so pgid == pid.
+	releaseGroup := AttachGroup(cmd)
+	// The child leads its own process group, so pgid == pid.
 	pgid := cmd.Process.Pid
 	if opts.Persist != nil {
 		if err := opts.Persist(pgid, opts.Session); err != nil {
 			AbortStart(cmd, stdoutRead, stdoutWrite)
+			releaseGroup()
 			return nil, fmt.Errorf("%w: %w", ErrBindingUnavailable, err)
 		}
 	}
@@ -109,14 +111,15 @@ func Start(opts Options) (*Child, error) {
 	_ = stdoutWrite.Close()
 
 	child := &Child{
-		pgid:      pgid,
-		session:   opts.Session,
-		cmd:       cmd,
-		stdout:    stdoutRead,
-		frames:    make(chan Frame, 1024),
-		waitDelay: waitDelay,
-		waitDone:  make(chan struct{}),
-		pumpDone:  make(chan struct{}),
+		pgid:         pgid,
+		session:      opts.Session,
+		cmd:          cmd,
+		stdout:       stdoutRead,
+		frames:       make(chan Frame, 1024),
+		waitDelay:    waitDelay,
+		waitDone:     make(chan struct{}),
+		pumpDone:     make(chan struct{}),
+		releaseGroup: releaseGroup,
 	}
 	logger.Info("child started", "pgid", pgid, "session", opts.Session, "pid", cmd.Process.Pid)
 	go child.waitOwner(logger)
@@ -168,6 +171,11 @@ func (c *Child) Terminate(ctx context.Context, grace time.Duration) error {
 // pump has drained (so a final frame is never lost), bounded by waitDelay for
 // descendants that inherit the pipe and never let go.
 func (c *Child) waitOwner(logger *slog.Logger) {
+	defer func() {
+		if c.releaseGroup != nil {
+			c.releaseGroup()
+		}
+	}()
 	waitErr := c.cmd.Wait()
 	// ErrWaitDelay with an otherwise-clean exit means a descendant held an
 	// exec-managed pipe past the bound; that is a successful run.

@@ -77,7 +77,7 @@ trap '' HUP PIPE
 while [ -e linger ]; do sleep 0.1; done
 `
 
-var remoteDrivers = []string{"pi", "acp", "codex-app-server", "claude", "agy"}
+var remoteDrivers = []string{"pi", "acp", "codex-app-server", "claude", "agy", "opencode"}
 
 type remoteFixture struct {
 	srv    *sshtest.Server
@@ -186,7 +186,7 @@ func touch(t *testing.T, path string) {
 // shell or init, may take a moment to reap it.
 func expectGone(t *testing.T, pid int) {
 	t.Helper()
-	sshtest.Eventually(t, fmt.Sprintf("agent %d to be gone", pid), func() bool { return syscall.Kill(pid, 0) != nil })
+	sshtest.Eventually(t, fmt.Sprintf("agent %d to be gone", pid), func() bool { return !proc.ProcessAlive(pid) })
 }
 
 func eachRemoteDriver(t *testing.T, test func(*testing.T, *remoteFixture)) {
@@ -298,7 +298,7 @@ func TestRemoteConnectionLoss(t *testing.T) {
 		drop := func() {
 			// A real client exits 255 on a lost connection and on SIGTERM.
 			pgid := f.pgids[len(f.pgids)-1]
-			if err := syscall.Kill(pgid, syscall.SIGTERM); err != nil {
+			if err := proc.KillProcess(pgid, syscall.SIGTERM); err != nil {
 				t.Fatal(err)
 			}
 			sshtest.Eventually(t, "client exit", func() bool { return !proc.GroupAlive(pgid) })

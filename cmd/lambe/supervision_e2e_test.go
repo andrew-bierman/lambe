@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/andrew-bierman/lambe/internal/daemon"
+	"github.com/andrew-bierman/lambe/internal/proc"
 	"github.com/andrew-bierman/lambe/internal/symphony"
 	"github.com/andrew-bierman/lambe/internal/tracker"
 )
@@ -288,12 +289,12 @@ func (r *supervisionRig) start(life string, flags ...string) *exec.Cmd {
 	cmd := exec.Command(lambeBin, append([]string{"run", "-config", r.cfg}, flags...)...) // #nosec G204 -- binary built by this test
 	cmd.Dir, cmd.Env = r.root, r.env
 	cmd.Stdout, cmd.Stderr = logFile, logFile
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	proc.PrepareGroup(cmd)
 	if err := cmd.Start(); err != nil {
 		r.t.Fatal(err)
 	}
 	r.t.Cleanup(func() {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = proc.Kill(cmd.Process.Pid, syscall.SIGKILL)
 		_ = cmd.Wait()
 	})
 	return cmd
@@ -377,7 +378,7 @@ func (r *supervisionRig) logText() string {
 	return all.String()
 }
 
-func pidAlive(pid int) bool { return syscall.Kill(pid, 0) == nil }
+func pidAlive(pid int) bool { return proc.ProcessAlive(pid) }
 
 func stopDaemon(t *testing.T, cmd *exec.Cmd) {
 	t.Helper()

@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/andrew-bierman/lambe/internal/harness"
+	"github.com/andrew-bierman/lambe/internal/proc"
 	"github.com/andrew-bierman/lambe/internal/symphony"
 	"github.com/andrew-bierman/lambe/internal/testchild"
 	"github.com/andrew-bierman/lambe/internal/tracker"
@@ -572,7 +573,7 @@ func writeRecord(rec map[string]any) {
 
 // killGroup sends sig to the process group identified by pgid.
 func killGroup(pgid int, sig syscall.Signal) error {
-	return syscall.Kill(-pgid, sig)
+	return proc.Kill(pgid, sig)
 }
 
 // --- assembled-daemon integration hook ----------------------------------
@@ -621,7 +622,7 @@ func daemonCommand(t *testing.T, bin string) *exec.Cmd {
 	}
 	cmd := exec.Command(bin, "run") //nolint:gosec // path comes from the env-gated hook contract
 	cmd.Dir = dir
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	proc.PrepareGroup(cmd)
 	return cmd
 }
 

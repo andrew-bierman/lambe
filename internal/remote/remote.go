@@ -14,8 +14,9 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
-	"syscall"
 	"time"
+
+	"github.com/andrew-bierman/lambe/internal/proc"
 )
 
 // ErrUnreachable reports that the host could not be contacted, or that the
@@ -170,10 +171,15 @@ func osExec(ctx context.Context, stdin []byte, argv ...string) (Result, error) {
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	proc.PrepareGroup(cmd)
+	cmd.Cancel = func() error { return proc.CancelGroup(cmd) }
 	cmd.WaitDelay = 2 * time.Second
-	err := cmd.Run()
+	err := cmd.Start()
+	if err == nil {
+		release := proc.AttachGroup(cmd)
+		defer release()
+		err = cmd.Wait()
+	}
 	res := Result{Stdout: stdout.buf.Bytes(), Stderr: stderr.buf.Bytes()}
 	if ctx.Err() != nil {
 		return res, ctx.Err()
