@@ -66,6 +66,14 @@ jobs:
           for f in .github/workflows/*.yml; do
             grep -nE '^ +go-version:' "$f" | grep -v "\"$want\"" && { echo "::error::$f: go-version differs from mise.toml ($want)"; exit 1; } || true
           done
+      # Go refuses to package a module that holds a file name Windows reserves, such as `nul`,
+      # so `go install ...@latest` fails for everyone.
+      - name: File names allowed in a Go module
+        if: env.RUN_GO == 'true'
+        run: |
+          if git ls-files | grep -iE '(^|/)(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.[^/]*)?(/|$)'; then
+            echo "::error::rename the files above: Go modules cannot hold these names"; exit 1
+          fi
       - name: go vet
         if: env.RUN_GO == 'true'
         run: go vet ./...
