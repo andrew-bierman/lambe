@@ -109,13 +109,6 @@ func (l *Loop) start(ctx context.Context, s *session, kind RetryKind, host strin
 }
 
 func (w *worker) terminal(ctx context.Context, s *session, reason string) {
-	if s.host != LocalHost {
-		// The checkpoint goes next, so nothing would retry an interrupted
-		// cleanup. Local removal does not stop for ctx either.
-		var cancel context.CancelFunc
-		ctx, cancel = outlive(ctx, remoteShutdownCleanup)
-		defer cancel()
-	}
 	w.loop.cleanup(ctx, s, reason)
 	w.loop.removeCheckpoint(s.issue.ID)
 	w.finished = true

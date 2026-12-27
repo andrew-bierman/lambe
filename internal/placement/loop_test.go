@@ -765,6 +765,71 @@ func TestShutdownDoesNotInterruptRemoteCleanup(t *testing.T) {
 	}
 }
 
+// The loop itself cleans up after a run whose issue was closed elsewhere.
+func TestShutdownDoesNotInterruptCleanupOfAClosedIssue(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	entered := make(chan struct{})
+	r.onTurn = func(ctx context.Context, _ symphony.TurnRequest) (symphony.TurnResult, error) {
+		close(entered)
+		<-ctx.Done()
+		return symphony.TurnResult{Exit: symphony.TurnCanceled}, ctx.Err()
+	}
+	if err := r.loop.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	<-entered
+	r.tr.update("i", func(is *tracker.Issue) { is.Status = tracker.StatusClosed })
+	ctx, shutdown := context.WithCancel(t.Context())
+	defer shutdown()
+	r.farm.onRemove = func(ctx context.Context) error {
+		shutdown()
+		return ctx.Err()
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for ctx.Err() == nil && time.Now().Before(deadline) {
+		_ = r.loop.Tick(ctx) // the last tick reports the shutdown
+		time.Sleep(5 * time.Millisecond)
+	}
+	if len(r.farm.dirs) != 0 || r.c.logged("workspace left behind on worker host") != 0 {
+		t.Fatalf("workspaces left on the host: %v", r.farm.dirs)
+	}
+}
+
+// A gate that closed the issue but was cut off before reporting leaves the
+// cleanup to the next daemon.
+func TestRestartCleansUpAfterAnInterruptedGate(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	entered := make(chan struct{})
+	resume := make(chan struct{})
+	r.onGate = func(symphony.GateRequest) (symphony.GateOutcome, error) {
+		r.tr.update("i", func(is *tracker.Issue) { is.Status = tracker.StatusClosed })
+		close(entered)
+		<-resume
+		return symphony.GateOutcome{Verdict: symphony.GateErr}, context.Canceled
+	}
+	if err := r.loop.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	<-entered
+	closed := make(chan error, 1)
+	go func() { closed <- r.loop.Close(t.Context()) }()
+	time.Sleep(50 * time.Millisecond) // Close has canceled the worker
+	close(resume)
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
+	if len(r.farm.dirs) != 1 {
+		t.Fatalf("workspaces after the interrupted gate: %v", r.farm.dirs)
+	}
+	r.boot()
+	r.tick()
+	if len(r.farm.dirs) != 0 || r.checkpoint("i").Phase != "" || r.tr.get("i").Status != tracker.StatusClosed {
+		t.Fatalf("after restart: workspaces %v, checkpoint %+v", r.farm.dirs, r.checkpoint("i"))
+	}
+}
+
 func TestSlotReleasedOnEveryPath(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
