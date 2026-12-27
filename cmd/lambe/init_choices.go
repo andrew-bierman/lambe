@@ -62,12 +62,10 @@ func chooseInitHarness(detected []string, in *bufio.Reader, out io.Writer) (stri
 }
 
 func initHarnessChoice(name string) (string, config.ACP) {
-	switch name {
-	case "pi", "codex", "codex-app-server", "claude", "agy":
+	if _, ok := config.LookupPreset(name); ok && name != "acp" {
 		return name, config.ACP{}
-	default:
-		return "acp", config.ACP{Agent: name}
 	}
+	return "acp", config.ACP{Agent: name}
 }
 
 func chooseInitTracker(cwd string, in *bufio.Reader, out io.Writer) ([]string, error) {

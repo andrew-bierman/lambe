@@ -486,7 +486,7 @@ func Load(opts Options) (*Config, error) {
 		}
 		workflowHarness := strings.TrimSpace(raw.String("harness"))
 		if !cfg.HasHarness(workflowHarness) && workflowHarness != "" {
-			return nil, fmt.Errorf("workflow %q: harness must be pi, codex, acp, codex-app-server, claude, agy, or a configured profile; got %q", name, workflowHarness)
+			return nil, fmt.Errorf("workflow %q: harness must be %s, or a configured profile; got %q", name, formatHarnessList("or"), workflowHarness)
 		}
 		workflowNames[name], workflowLabels[label] = true, true
 		cfg.Workflows = append(cfg.Workflows, NamedWorkflow{Name: name, Label: label, Path: path, GateDir: gateDir, Harness: workflowHarness})
@@ -683,12 +683,8 @@ func validIdentityToken(v string) bool {
 }
 
 func validHarness(name string) bool {
-	switch name {
-	case "pi", "codex", "acp", "codex-app-server", "claude", "agy":
-		return true
-	default:
-		return false
-	}
+	_, ok := LookupPreset(name)
+	return ok
 }
 
 // HarnessFor returns the harness for an issue carrying the given labels: the
@@ -735,7 +731,7 @@ func validate(cfg *Config) []error {
 		errs = append(errs, fmt.Errorf("actor must not contain whitespace or control characters, got %q", cfg.Actor))
 	}
 	if !cfg.HasHarness(cfg.Harness) {
-		errs = append(errs, fmt.Errorf("harness must be pi, codex, acp, codex-app-server, claude, agy, or a configured profile; got %q", cfg.Harness))
+		errs = append(errs, fmt.Errorf("harness must be %s, or a configured profile; got %q", formatHarnessList("or"), cfg.Harness))
 	}
 	if strings.ContainsFunc(cfg.Git.Name, unicode.IsControl) {
 		errs = append(errs, fmt.Errorf("git.name must not contain control characters"))
