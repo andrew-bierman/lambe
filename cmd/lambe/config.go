@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 
 	"github.com/andrew-bierman/lambe/internal/config"
+	"github.com/andrew-bierman/lambe/internal/daemon"
+	"github.com/andrew-bierman/lambe/internal/httpstate"
 )
 
 // configInfo is the machine-readable form of `lambe config path|show -json`.
@@ -29,6 +31,9 @@ type configInfo struct {
 	Valid   *bool  `json:"valid,omitempty"`
 	Error   string `json:"error,omitempty"`
 	Summary string `json:"summary,omitempty"`
+	// Config carries the structured non-secret runtime summary when show loads
+	// a valid configuration, matching GET /api/v1/config and lambe_config.
+	Config *httpstate.ConfigSummaryDTO `json:"config,omitempty"`
 }
 
 // projectDirOf returns the project folder for a project-level config path
@@ -99,6 +104,9 @@ func runConfig(args []string, out io.Writer) error {
 			ok, info.Error = false, err.Error()
 		} else {
 			info.Summary = cfg.Summary()
+			machine, actor := hostIdentity(cfg)
+			summary := daemon.ConfigSummary(cfg, machine, actor)
+			info.Config = &summary
 		}
 		info.Valid = &ok
 	}

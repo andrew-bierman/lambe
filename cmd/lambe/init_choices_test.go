@@ -20,16 +20,16 @@ func TestInitChoosesDetectedACPAgent(t *testing.T) {
 	mustNil(t, os.Mkdir(".beads", 0o750))
 	bin := t.TempDir()
 	t.Setenv("PATH", bin)
-	mustNil(t, os.WriteFile(filepath.Join(bin, "opencode"), []byte("#!/bin/sh\nexit 99\n"), 0o700)) // #nosec G306 -- test stub needs the executable bit.
+	mustNil(t, os.WriteFile(filepath.Join(bin, "gemini"), []byte("#!/bin/sh\nexit 99\n"), 0o700)) // #nosec G306 -- test stub needs the executable bit.
 
 	var out bytes.Buffer
 	mustNil(t, runInit(nil, strings.NewReader("\n\n"), &out))
 	cfg, err := config.Load(config.Options{File: config.DefaultPath(), Env: []string{}})
 	mustNil(t, err)
-	if cfg.Harness != "acp" || cfg.ACP.Agent != "opencode" {
+	if cfg.Harness != "acp" || cfg.ACP.Agent != "gemini" {
 		t.Errorf("selected harness = %q, ACP = %+v", cfg.Harness, cfg.ACP)
 	}
-	if !strings.Contains(out.String(), "Detected agent harnesses: opencode") {
+	if !strings.Contains(out.String(), "Detected agent harnesses: gemini") {
 		t.Errorf("setup did not display the detected harness:\n%s", out.String())
 	}
 }
@@ -115,6 +115,7 @@ func TestInitDetectsEveryHarness(t *testing.T) {
 	}{
 		{[]string{"claude"}, "claude", "claude"},
 		{[]string{"agy"}, "agy", "agy"},
+		{[]string{"opencode"}, "opencode", "opencode"},
 		{[]string{"agy", "claude"}, "claude, agy", "claude"},
 		{[]string{"agy", "claude", "codex", "codex-acp", "pi"}, "pi, codex, codex-app-server, claude, agy", "pi"},
 	} {
@@ -147,6 +148,7 @@ func TestInitPrintsInstallCommands(t *testing.T) {
 		{"pi", nil, []string{"npm install -g @earendil-works/pi-coding-agent   # pi" + missing}},
 		{"claude", []string{"--harness", "claude"}, []string{"https://claude.ai/install.sh | bash   # claude" + missing}},
 		{"agy", []string{"--harness", "agy"}, []string{"https://antigravity.google/cli/install.sh | bash   # agy" + missing}},
+		{"opencode", []string{"--harness", "opencode"}, []string{"npm install -g opencode-ai   # opencode" + missing}},
 		{"codex", []string{"--harness", "codex"}, []string{"npm install -g @agentclientprotocol/codex-acp   # codex-acp" + missing}},
 		{"app-server", []string{"--harness", "codex-app-server"}, []string{"npm install -g @openai/codex   # codex" + missing}},
 		{"acp agent", []string{"--acp-agent", "gemini"}, []string{"npm install -g @google/gemini-cli   # gemini" + missing}},

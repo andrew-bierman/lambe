@@ -53,10 +53,15 @@ func (c *ReportCache) Load() (Report, time.Time) {
 // projection file, and Refresh pokes the daemon for a prompt
 // re-evaluation. It is safe for concurrent use.
 type StateSourceAdapter struct {
-	registry *RunRegistry
-	reports  *ReportCache
-	poke     func() bool
-	enqueue  func(context.Context, httpstate.EnqueueRequest, string) (httpstate.EnqueueResponse, error)
+	registry       *RunRegistry
+	reports        *ReportCache
+	poke           func() bool
+	enqueue        func(context.Context, httpstate.EnqueueRequest, string) (httpstate.EnqueueResponse, error)
+	configFn       func(context.Context) (httpstate.ConfigSummaryDTO, error)
+	claimsFn       func(context.Context) ([]httpstate.OrphanClaim, time.Time, error)
+	releaseClaimFn func(context.Context, httpstate.ClaimReleaseRequest) (httpstate.ClaimReleaseResponse, error)
+	spawnRunFn     func(context.Context, httpstate.RunSpawnRequest) (httpstate.RunSpawnResponse, error)
+	cancelRunFn    func(context.Context, httpstate.RunCancelRequest) (httpstate.RunCancelResponse, error)
 
 	// info is the daemon identity block served with every response; zero
 	// until Identify wires it.
@@ -287,63 +292,7 @@ func (a *StateSourceAdapter) Queue() httpstate.Queue {
 // Restart-archived rows arrive with the operator phase "interrupted";
 // terminal live rows keep their stop phase.
 func (a *StateSourceAdapter) History() httpstate.History {
-	history := httpstate.History{AsOf: time.Now()}
-	live := a.readProjection()
-	var attempts []httpstate.HistoryRun
-	add := func(issue, title, phase, state string, attempt int, outcome string, at time.Time) {
-		attempts = append(attempts, httpstate.HistoryRun{
-			Issue:     issue,
-			Title:     title,
-			Phase:     phase,
-			State:     state,
-			Attempt:   attempt,
-			Outcome:   outcome,
-			UpdatedAt: at,
-		})
-	}
-	// The projection's archived attempts: past attempts and everything the
-	// previous daemon life left behind, restart-interrupted runs included.
-	for _, run := range live.History {
-		add(run.IssueID, run.Title, run.Phase, "", run.Attempt, "", run.UpdatedAt)
-	}
-	// The projection's terminal live rows, not yet archived out.
-	for _, run := range live.Runs {
-		if !strings.HasPrefix(run.Phase, "stopped:") {
-			continue
-		}
-		add(run.IssueID, run.Title, run.Phase, "", run.Attempt, "", run.UpdatedAt)
-	}
-	// The registry's terminal rows: runs that finished without a
-	// projection record (MCP-spawned runs before the loop picks them up).
-	// Those records carry no operator phase, so none is served — the
-	// coarse state and outcome text are what they actually hold.
-	for _, run := range a.registry.List() {
-		if runLive(run.State) {
-			continue
-		}
-		add(run.IssueID, "", "", stateName(run.State), run.Attempt, run.Outcome, run.LastEventAt)
-	}
-	for _, group := range GroupHistory(attempts, func(r httpstate.HistoryRun) AttemptKey {
-		return AttemptKey{Issue: r.Issue, Attempt: r.Attempt, Phase: r.Phase, At: r.UpdatedAt}
-	}) {
-		row := group[0]
-		// The title may live on any attempt; the headline may be a bare
-		// registry row.
-		for _, g := range group {
-			if row.Title == "" {
-				row.Title = g.Title
-			}
-		}
-		row.Attempts = make([]httpstate.HistoryAttempt, len(group))
-		for i, g := range group {
-			row.Attempts[i] = httpstate.HistoryAttempt{Attempt: g.Attempt, Phase: g.Phase, State: g.State, Outcome: g.Outcome, UpdatedAt: g.UpdatedAt}
-		}
-		history.Runs = append(history.Runs, row)
-	}
-	if len(history.Runs) > maxHistoryEntries {
-		history.Runs = history.Runs[:maxHistoryEntries]
-	}
-	return history
+	return BuildHistory(a.readProjection(), a.registry.List(), time.Now())
 }
 
 // Issue returns one issue's state from the live registry, enriched with the
@@ -430,6 +379,46 @@ func (a *StateSourceAdapter) Enqueue(ctx context.Context, req httpstate.EnqueueR
 		return httpstate.EnqueueResponse{}, httpstate.ErrEnqueueUnavailable
 	}
 	return a.enqueue(ctx, req, key)
+}
+
+// Config returns the daemon's non-secret runtime configuration summary.
+func (a *StateSourceAdapter) Config(ctx context.Context) (httpstate.ConfigSummaryDTO, error) {
+	if a.configFn == nil {
+		return httpstate.ConfigSummaryDTO{}, httpstate.ErrConfigUnavailable
+	}
+	return a.configFn(ctx)
+}
+
+// Claims lists orphaned tracker claims recorded on disk for this daemon.
+func (a *StateSourceAdapter) Claims(ctx context.Context) ([]httpstate.OrphanClaim, time.Time, error) {
+	if a.claimsFn == nil {
+		return nil, time.Time{}, httpstate.ErrClaimsUnavailable
+	}
+	return a.claimsFn(ctx)
+}
+
+// ReleaseClaim explicitly releases one orphaned claim through the daemon.
+func (a *StateSourceAdapter) ReleaseClaim(ctx context.Context, req httpstate.ClaimReleaseRequest) (httpstate.ClaimReleaseResponse, error) {
+	if a.releaseClaimFn == nil {
+		return httpstate.ClaimReleaseResponse{}, httpstate.ErrClaimsUnavailable
+	}
+	return a.releaseClaimFn(ctx, req)
+}
+
+// SpawnRun registers a new supervised run through the daemon's control seam.
+func (a *StateSourceAdapter) SpawnRun(ctx context.Context, req httpstate.RunSpawnRequest) (httpstate.RunSpawnResponse, error) {
+	if a.spawnRunFn == nil {
+		return httpstate.RunSpawnResponse{}, httpstate.ErrControlUnavailable
+	}
+	return a.spawnRunFn(ctx, req)
+}
+
+// CancelRun requests a best-effort cancel through the daemon's control seam.
+func (a *StateSourceAdapter) CancelRun(ctx context.Context, req httpstate.RunCancelRequest) (httpstate.RunCancelResponse, error) {
+	if a.cancelRunFn == nil {
+		return httpstate.RunCancelResponse{}, httpstate.ErrControlUnavailable
+	}
+	return a.cancelRunFn(ctx, req)
 }
 
 // StateAPIDescriptorSchemaVersion is the version of the descriptor
