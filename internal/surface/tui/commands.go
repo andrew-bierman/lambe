@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -400,7 +401,14 @@ func openDirectoryShell(path string) tea.Cmd {
 	if !filepath.IsAbs(path) {
 		return func() tea.Msg { return commandResult{err: fmt.Errorf("shell requires an absolute path: %s", path)} }
 	}
-	shell := cmp.Or(os.Getenv("SHELL"), "/bin/sh")
+	shell := os.Getenv("SHELL")
+	if shell == "" {
+		if runtime.GOOS == "windows" {
+			shell = cmp.Or(os.Getenv("COMSPEC"), "cmd.exe")
+		} else {
+			shell = "/bin/sh"
+		}
+	}
 	cmd := exec.Command(shell) // #nosec G204 G702 -- launch the user's configured shell without interpolating arguments.
 	cmd.Dir = path
 	return runForeground(cmd)

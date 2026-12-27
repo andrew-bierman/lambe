@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	kservice "github.com/kardianos/service"
 )
 
 // fakeSys records service-manager calls instead of executing them.
@@ -356,5 +358,161 @@ func TestServiceReplaceRestartsSystemdUnit(t *testing.T) {
 		if got := strings.Contains(strings.Join(f.calls, "\n"), "restart lambe.service"); got != tc.wantRestart {
 			t.Errorf("restarted = %v, want %v (calls: %v)", got, tc.wantRestart, f.calls)
 		}
+	}
+}
+
+type fakeWinService struct {
+	installed bool
+	running   bool
+	lastCfg   *kservice.Config
+	calls     []string
+}
+
+func (f *fakeWinService) Run() error { return nil }
+func (f *fakeWinService) Start() error {
+	f.calls = append(f.calls, "start "+f.lastCfg.Name)
+	f.running = true
+	return nil
+}
+
+func (f *fakeWinService) Stop() error {
+	f.calls = append(f.calls, "stop "+f.lastCfg.Name)
+	f.running = false
+	return nil
+}
+
+func (f *fakeWinService) Restart() error {
+	f.calls = append(f.calls, "restart "+f.lastCfg.Name)
+	f.running = true
+	return nil
+}
+
+func (f *fakeWinService) Install() error {
+	f.calls = append(f.calls, "install "+f.lastCfg.Name)
+	f.installed = true
+	return nil
+}
+
+func (f *fakeWinService) Uninstall() error {
+	f.calls = append(f.calls, "uninstall "+f.lastCfg.Name)
+	f.installed = false
+	f.running = false
+	return nil
+}
+
+func (f *fakeWinService) Logger(chan<- error) (kservice.Logger, error) { return nil, nil }
+
+func (f *fakeWinService) SystemLogger(chan<- error) (kservice.Logger, error) { return nil, nil }
+
+func (f *fakeWinService) String() string { return f.lastCfg.Name }
+
+func (f *fakeWinService) Platform() string { return "windows-service" }
+
+func (f *fakeWinService) Status() (kservice.Status, error) {
+	if !f.installed {
+		return kservice.StatusUnknown, kservice.ErrNotInstalled
+	}
+	if f.running {
+		return kservice.StatusRunning, nil
+	}
+	return kservice.StatusStopped, nil
+}
+
+func (f *fakeWinService) env(home string) sysEnv {
+	return sysEnv{
+		GOOS: "windows",
+		Home: home,
+		OpenService: func(cfg *kservice.Config) (kservice.Service, error) {
+			f.lastCfg = cfg
+			return f, nil
+		},
+	}
+}
+
+func TestServiceWindowsLifecycle(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	cfg := writeConfig(t)
+	fw := &fakeWinService{}
+	env := fw.env(home)
+
+	// Dry-run previews SCM config without touching SCM.
+	var out bytes.Buffer
+	if err := runService([]string{"install", "--dry-run", "--config", cfg}, env, &out); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Name:        lambe", "Arguments:   run --config " + cfg, "OnFailure:   restart"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("dry-run missing %q:\n%s", want, out.String())
+		}
+	}
+	if len(fw.calls) != 0 {
+		t.Errorf("dry-run touched SCM: %v", fw.calls)
+	}
+
+	// --root is rejected on Windows.
+	if err := runService([]string{"install", "--root", t.TempDir(), "--config", cfg}, env, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "--root") {
+		t.Errorf("--root error = %v", err)
+	}
+
+	// Status before install fails.
+	if err := runService([]string{"status"}, env, &bytes.Buffer{}); err == nil {
+		t.Error("status before install succeeded")
+	}
+
+	// Install registers and starts the Windows service.
+	out.Reset()
+	if err := runService([]string{"install", "--config", cfg}, env, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !fw.installed || !fw.running {
+		t.Fatalf("after install: installed=%v running=%v", fw.installed, fw.running)
+	}
+	if got := strings.Join(fw.calls, ","); got != "install lambe,start lambe" {
+		t.Errorf("install calls = %q", got)
+	}
+
+	// Status succeeds while running.
+	out.Reset()
+	if err := runService([]string{"status"}, env, &out); err != nil {
+		t.Fatalf("status while running: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "is running") {
+		t.Errorf("status output = %s", out.String())
+	}
+
+	// Reinstall without --force refuses.
+	if err := runService([]string{"install", "--config", cfg}, env, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "--force") {
+		t.Errorf("reinstall without --force = %v", err)
+	}
+
+	// Reinstall with --force stops, uninstalls, installs, and starts.
+	fw.calls = nil
+	if err := runService([]string{"install", "--force", "--config", cfg}, env, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(fw.calls, ","); got != "stop lambe,uninstall lambe,install lambe,start lambe" {
+		t.Errorf("force reinstall calls = %q", got)
+	}
+
+	// Uninstall stops and deletes the service, and a second uninstall is idempotent.
+	fw.calls = nil
+	if err := runService([]string{"uninstall"}, env, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if fw.installed || fw.running {
+		t.Fatalf("after uninstall: installed=%v running=%v", fw.installed, fw.running)
+	}
+	if err := runService([]string{"uninstall"}, env, &bytes.Buffer{}); err != nil {
+		t.Fatalf("idempotent uninstall: %v", err)
+	}
+
+	// --no-start and --label isolate custom service names.
+	fw.calls = nil
+	if err := runService([]string{"install", "--no-start", "--label", "dev.lambe", "--config", cfg}, env, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if !fw.installed || fw.running || fw.lastCfg.Name != "dev.lambe" {
+		t.Fatalf("no-start labeled install: installed=%v running=%v name=%q", fw.installed, fw.running, fw.lastCfg.Name)
 	}
 }

@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/andrew-bierman/lambe/internal/proc"
 )
 
 func TestSanitizeKey(t *testing.T) {
@@ -239,7 +241,7 @@ func TestInterruptedCreationStartsOver(t *testing.T) {
 	if err != nil || pid <= 1 {
 		t.Fatalf("hook pid %q: %v", data, err)
 	}
-	_ = syscall.Kill(pid, syscall.SIGKILL)
+	_ = proc.KillProcess(pid, syscall.SIGKILL)
 
 	m := NewWorkspaceManager(root, nil)
 	hooks := map[HookName]string{HookAfterCreate: "echo ran >>created"}

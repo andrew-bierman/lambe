@@ -7,11 +7,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/andrew-bierman/lambe/internal/gate"
+	"github.com/andrew-bierman/lambe/internal/proc"
 	"github.com/andrew-bierman/lambe/internal/symphony"
 	"github.com/andrew-bierman/lambe/internal/tracker"
 )
@@ -23,9 +23,10 @@ import (
 func putGh(t *testing.T, body string) {
 	t.Helper()
 	dir := t.TempDir()
-	syscall.ForkLock.RLock()                                                              // avoid ETXTBSY: no fork while the write fd is open
-	err := os.WriteFile(filepath.Join(dir, "gh"), []byte("#!/bin/sh\n"+body+"\n"), 0o700) //nolint:gosec // G306: the fake gh must be executable.
-	syscall.ForkLock.RUnlock()
+	var err error
+	proc.WithForkLock(func() {
+		err = os.WriteFile(filepath.Join(dir, "gh"), []byte("#!/bin/sh\n"+body+"\n"), 0o700) //nolint:gosec // G306: the fake gh must be executable.
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +175,7 @@ func TestShellGateLeavesNoProcesses(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for deadline := time.Now().Add(20 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(20 * time.Millisecond) {
+			for deadline := time.Now().Add(20 * time.Second); proc.ProcessAlive(pid); time.Sleep(20 * time.Millisecond) {
 				if time.Now().After(deadline) {
 					t.Fatalf("process %d outlived the gate", pid)
 				}

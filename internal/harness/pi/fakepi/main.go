@@ -45,6 +45,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/andrew-bierman/lambe/internal/proc"
 )
 
 const (
@@ -310,7 +312,16 @@ func (f *fake) stopMembers() {
 	f.mu.Unlock()
 	signalAll := func(sig syscall.Signal) (alive bool) {
 		for _, m := range members {
-			if m.Process.Signal(sig) == nil && syscall.Kill(m.Process.Pid, 0) == nil {
+			var err error
+			switch sig {
+			case syscall.SIGKILL:
+				err = m.Process.Kill()
+			case 0:
+				err = proc.KillProcess(m.Process.Pid, 0)
+			default:
+				err = m.Process.Signal(sig)
+			}
+			if err == nil && proc.ProcessAlive(m.Process.Pid) {
 				alive = true
 			}
 		}

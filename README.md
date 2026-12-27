@@ -61,9 +61,17 @@ brew install andrew-bierman/tap/lambe        # macOS and Linux
 go install github.com/andrew-bierman/lambe/cmd/lambe@latest
 ```
 
-**Supported platforms.** macOS and Linux on amd64 and arm64 (the release
-targets). Windows is not supported: the daemon relies on launchd/systemd and
-Unix process groups. WSL2 with the Linux binaries is untested.
+**Supported platforms.** macOS, Linux, and Windows on amd64 and arm64.
+Prebuilt release archives target macOS and Linux; native Windows binaries can
+be built with `go install github.com/andrew-bierman/lambe/cmd/lambe@latest` or
+`go build ./cmd/lambe`. On Windows, Lambe uses `LockFileEx` file locks,
+Windows Job Objects for process-tree cleanup, creation-time process identity
+verification, and Windows Service Control Manager (SCM) via
+`lambe service install` (requires an Administrator prompt). Windows caveats:
+shell completion gates, workspace hooks, and `--symphony` mode expect a POSIX
+`sh`/`bash` on `PATH` (for example Git for Windows); there is no `SIGHUP` live
+config reload (restart the service with `lambe service install --force`); and
+Rex integration is Unix-only.
 
 Each [release](https://github.com/andrew-bierman/lambe/releases) also has
 `.deb`, `.rpm`, and `.apk` packages for amd64 and arm64. They install
@@ -202,7 +210,7 @@ retry, when to stop, and whether the result passed your checks.
 Lambe keeps checkpoints in its state directory and resumes pinned workflows,
 attempts, and retry deadlines. See
 [Keeping the daemon running](docs/REFERENCE.md#keeping-the-daemon-running)
-for launchd and systemd units.
+for launchd, systemd, and Windows Services (`lambe service install`).
 
 **Will agents touch my other tasks?**
 Only tasks that match your configured `labels`. On a shared tracker, set

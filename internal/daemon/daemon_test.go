@@ -69,7 +69,7 @@ func TestExecCommandBoundsWaitForInheritedStdout(t *testing.T) {
 	if err != nil || pid <= 1 {
 		t.Fatalf("invalid child PID: %q", data)
 	}
-	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+	if err := proc.KillProcess(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 		t.Fatalf("clean up child %d: %v", pid, err)
 	}
 }
@@ -729,6 +729,7 @@ func TestDaemonShutdownLadderAndLockRelease(t *testing.T) {
 	if testing.Short() {
 		t.Skip("spawns real children")
 	}
+	requirePOSIXSignals(t)
 	stateDir := t.TempDir()
 	tr := newFakeTracker()
 	tr.issues["issue-1"] = tracker.Issue{ID: "issue-1", Status: "in_progress", Assignee: "lambe@test"}
@@ -791,9 +792,7 @@ func TestDaemonShutdownLadderAndLockRelease(t *testing.T) {
 	d.asm.Children.Add(child)
 	waitForLog(t, logs, daemonRunningMsg) // Run has finished startup and entered its select loop
 
-	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
-		t.Fatalf("send SIGTERM: %v", err)
-	}
+	sendSelfSignal(t, syscall.SIGTERM)
 
 	select {
 	case err := <-runDone:

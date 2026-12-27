@@ -12,7 +12,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
+
+	"github.com/gofrs/flock"
 )
 
 // ErrLockHeld reports that another lambe instance already holds the
@@ -20,12 +21,13 @@ import (
 // is unaffected.
 var ErrLockHeld = errors.New("another lambe instance holds the state lock")
 
-// StateLock is the single-instance lock: an exclusive, non-blocking flock
-// on a file under the lambe state dir, held for the daemon's whole life.
-// The kernel releases it on any exit path, including SIGKILL, so the lock —
-// never the PID file — is the only arbiter of instance uniqueness.
+// StateLock is the single-instance lock: an exclusive, non-blocking file lock
+// (flock on Unix, LockFileEx on Windows) on a file under the lambe state dir,
+// held for the daemon's whole life. The kernel releases it on any exit path,
+// including SIGKILL / TerminateProcess, so the lock — never the PID file — is
+// the only arbiter of instance uniqueness.
 type StateLock struct {
-	file    *os.File
+	fl      *flock.Flock
 	path    string
 	pidPath string
 }
@@ -37,19 +39,16 @@ func AcquireStateLock(path string) (*StateLock, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return nil, fmt.Errorf("state dir: %w", err)
 	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600) // #nosec G304 -- path is daemon state configuration
+	fl := flock.New(path, flock.SetFlag(os.O_CREATE|os.O_RDWR), flock.SetPermissions(0o600))
+	locked, err := fl.TryLock()
 	if err != nil {
-		return nil, fmt.Errorf("open lock file: %w", err)
-	}
-	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		_ = file.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, fmt.Errorf("%w: %s; use lambe tui or lambe logs -follow to view the running daemon; quitting a viewer does not stop it; stop the daemon in its terminal before restarting", ErrLockHeld, path)
-		}
 		return nil, fmt.Errorf("flock %s: %w", path, err)
 	}
+	if !locked {
+		return nil, fmt.Errorf("%w: %s; use lambe tui or lambe logs -follow to view the running daemon; quitting a viewer does not stop it; stop the daemon in its terminal before restarting", ErrLockHeld, path)
+	}
 
-	lock := &StateLock{file: file, path: path, pidPath: path + ".pid"}
+	lock := &StateLock{fl: fl, path: path, pidPath: path + ".pid"}
 	// The PID file is a diagnostic hint for humans; it is never consulted
 	// as an arbiter of instance uniqueness, so a failure to write it is
 	// logged and the lock stands.
@@ -77,17 +76,16 @@ func (l *StateLock) PidHint() int {
 // Release drops the lock and removes the PID hint. It is idempotent and
 // safe to call from defer paths.
 func (l *StateLock) Release() error {
-	if l == nil || l.file == nil {
+	if l == nil || l.fl == nil {
 		return nil
 	}
 	// Remove the hint while still holding the lock: afterwards the file may
 	// already belong to the next instance.
 	_ = os.Remove(l.pidPath)
-	err := syscall.Flock(int(l.file.Fd()), syscall.LOCK_UN)
-	closeErr := l.file.Close()
-	l.file = nil
+	err := l.fl.Unlock()
+	l.fl = nil
 	if err != nil {
 		return fmt.Errorf("unlock %s: %w", l.path, err)
 	}
-	return closeErr
+	return nil
 }
