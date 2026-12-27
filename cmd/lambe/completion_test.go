@@ -63,7 +63,7 @@ func TestCompletionUnknownShellIsUsageError(t *testing.T) {
 func TestCompletionScriptsParse(t *testing.T) {
 	for shell, flag := range map[string]string{"bash": "-n", "zsh": "-n", "fish": "--no-execute"} {
 		path, err := exec.LookPath(shell)
-		if err != nil {
+		if err != nil || !shellRuns(path) {
 			continue
 		}
 		_, script, _ := run(t, "completion", shell)
@@ -74,5 +74,26 @@ func TestCompletionScriptsParse(t *testing.T) {
 		if out, err := exec.Command(path, flag, file).CombinedOutput(); err != nil { //nolint:gosec // G204: shell found on PATH; script written above
 			t.Errorf("%s rejects the script: %v\n%s", shell, err, out)
 		}
+	}
+}
+
+// shellRuns reports whether the shell at path can start at all. A broken
+// version-manager shim is found on PATH but runs nothing, and its failure
+// says nothing about the completion script.
+func shellRuns(path string) bool {
+	return exec.Command(path, "-c", "true").Run() == nil //nolint:gosec // G204: shell found on PATH
+}
+
+func TestShellRunsSkipsBrokenShims(t *testing.T) {
+	dir := t.TempDir()
+	broken := filepath.Join(dir, "zsh")
+	if err := os.WriteFile(broken, []byte("#!/bin/sh\necho 'not a valid shim' >&2\nexit 1\n"), 0o700); err != nil { //nolint:gosec // G306: the test needs an executable
+		t.Fatal(err)
+	}
+	if shellRuns(broken) {
+		t.Error("a shell that exits 1 on every start counts as installed")
+	}
+	if !shellRuns("/bin/sh") {
+		t.Error("/bin/sh does not count as runnable")
 	}
 }

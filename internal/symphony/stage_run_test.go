@@ -444,6 +444,11 @@ func TestStageGateErrorRetriesTheGateOnlyThenEscalates(t *testing.T) {
 	if _, err := os.Stat(f.loop.checkpointPath("i-1")); !os.IsNotExist(err) {
 		t.Error("escalated run kept its checkpoint")
 	}
+	for i, call := range f.gate.calls {
+		if want := i == gateEscalationThreshold-1; call.LastTry != want {
+			t.Errorf("gate call %d: LastTry = %v, want %v", i+1, call.LastTry, want)
+		}
+	}
 }
 
 func TestUnresolvedStageGatesNeverPass(t *testing.T) {
@@ -642,5 +647,83 @@ func TestSymphonyProfileIgnoresStages(t *testing.T) {
 	calls := f.runner.recorded()
 	if len(calls) == 0 || calls[0].Stage != "" || calls[0].Prompt != "Body only" {
 		t.Errorf("calls = %+v", calls)
+	}
+}
+
+// slowChecker lengthens a failover, which asks for the next harness while it
+// changes the stage's failover state.
+type slowChecker struct{ *stageRunner }
+
+func (slowChecker) HarnessAvailable(HarnessChoice) error {
+	time.Sleep(5 * time.Millisecond)
+	return nil
+}
+
+// A stage that trips one limit after another must not share its failover state
+// with the checkpoint a parallel sibling is writing: that is a concurrent map
+// read and write, which kills the process.
+func TestParallelStageFailoverDoesNotRaceWithCheckpoints(t *testing.T) {
+	t.Parallel()
+	f, runner := stageFixture(t, Stage{ID: "limited", Parallel: true}, Stage{ID: "busy", Parallel: true})
+	prepare := f.loop.PrepareWorkflow
+	f.loop.Runner = slowChecker{runner}
+	const last = "h15"
+	f.loop.PrepareWorkflow = func(label string, wf Workflow) (Workflow, error) {
+		wf.Run = &RunSettings{}
+		for i := range 16 {
+			wf.Run.Harnesses = append(wf.Run.Harnesses, HarnessChoice{Name: fmt.Sprintf("h%d", i)})
+		}
+		return prepare(label, wf)
+	}
+	f.gate.outcomes = []GateOutcome{{Verdict: GateGreen}}
+	limits := make(chan struct{}, 16)
+	runner.answers["limited"] = func(_ context.Context, req TurnRequest) (TurnResult, error) {
+		if req.Harness.Name == last {
+			close(limits)
+			return settledStage(req), nil
+		}
+		limits <- struct{}{} // the sibling saves while this limit is handled
+		return TurnResult{Exit: TurnDeferred, WakeAt: time.Now().Add(time.Hour), Output: "quota"}, nil
+	}
+	runner.answers["busy"] = func(_ context.Context, req TurnRequest) (TurnResult, error) {
+		for range limits {
+			if err := req.RecordThread("th", "h"); err != nil {
+				return TurnResult{}, err
+			}
+		}
+		return settledStage(req), nil
+	}
+	tick(t, f, 1)
+	if calls := runner.recorded(); len(calls) != 17 {
+		t.Errorf("%d turns, want 16 harnesses tried and one busy sibling", len(calls))
+	}
+}
+
+func TestResumeStages(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		run         stageRun
+		nextAttempt bool
+		state       stageState
+		turn        int
+	}{
+		"completed is kept":                 {run: stageRun{State: stageCompleted, Turn: 3}, state: stageCompleted, turn: 3},
+		"completed survives a new attempt":  {run: stageRun{State: stageCompleted, Turn: 3}, nextAttempt: true, state: stageCompleted, turn: 3},
+		"settled output waits for its gate": {run: stageRun{State: stageGating, Turn: 2}, state: stageGating, turn: 2},
+		"interrupted turn is replayed":      {run: stageRun{State: stageRunning, Turn: 3}, state: stagePending, turn: 2},
+		"failed starts over":                {run: stageRun{State: stageFailed, Turn: 3}, state: stagePending},
+		"skipped starts over":               {run: stageRun{State: stageSkipped}, state: stagePending},
+		"new attempt starts over":           {run: stageRun{State: stageRunning, Turn: 3}, nextAttempt: true, state: stagePending},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			once := resumeStages(map[string]stageRun{"a": tc.run}, tc.nextAttempt)
+			// A second interruption before the stage runs again changes nothing.
+			for pass, got := range []stageRun{once["a"], resumeStages(once, false)["a"]} {
+				if got.State != tc.state || got.Turn != tc.turn {
+					t.Errorf("pass %d: %q at turn %d, want %q at turn %d", pass+1, got.State, got.Turn, tc.state, tc.turn)
+				}
+			}
+		})
 	}
 }

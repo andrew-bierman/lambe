@@ -5,12 +5,11 @@ on:
     branches: [master]
   pull_request:
 
-# One run per PR; a new push cancels the stale PR run. Pushes to master use a
-# per-SHA group and are never cancelled: a shared group would let GitHub drop the
-# older pending run when several PRs land minutes apart.
+# A new push cancels the older run on the same branch, on master too. A cancelled master commit gets
+# no tag of its own: the next tag covers it.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

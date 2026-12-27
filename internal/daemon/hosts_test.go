@@ -1,13 +1,16 @@
 package daemon
 
 import (
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/andrew-bierman/lambe/internal/config"
+	"github.com/andrew-bierman/lambe/internal/overrides"
 	"github.com/andrew-bierman/lambe/internal/remote"
+	"github.com/andrew-bierman/lambe/internal/symphony"
 	"github.com/andrew-bierman/lambe/internal/tracker"
 	"github.com/andrew-bierman/lambe/internal/worker/sshtest"
 )
@@ -96,6 +99,75 @@ func TestHostsChanged(t *testing.T) {
 		tc.change(updated)
 		if got := hostsChanged(base(), updated); got != tc.want {
 			t.Errorf("%s: hostsChanged = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// With worker.local: false nothing runs here, so no route, stage or failover
+// check may require the agent on this machine. An unknown harness still fails.
+func TestRunChecksWithRemoteOnlyWorkers(t *testing.T) {
+	t.Parallel()
+	cfg := overrideConfig(t.TempDir())
+	cfg.HarnessProfiles["remote"] = config.HarnessProfile{Driver: "claude", Command: []string{"lambe-no-such-agent"}}
+	cfg.Harness = "remote"
+	cfg.Hosts = []config.Host{{Name: "box", Transport: remote.KindSSH, Target: "box", Worker: true}}
+	writeText(t, cfg.WorkflowPath, "---\nstages: [{id: a}, {id: b, harness: remote}]\n---\nx")
+	plans, err := PlanRuns(cfg, overrides.Layers{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, local := range []bool{false, true} {
+		cfg.Worker.Local = local
+		if err := CheckRuns(cfg, plans, nil); (err != nil) != local {
+			t.Errorf("worker.local %v: CheckRuns = %v", local, err)
+		}
+		if err := newHarnessRunner("remote", cfg).HarnessAvailable(symphony.HarnessChoice{Name: "remote"}); (err != nil) != local {
+			t.Errorf("worker.local %v: HarnessAvailable = %v", local, err)
+		}
+	}
+	cfg.Worker.Local = false
+	if err := newHarnessRunner("remote", cfg).HarnessAvailable(symphony.HarnessChoice{Name: "no-such-harness"}); err == nil {
+		t.Error("an unknown harness must stay unavailable")
+	}
+}
+
+// A workflow named on the command line outlives a reload, like the override
+// flags do; one from the config file follows the file.
+func TestMuxReloadKeepsTheCommandLineWorkflow(t *testing.T) {
+	t.Parallel()
+	for _, fromFlag := range []bool{true, false} {
+		root := t.TempDir()
+		file := filepath.Join(root, "config.yaml")
+		text := "multiplex: {enable: true}\ntrackers:\n"
+		for _, name := range []string{"a", "b"} {
+			writeText(t, filepath.Join(root, name, "WORKFLOW.md"), "own")
+			text += "  - {name: " + name + ", type: repo, path: " + filepath.Join(root, name) + "}\n"
+		}
+		writeText(t, file, text+"workflow_path: "+filepath.Join(root, "old.md")+"\n")
+		cfg, err := config.Load(config.Options{File: file})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := filepath.Join(root, "new.md")
+		if fromFlag {
+			want = filepath.Join(root, "flag.md")
+			cfg.UseWorkflow(want)
+		}
+		m, err := NewMux(MuxOptions{
+			Options:   Options{Config: cfg, ConfigPath: file, StateDir: filepath.Join(root, "state"), Log: slog.New(slog.DiscardHandler)},
+			WireStore: func(*config.Config) func(*Assembly) error { return nil },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeText(t, file, text+"workflow_path: "+filepath.Join(root, "new.md")+"\n")
+		for range 2 { // the second reload starts from a reloaded configuration
+			m.reload()
+			for _, s := range m.stores {
+				if got := s.config().WorkflowPath; got != want {
+					t.Errorf("from flag %v: store %s uses %s after a reload, want %s", fromFlag, s.name, got, want)
+				}
+			}
 		}
 	}
 }

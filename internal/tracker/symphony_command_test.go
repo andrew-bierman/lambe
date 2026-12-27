@@ -43,9 +43,7 @@ case "$request" in
 *) exit 21 ;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(dir, "adapter"), []byte(script), 0o700); err != nil { // #nosec G306 -- private, directly invoked test fixture
-		t.Fatal(err)
-	}
+	tracker.WriteExecutable(t, filepath.Join(dir, "adapter"), script) // not os.WriteFile: a parallel fork would make exec fail with ETXTBSY
 	var reader tracker.SymphonyReader
 	reader, err := tracker.NewSymphonyCommand([]string{"./adapter", "project-a"}, dir)
 	if err != nil {

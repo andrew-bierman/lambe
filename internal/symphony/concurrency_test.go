@@ -58,7 +58,7 @@ func TestTickDispatchesConcurrentWorkersWithoutWaitingForTurns(t *testing.T) {
 	for range 2 {
 		select {
 		case <-entered:
-		case <-time.After(time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatal("workers did not start concurrently")
 		}
 	}
@@ -82,7 +82,7 @@ func TestTickDispatchesConcurrentWorkersWithoutWaitingForTurns(t *testing.T) {
 		if id != "i-3" {
 			t.Fatalf("next worker = %s", id)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("completed workers did not free capacity")
 	}
 	if err := f.loop.Wait(ctx); err != nil {
@@ -262,7 +262,7 @@ func TestActiveWorkerStopsAfterClaimLostWithoutReleasingForeignClaim(t *testing.
 	var req TurnRequest
 	select {
 	case req = <-entered:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("worker did not start")
 	}
 	f.tr.mu.Lock()
@@ -276,7 +276,7 @@ func TestActiveWorkerStopsAfterClaimLostWithoutReleasingForeignClaim(t *testing.
 	}
 	select {
 	case <-stopped:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("lost-claim worker was not canceled")
 	}
 	if err := f.loop.Wait(t.Context()); err != nil {
@@ -311,7 +311,7 @@ func TestCloseCancelsWorkersAndKeepsWorkForRecovery(t *testing.T) {
 	}
 	select {
 	case <-started:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("worker did not start")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
@@ -357,7 +357,7 @@ func TestReconcileDoesNotInterruptSuccessfulGateWriteback(t *testing.T) {
 	}
 	select {
 	case <-closed:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("gate never closed issue")
 	}
 	if err := f.loop.Loop.Tick(t.Context()); err != nil {

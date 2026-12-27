@@ -2,9 +2,10 @@ package tracker_test
 
 import (
 	"errors"
-	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/andrew-bierman/lambe/internal/tracker"
@@ -39,9 +40,7 @@ case "$request" in
 *) echo '{"version":2,"result":null}' ;;
 esac
 `
-	if err := os.WriteFile(executable, []byte(script), 0o700); err != nil { // #nosec G306 -- private, directly invoked test fixture
-		t.Fatal(err)
-	}
+	tracker.WriteExecutable(t, executable, script) // not os.WriteFile: a parallel fork would make exec fail with ETXTBSY
 	c, err := tracker.NewCommand([]string{"./adapter"}, dir, "lambe@test")
 	if err != nil {
 		t.Fatal(err)
@@ -103,9 +102,7 @@ func commandAdapter(t *testing.T, arms string) *tracker.Command {
 	dir := t.TempDir()
 	script := "#!/bin/sh\nIFS= read -r request\ncase \"$request\" in\n" +
 		`*'"method":"capabilities"'*) echo '{"version":1,"result":{}}' ;;` + "\n" + arms + "\nesac\n"
-	if err := os.WriteFile(filepath.Join(dir, "adapter"), []byte(script), 0o700); err != nil { // #nosec G306 -- private, directly invoked test fixture
-		t.Fatal(err)
-	}
+	tracker.WriteExecutable(t, filepath.Join(dir, "adapter"), script) // not os.WriteFile: a parallel fork would make exec fail with ETXTBSY
 	c, err := tracker.NewCommand([]string{"./adapter"}, dir, "lambe@test")
 	if err != nil {
 		t.Fatal(err)
@@ -177,5 +174,32 @@ func TestCommandAdapterOversizedResponseNamesTheLimit(t *testing.T) {
 	var adapterErr *tracker.AdapterError
 	if got != nil || !errors.As(err, &adapterErr) || !strings.Contains(err.Error(), "exceeds 16 MiB") {
 		t.Fatalf("oversized response = %+v, %v, want an error naming the 16 MiB limit", got, err)
+	}
+}
+
+// TestCommandAdapterFixtureSurvivesConcurrentForks pins that writing the fake
+// adapter never races a fork elsewhere in the process: a child that inherits
+// the write descriptor makes exec of the fresh script fail with ETXTBSY.
+func TestCommandAdapterFixtureSurvivesConcurrentForks(t *testing.T) {
+	t.Parallel()
+	stop := make(chan struct{})
+	var forks sync.WaitGroup
+	for range 4 {
+		forks.Add(1)
+		go func() {
+			defer forks.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					_ = exec.Command("true").Run()
+				}
+			}
+		}()
+	}
+	defer func() { close(stop); forks.Wait() }()
+	for range 150 {
+		commandAdapter(t, "")
 	}
 }

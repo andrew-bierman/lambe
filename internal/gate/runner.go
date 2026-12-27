@@ -355,6 +355,9 @@ func (r *Runner) ShouldDispatch(ctx context.Context, issue string) (bool, error)
 //
 // A request with a Stage judges one step of a multi-stage run. Red and error
 // verdicts are written back as for a whole run, but green leaves the issue open.
+// The issue's escalation counters are not used for its errors, because parallel
+// stages would reset and advance each other's streaks: the caller counts them
+// per stage and sets LastTry.
 func (r *Runner) Evaluate(ctx context.Context, req symphony.GateRequest) (symphony.GateOutcome, error) {
 	var specs []Spec
 	var err error
@@ -407,9 +410,6 @@ func (r *Runner) Evaluate(ctx context.Context, req symphony.GateRequest) (sympho
 		return r.settleRed(ctx, req, output)
 	}
 	if req.Stage != "" {
-		if err := r.Esc.ResetCounters(ctx, req.Issue.ID); err != nil {
-			r.Log.Warn("counter reset failed", "issue", req.Issue.ID, "error", err)
-		}
 		return symphony.GateOutcome{Verdict: symphony.GateGreen, Output: output}, nil
 	}
 	return r.settleGreen(ctx, req, output)
@@ -599,7 +599,9 @@ func atStage(req symphony.GateRequest) string {
 // settleErr records the undecided-gate outcome without consuming the
 // attempt budget, counting infra failures and pending-condition deferrals
 // separately; either counter past its threshold escalates to
-// needs-human so deferral is never an infinite silent loop. It performs
+// needs-human so deferral is never an infinite silent loop. So does the
+// caller's last try, whatever the counters say: a streak that mixes both kinds
+// ends the run before either counter is full. It performs
 // no parking writeback: GateErr is returned bare and the caller owns
 // re-evaluation timing, so the gate must not defer the issue out from
 // under the caller's retry schedule.
@@ -607,14 +609,18 @@ func (r *Runner) settleErr(ctx context.Context, req symphony.GateRequest, output
 	id := req.Issue.ID
 	var escalated bool
 	var err error
-	if infra {
+	switch {
+	case req.Stage != "":
+	case infra:
 		escalated, err = r.Esc.RecordGateError(ctx, id)
-	} else {
+	default:
 		escalated, err = r.Esc.RecordDeferral(ctx, id)
 	}
 	if err != nil {
 		r.Log.Warn("escalation counter update failed", "issue", id, "error", err)
 	}
+	// An interrupted evaluation is repeated later and says nothing about the gate.
+	escalated = escalated || (req.LastTry && ctx.Err() == nil)
 	if escalated {
 		reason := "consecutive gate errors exceeded the escalation threshold"
 		if !infra {

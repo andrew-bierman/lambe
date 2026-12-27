@@ -134,6 +134,10 @@ type GateRequest struct {
 	// graph continue: the evaluator must not complete the issue. Empty judges
 	// the whole run.
 	Stage string
+	// LastTry reports that the caller gives the run up if the gate cannot be
+	// decided this time. The evaluator must then hand the issue to a human:
+	// nothing else would, and the released issue would be claimed afresh.
+	LastTry bool
 	// CheckTimeout and AttemptCap override the evaluator's own when positive.
 	CheckTimeout time.Duration
 	AttemptCap   int
@@ -1688,6 +1692,7 @@ func (w *worker) evaluateGate(ctx context.Context, s *session, output string, lo
 		Revision:  s.wf.Revision,
 		GateSpec:  s.wf.GateSpec,
 		Output:    output,
+		LastTry:   s.gateErrors+1 >= gateEscalationThreshold,
 	}
 	if run := s.wf.Run; run != nil {
 		req.CheckTimeout, req.AttemptCap = run.GateCheckTimeout, run.AttemptCap

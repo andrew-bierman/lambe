@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -481,5 +482,29 @@ func TestResolveStateDirReportsItsSource(t *testing.T) {
 	t.Setenv("LAMBE_STATE_DIR", "/override")
 	if dir, src := ResolveStateDir(); dir != "/override" || src != StateDirEnv || DefaultStateDir() != "/override" {
 		t.Errorf("override = %q, %q", dir, src)
+	}
+}
+
+type deferredReadFailure struct {
+	tracker.Tracker
+	err error
+}
+
+func (tr deferredReadFailure) Dispatchable(ctx context.Context, query tracker.DispatchQuery) ([]tracker.Issue, error) {
+	if slices.Contains(query.Statuses, tracker.StatusDeferred) {
+		return nil, tr.err
+	}
+	return tr.Tracker.Dispatchable(ctx, query)
+}
+
+// An unreadable deferred front must not be reported as "none".
+func TestBuildReportPropagatesDeferredReadFailure(t *testing.T) {
+	t.Parallel()
+	tr := deferredReadFailure{
+		Tracker: newFakeTracker(),
+		err:     &tracker.ExitError{Code: 1, Stderr: "Error: database unavailable\n"},
+	}
+	if _, err := BuildReport(t.Context(), tr, nil, nil); !errors.Is(err, tr.err) {
+		t.Fatalf("BuildReport error = %v, want %v", err, tr.err)
 	}
 }

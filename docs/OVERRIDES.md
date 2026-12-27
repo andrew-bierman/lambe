@@ -108,9 +108,12 @@ gates:
 - Mappings merge key by key, so the example keeps the tracked `gates.dir`.
   Lists, such as `gates.checks`, `fallback_harness` and `stages`, replace the
   tracked list whole. A key left empty keeps the tracked value.
+- A different `harness` drops the tracked `model`, as between the other layers.
+  `stages` and its alias `dag` replace each other.
 - Only the front matter is read. The prompt always comes from `WORKFLOW.md`;
   a local file with a prompt body is rejected.
-- Edits to either file reload from the next claim. A bad edit is logged and the
+- Edits to either file, and a permission fix to the local one, reload from the
+  next claim. A bad edit is logged and the
   last good workflow stays in force.
 - The merged result is still a workflow layer: `.lambe.local.yaml`,
   `overrides.yaml` and flags override it.

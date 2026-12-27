@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 
 	"github.com/knadh/koanf/parsers/yaml"
@@ -52,7 +53,11 @@ func ReadWorkflow(path string) ([]byte, error) {
 // MergeLocalWorkflow layers the front matter of a WORKFLOW.local.md over a
 // WORKFLOW.md. Mappings merge key by key, recursively; any other value,
 // including a list such as gates.checks or fallback_harness, replaces the
-// base value whole. A key left empty (null) keeps the base value. The prompt
+// base value whole; gates.dir and gates.checks are alternatives, so setting
+// either drops the other from the base. A key left empty (null) keeps the base value. As in the
+// other override layers, another harness drops the base model, which was chosen
+// for the base harness. A stage graph replaces the base graph under either of
+// its keys, stages and dag. The prompt
 // body always comes from base: a local file with a non-blank body is an error,
 // because that text would otherwise be ignored. Front matter that sets nothing
 // returns base unchanged.
@@ -85,6 +90,7 @@ func MergeLocalWorkflow(base, local []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	dropReplaced(merged, overlay)
 	mergeFront(merged, overlay)
 	front, err := yamlnode.Marshal(merged)
 	if err != nil {
@@ -116,6 +122,9 @@ func parseFront(front []byte, name string) (map[string]any, error) {
 		}
 		return nil, fmt.Errorf("%w: parse %s front matter: %w", class, name, err)
 	}
+	if parsed == nil { // only comments
+		return map[string]any{}, nil
+	}
 	return parsed, nil
 }
 
@@ -127,6 +136,28 @@ func setsAnything(overlay map[string]any) bool {
 		}
 	}
 	return false
+}
+
+// dropReplaced removes the base settings that an overlay replaces by setting a
+// different key.
+func dropReplaced(base, overlay map[string]any) {
+	if harness := overlay["harness"]; harness != nil && !reflect.DeepEqual(harness, base["harness"]) {
+		delete(base, "model")
+	}
+	for key, alias := range map[string]string{"stages": "dag", "dag": "stages"} {
+		if overlay[key] != nil {
+			delete(base, alias)
+		}
+	}
+	// gates.dir and gates.checks are alternative gate sources, and the layer
+	// that sets either one decides which is used. Merging them key by key would
+	// leave both set, which the workflow then rejects.
+	if over, ok := overlay["gates"].(map[string]any); ok && (over["dir"] != nil || over["checks"] != nil) {
+		if gates, ok := base["gates"].(map[string]any); ok {
+			delete(gates, "dir")
+			delete(gates, "checks")
+		}
+	}
 }
 
 // mergeFront merges src into dst: nested mappings merge recursively, null

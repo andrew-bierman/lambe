@@ -73,7 +73,9 @@ func resumeStages(stages map[string]stageRun, nextAttempt bool) map[string]stage
 		case stageRunning:
 			run.Turn = max(0, run.Turn-1)
 			run.State = stagePending
-		case stagePending, stageFailed, stageSkipped:
+		case stagePending:
+			// Already rewound by a pass that ended before the stage ran again.
+		case stageFailed, stageSkipped:
 			run.Turn, run.GateErrors, run.State = 0, 0, stagePending
 		}
 		if nextAttempt && run.State == stagePending {
@@ -408,7 +410,9 @@ func (p *stagePass) prompt(ctx context.Context, stage Stage, log *slog.Logger) (
 			return p.fail(id, "prompt render failed: "+err.Error(), log), false
 		}
 		err = p.update(id, func(run *stageRun) {
-			run.State, run.Turn, run.Failover = stageRunning, turn, choice
+			// A clone, because choice is modified after the turn while siblings
+			// serialize the saved copy.
+			run.State, run.Turn, run.Failover = stageRunning, turn, choice.clone()
 			s.started = true
 		})
 		if err != nil {
@@ -461,7 +465,7 @@ func (p *stagePass) prompt(ctx context.Context, stage Stage, log *slog.Logger) (
 		}
 		settled := next.exit == stageExitDone && res.Exit == TurnSuccess && res.Settled
 		err = p.update(id, func(run *stageRun) {
-			run.Failover = choice
+			run.Failover = choice.clone()
 			if res.ThreadID != "" {
 				run.Thread, run.ThreadHarness = res.ThreadID, res.ThreadHarness
 			}
@@ -545,6 +549,7 @@ func (p *stagePass) judge(ctx context.Context, stage Stage, log *slog.Logger) st
 		}
 	}
 	for {
+		req.LastTry = p.get(id).GateErrors+1 >= gateEscalationThreshold
 		// The verdict can move the issue to a human; a poll must not cut
 		// that write short.
 		p.w.stageGates.Add(1)
