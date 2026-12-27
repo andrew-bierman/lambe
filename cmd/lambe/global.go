@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -53,6 +54,15 @@ func runGlobalWith(args []string, out io.Writer, dial hostqueue.Dialer) error {
 		hostNames = append(hostNames, name)
 		return nil
 	})
+	var cliPeers []stateapi.Peer
+	fs.Func("peer", "also query this remote stateapi peer URL or NAME=URL (repeatable)", func(spec string) error {
+		p, err := stateapi.ParsePeerSpec(spec)
+		if err != nil {
+			return err
+		}
+		cliPeers = append(cliPeers, p)
+		return nil
+	})
 	var dirs []string
 	fs.Func("state-dir", "directory to discover (repeatable; defaults to the current Lambe state dir)", func(path string) error {
 		if path == "" {
@@ -73,19 +83,27 @@ func runGlobalWith(args []string, out io.Writer, dial hostqueue.Dialer) error {
 	if len(dirs) == 0 {
 		dirs = append(dirs, daemon.DefaultStateDir())
 	}
-	// Only a call that names hosts reads the config, so a broken one cannot
-	// stop a local listing.
+	if *onlyProject && (*allHosts || len(hostNames) > 0 || len(cliPeers) > 0) {
+		return usageError{errors.New("--project selects a folder on this machine; it cannot be combined with --peer, --host, or --all-hosts")}
+	}
+	// Only a call that names hosts or --config requires the config to be valid,
+	// so a broken one cannot stop a local listing.
 	var hosts []config.Host
 	if *allHosts || len(hostNames) > 0 {
-		if *onlyProject {
-			return usageError{errors.New("--project selects a folder on this machine; it cannot be combined with --host or --all-hosts")}
-		}
 		var err error
 		if hosts, err = selectHosts(*configFile, *allHosts, hostNames); err != nil {
 			return err
 		}
 	}
-	queues, err := collectQueues(dirs, hosts, hostqueue.Client{Timeout: *timeout, Dial: dial})
+	var peers []stateapi.Peer
+	if !*onlyProject {
+		cfgPeers, err := loadConfiguredPeers(*configFile)
+		if err != nil {
+			return err
+		}
+		peers = mergePeers(cfgPeers, cliPeers)
+	}
+	queues, err := collectQueues(dirs, hosts, hostqueue.Client{Timeout: *timeout, Dial: dial}, peers, *timeout)
 	if err != nil {
 		return err
 	}
@@ -165,20 +183,28 @@ func selectHosts(configFile string, all bool, names []string) ([]config.Host, er
 	return picked, nil
 }
 
-// collectQueues reads this machine's queues and those of hosts at the same
-// time. Local queues come first, then each host's in the given order.
-func collectQueues(dirs []string, hosts []config.Host, client hostqueue.Client) ([]globalQueue, error) {
+// collectQueues reads this machine's queues and those of hosts and peers at
+// the same time. Local queues come first, then hosts, then peers.
+func collectQueues(dirs []string, hosts []config.Host, client hostqueue.Client, peers []stateapi.Peer, peerTimeout time.Duration) ([]globalQueue, error) {
 	ctx := context.Background()
 	remotes := make(chan []globalQueue, 1)
-	if len(hosts) > 0 {
+	peerCh := make(chan []globalQueue, 1)
+	if len(hosts) > 0 || len(peers) > 0 {
 		// Transport clients run in their own process groups, so an interrupt
 		// at the terminal has to be passed on to them.
 		var stop context.CancelFunc
 		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
+	}
+	if len(hosts) > 0 {
 		go func() { remotes <- client.Query(ctx, hosts) }()
 	} else {
 		remotes <- nil
+	}
+	if len(peers) > 0 {
+		go func() { peerCh <- queryPeerQueues(ctx, peers, peerTimeout) }()
+	} else {
+		peerCh <- nil
 	}
 	localCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -189,10 +215,109 @@ func collectQueues(dirs []string, hosts []config.Host, client hostqueue.Client) 
 	for _, queue := range <-remotes {
 		queues = append(queues, cleanRemoteQueue(queue))
 	}
+	for _, queue := range <-peerCh {
+		queues = append(queues, cleanRemoteQueue(queue))
+	}
 	if ctx.Err() != nil {
 		return nil, errors.New("interrupted")
 	}
 	return queues, nil
+}
+
+func loadConfiguredPeers(configFile string) ([]stateapi.Peer, error) {
+	cfg, _, err := loadConfig(configFile)
+	if err != nil {
+		// Only fail if --config was explicitly provided; otherwise a broken
+		// local config file should not break `lambe global` for local dirs.
+		if configFile != "" {
+			return nil, err
+		}
+		return nil, nil
+	}
+	peers := make([]stateapi.Peer, 0, len(cfg.Global.Peers))
+	for _, p := range cfg.Global.Peers {
+		peers = append(peers, stateapi.Peer{Name: p.Name, URL: p.URL, Token: p.Token})
+	}
+	return peers, nil
+}
+
+func mergePeers(configured, cli []stateapi.Peer) []stateapi.Peer {
+	if len(configured) == 0 {
+		return cli
+	}
+	if len(cli) == 0 {
+		return configured
+	}
+	out := make([]stateapi.Peer, 0, len(configured)+len(cli))
+	byURL := make(map[string]int, len(configured)+len(cli))
+	add := func(p stateapi.Peer) {
+		key, err := stateapi.PeerStatusURL(p.URL)
+		if err != nil {
+			key = p.URL
+		}
+		if idx, exists := byURL[key]; exists {
+			out[idx] = p
+			return
+		}
+		byURL[key] = len(out)
+		out = append(out, p)
+	}
+	for _, p := range configured {
+		add(p)
+	}
+	for _, p := range cli {
+		add(p)
+	}
+	return out
+}
+
+func queryPeerQueues(ctx context.Context, peers []stateapi.Peer, timeout time.Duration) []globalQueue {
+	results := stateapi.QueryPeers(ctx, peers, timeout)
+	queues := make([]globalQueue, 0, len(results))
+	for _, res := range results {
+		hostName := stateapi.PeerDisplayName(res.Peer, res.Status)
+		q := globalQueue{
+			Host:       hostName,
+			StateDir:   res.Peer.URL,
+			Instance:   cmp.Or(res.Status.Daemon.Machine, hostName),
+			Machine:    res.Status.Daemon.Machine,
+			ConfigPath: res.Status.Daemon.ConfigPath,
+			Rows:       []httpstate.QueueRowDTO{},
+		}
+		if res.Err != nil {
+			q.Error = res.Err.Error()
+			q.ErrorKind = peerErrorKind(res.Kind)
+			queues = append(queues, q)
+			continue
+		}
+		if res.Status.Rows != nil {
+			q.Rows = res.Status.Rows
+		}
+		for _, run := range res.Status.Runs {
+			q.Runs = append(q.Runs, globalRun{
+				ID:       run.Issue,
+				Title:    run.Identifier,
+				Phase:    cmp.Or(run.Phase, run.State),
+				Attempt:  run.Attempt,
+				Workflow: run.Workflow,
+			})
+		}
+		queues = append(queues, q)
+	}
+	return queues
+}
+
+func peerErrorKind(kind string) hostqueue.ErrorKind {
+	switch kind {
+	case "offline":
+		return hostqueue.KindOffline
+	case "timeout":
+		return hostqueue.KindTimeout
+	case "incompatible":
+		return hostqueue.KindIncompatible
+	default:
+		return hostqueue.KindFailed
+	}
 }
 
 // cleanRemoteQueue strips terminal control characters from another host's

@@ -61,6 +61,7 @@ var keyTable = []KeyInfo{
 	{Path: "rex.enable", Type: "boolean", Default: "false", Summary: "Opt in to daemon-side Rex sessions and status badges. Rex palette actions can read Lambe state without it.", kind: kindBool},
 	{Path: "capabilities", Type: "list", Summary: "Names describing this host, matched by `lambe/requires:<name>` and `lambe/prefers:<name>` task labels. See MULTI-MACHINE.md.", kind: kindList},
 	{Path: "hosts", Type: "list", Summary: "Other machines, each with `name`, `transport` (`ssh` or `rex`), optional `target`, `capabilities`, `state_dirs`, and `lambe` (path of the remote binary). `worker: true` also runs agents there and accepts `workspace_root`, `max_concurrent`, `max_load`, and `env`. See MULTI-MACHINE.md.", kind: kindList},
+	{Path: "global.peers", Type: "list", Summary: "Remote `stateapi` peers queried by `lambe global`, each with `url` (`http://` or `https://`), optional `name`, and optional `token`.", kind: kindList},
 	{Path: "worker.local", Type: "boolean", Default: "true", Summary: "Run agents on this host as well as on worker `hosts`. Turning it off requires a worker host.", kind: kindBool},
 	{Path: "worker.local_max_concurrent", Type: "integer", Default: "0", Summary: "Most agents on this host when worker `hosts` are configured. `0` leaves only the workflow's own limit.", kind: kindInt},
 	{Path: "worker.offline_grace", Type: "duration", Default: "10m", Summary: "How long a worker host that already ran part of a task must stay unreachable before the task restarts elsewhere as a new attempt. Work that never started moves immediately.", kind: kindDuration},
@@ -210,10 +211,11 @@ func ReferenceMarkdown() string {
 
 // listItemKeys are the keys allowed inside each mapping of a list key.
 var listItemKeys = map[string][]string{
-	"harnesses": {"name", "driver", "command", "env"},
-	"hosts":     {"name", "transport", "target", "capabilities", "state_dirs", "lambe", "worker", "workspace_root", "max_concurrent", "max_load", "env"},
-	"trackers":  {"name", "type", "path", "command", "formula_dir", "workflow_path"},
-	"workflows": {"name", "label", "path", "gate_dir", "harness"},
+	"harnesses":    {"name", "driver", "command", "env"},
+	"hosts":        {"name", "transport", "target", "capabilities", "state_dirs", "lambe", "worker", "workspace_root", "max_concurrent", "max_load", "env"},
+	"global.peers": {"name", "url", "token"},
+	"trackers":     {"name", "type", "path", "command", "formula_dir", "workflow_path"},
+	"workflows":    {"name", "label", "path", "gate_dir", "harness"},
 }
 
 // checkFileKeys reports every key in the config file that lambe does not

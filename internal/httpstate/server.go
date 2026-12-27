@@ -310,6 +310,7 @@ func New(source StateSource, ln net.Listener) *Server {
 	s := &Server{source: source, ln: ln, bodyTimeout: requestBodyTimeout, drain: shutdownDrain}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/state", s.handleState)
+	mux.HandleFunc("GET /api/v1/status", s.handleStatus)
 	mux.HandleFunc("GET /api/v1/queue", s.handleQueue)
 	mux.HandleFunc("GET /api/v1/history", s.handleHistory)
 	mux.HandleFunc("GET /api/v1/{issue}", s.handleIssue)
@@ -495,6 +496,31 @@ func rateLimitsDTO(r *RateLimits) *RateLimitsDTO {
 	return &RateLimitsDTO{ID: r.ID, Name: r.Name, ReachedType: r.ReachedType, Primary: window(r.Primary), Secondary: window(r.Secondary)}
 }
 
+// handleStatus serves a combined snapshot + queue readiness view for
+// multi-host aggregation.
+func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, NewStatusResponse(s.source.Snapshot(), s.source.Queue(), s.source.Identity(), time.Now()))
+}
+
+// NewStatusResponse builds the GET /api/v1/status DTO from snapshot and queue.
+func NewStatusResponse(snap Snapshot, queue Queue, id Daemon, now time.Time) StatusResponse {
+	s := NewSnapshotResponse(snap, id, now)
+	return StatusResponse{
+		SchemaVersion:      s.SchemaVersion,
+		Daemon:             s.Daemon,
+		Runs:               s.Runs,
+		NeedsHuman:         s.NeedsHuman,
+		GateRejections:     s.GateRejections,
+		Rows:               queueRowsDTO(queue.Rows),
+		RunsAsOf:           s.RunsAsOf,
+		NeedsHumanAsOf:     s.NeedsHumanAsOf,
+		GateRejectionsAsOf: s.GateRejectionsAsOf,
+		QueueAsOf:          formatTime(queue.AsOf),
+		TickAt:             s.TickAt,
+		StallAfterSeconds:  s.StallAfterSeconds,
+	}
+}
+
 // handleQueue serves the cached readiness projection; it never touches the
 // tracker, so repeated calls cost one cache read.
 func (s *Server) handleQueue(w http.ResponseWriter, _ *http.Request) {
@@ -503,9 +529,14 @@ func (s *Server) handleQueue(w http.ResponseWriter, _ *http.Request) {
 		SchemaVersion: SchemaVersion,
 		Daemon:        daemonDTO(s.source.Identity()),
 		AsOf:          formatTime(queue.AsOf),
-		Rows:          make([]QueueRowDTO, 0, len(queue.Rows)),
+		Rows:          queueRowsDTO(queue.Rows),
 	}
-	for _, row := range queue.Rows {
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func queueRowsDTO(rows []QueueRow) []QueueRowDTO {
+	out := make([]QueueRowDTO, 0, len(rows))
+	for _, row := range rows {
 		qr := QueueRowDTO{
 			ID:      row.ID,
 			Title:   row.Title,
@@ -515,9 +546,9 @@ func (s *Server) handleQueue(w http.ResponseWriter, _ *http.Request) {
 		for _, b := range row.Blockers {
 			qr.Blockers = append(qr.Blockers, QueueBlockerDTO(b))
 		}
-		resp.Rows = append(resp.Rows, qr)
+		out = append(out, qr)
 	}
-	writeJSON(w, http.StatusOK, resp)
+	return out
 }
 
 // handleHistory serves the merged terminal-and-archived runs.

@@ -187,6 +187,7 @@ re-derive the default or guess at an override:
 | Method | Path | Response DTO | Success status |
 | --- | --- | --- | --- |
 | GET | `/api/v1/state` | `SnapshotResponse` | 200 |
+| GET | `/api/v1/status` | `StatusResponse` | 200 |
 | GET | `/api/v1/queue` | `QueueResponse` | 200 |
 | GET | `/api/v1/history` | `HistoryResponse` | 200 |
 | GET | `/api/v1/{issue}` | `IssueResponse` | 200 |
@@ -198,7 +199,7 @@ should restrict requests to GET. Use GET to poll for changes.
 
 ### Route precedence
 
-The literal path names `state`, `queue`, `history`, `refresh`, and `enqueue` under
+The literal path names `state`, `status`, `queue`, `history`, `refresh`, and `enqueue` under
 `/api/v1/` are **reserved**: they match their own routes before the
 `/api/v1/{issue}` wildcard. An issue whose identifier collides with a
 reserved name — `state`, for example — is shadowed: `GET /api/v1/state`

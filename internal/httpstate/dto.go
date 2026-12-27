@@ -272,6 +272,24 @@ type QueueRowDTO struct {
 	Blockers []QueueBlockerDTO `json:"blockers,omitempty"`
 }
 
+// StatusResponse is the DTO for GET /api/v1/status: a combined read of
+// the daemon's live snapshot and cached queue readiness for remote
+// multi-host aggregation (e.g. `lambe global --peer`).
+type StatusResponse struct {
+	SchemaVersion      int                `json:"schema_version"`
+	Daemon             DaemonDTO          `json:"daemon"`
+	Runs               []RunDTO           `json:"runs"`
+	NeedsHuman         []NeedsHumanDTO    `json:"needs_human"`
+	GateRejections     []GateRejectionDTO `json:"gate_rejections"`
+	Rows               []QueueRowDTO      `json:"rows"`
+	RunsAsOf           string             `json:"runs_as_of,omitempty"`
+	NeedsHumanAsOf     string             `json:"needs_human_as_of,omitempty"`
+	GateRejectionsAsOf string             `json:"gate_rejections_as_of,omitempty"`
+	QueueAsOf          string             `json:"queue_as_of,omitempty"`
+	TickAt             string             `json:"tick_at,omitempty"`
+	StallAfterSeconds  int                `json:"stall_after_seconds,omitempty"`
+}
+
 // QueueBlockerDTO names one blocking issue.
 type QueueBlockerDTO struct {
 	// ID is the blocking issue identifier.
