@@ -45,7 +45,8 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -eu
-          # Latest run per job name; require check, test and all four build jobs to succeed.
+          # Latest run per job name; require check, test and every build job to succeed. Four is the
+          # fewest builds expected, so adding a platform to ci.yml does not block releases.
           for _ in $(seq 1 80); do
             runs=$(gh api "repos/${REPO}/commits/${GITHUB_SHA}/check-runs?per_page=100" --paginate \
               --jq '.check_runs[] | select(.app.slug == "github-actions") | select(.name | test("^(check|test|build \\()")) | {name, conclusion, started_at}' \
@@ -54,7 +55,7 @@ jobs:
             if echo "$runs" | jq -e 'any(.[]; .conclusion != null and .conclusion != "success" and .conclusion != "skipped")' > /dev/null; then
               echo "::error::CI failed for $GITHUB_SHA; refusing to release"; exit 1
             fi
-            if echo "$runs" | jq -e '(map(.name) | index("check") != null and index("test") != null) and ([.[] | select(.name | startswith("build"))] | length) == 4 and all(.[]; .conclusion == "success")' > /dev/null; then
+            if echo "$runs" | jq -e '(map(.name) | index("check") != null and index("test") != null) and ([.[] | select(.name | startswith("build"))] | length) >= 4 and all(.[]; .conclusion == "success")' > /dev/null; then
               echo "CI is green for $GITHUB_SHA"; exit 0
             fi
             sleep 30
