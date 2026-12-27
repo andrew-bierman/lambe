@@ -16,7 +16,7 @@ type recoveryHangTracker struct {
 	entered chan struct{}
 }
 
-func (r *recoveryHangTracker) Dispatchable(ctx context.Context, q tracker.DispatchQuery) ([]tracker.Issue, error) {
+func (r *recoveryHangTracker) Dispatchable(ctx context.Context, _ tracker.DispatchQuery) ([]tracker.Issue, error) {
 	select {
 	case r.entered <- struct{}{}:
 	default:
