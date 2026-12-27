@@ -76,7 +76,9 @@ jobs:
           fi
       - name: go vet
         if: env.RUN_GO == 'true'
-        run: go vet ./...
+        run: |
+          go vet ./...
+          GOOS=windows GOARCH=amd64 go vet ./...
       - name: gofumpt
         if: env.RUN_GO == 'true'
         run: |
@@ -156,6 +158,12 @@ jobs:
             goarch: amd64
           - goos: linux
             goarch: arm64
+          - goos: windows
+            goarch: amd64
+            ext: ".exe"
+          - goos: windows
+            goarch: arm64
+            ext: ".exe"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.RUN_GO == 'true'
@@ -170,4 +178,4 @@ jobs:
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
-        run: go build -o "dist/lambe-${GOOS}-${GOARCH}" ./cmd/lambe
+        run: go build -o "dist/lambe-${GOOS}-${GOARCH}${{ matrix.ext }}" ./cmd/lambe

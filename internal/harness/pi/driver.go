@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/andrew-bierman/lambe/internal/harness"
@@ -274,7 +273,7 @@ func (d *Driver) start(ctx context.Context) error {
 		}
 	}()
 	if err := d.refreshState(sctx, client); err != nil {
-		disconnected := client.ended() || errors.Is(err, syscall.EPIPE)
+		disconnected := client.ended() || proc.IsBrokenPipe(err)
 		_ = client.Close(context.WithoutCancel(ctx), d.opts.TerminateGrace)
 		if disconnected {
 			err = harness.WithExit(err, client.WaitErr())

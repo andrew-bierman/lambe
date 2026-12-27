@@ -4,7 +4,6 @@ package proc_test
 
 import (
 	"os/exec"
-	"syscall"
 	"testing"
 	"time"
 
@@ -17,7 +16,7 @@ import (
 func TestTerminateGroupReturnsWhenTheGroupExits(t *testing.T) {
 	t.Parallel()
 	cmd := exec.CommandContext(t.Context(), "sleep", "60")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	proc.PrepareGroup(cmd)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +47,7 @@ func TestTerminateGroupReturnsWhenTheGroupExits(t *testing.T) {
 func TestTerminateGroupWaitsForKilledMembers(t *testing.T) {
 	for range 5 {
 		cmd := exec.Command("sh", "-c", `for i in 1 2 3 4 5 6 7 8; do (trap '' TERM; while :; do sleep 0.05; done) & done; sleep 0.2`)
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		proc.PrepareGroup(cmd)
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}

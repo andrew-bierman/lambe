@@ -13,10 +13,10 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/gofrs/flock"
 
 	"github.com/andrew-bierman/lambe/internal/logging"
 	"github.com/andrew-bierman/lambe/internal/proc"
@@ -1763,7 +1763,7 @@ func (l *Loop) closeRunnerSession(ctx context.Context, issueID string) {
 	}
 }
 
-func (m *BeadsMaterializer) materializationLock() (*os.File, error) {
+func (m *BeadsMaterializer) materializationLock() (*flock.Flock, error) {
 	path := m.ledgerPath() + ".lock"
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
@@ -1772,23 +1772,18 @@ func (m *BeadsMaterializer) materializationLock() (*os.File, error) {
 	// close/reopen race inside one process), so acquisition waits briefly
 	// instead of failing the tick outright. Each attempt uses a fresh open
 	// description: a stale fd must never wedge materialization.
-	deadline := time.Now().Add(materializationLockWait)
-	for {
-		file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600) // #nosec G304 -- configured private materialization ledger lock
-		if err != nil {
-			return nil, err
-		}
-		err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			return file, nil
-		}
-		_ = file.Close()
-		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) {
-			return nil, err
-		}
-		if time.Now().After(deadline) {
+	ctx, cancel := context.WithTimeout(context.Background(), materializationLockWait)
+	defer cancel()
+	fl := flock.New(path, flock.SetFlag(os.O_CREATE|os.O_RDWR), flock.SetPermissions(0o600))
+	locked, err := fl.TryLockContext(ctx, 20*time.Millisecond)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
 			return nil, fmt.Errorf("another process is materializing responsibilities (%s): lock held for %s", path, materializationLockWait)
 		}
-		time.Sleep(20 * time.Millisecond)
+		return nil, err
 	}
+	if !locked {
+		return nil, fmt.Errorf("another process is materializing responsibilities (%s): lock held for %s", path, materializationLockWait)
+	}
+	return fl, nil
 }

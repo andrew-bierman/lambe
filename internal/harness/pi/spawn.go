@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/andrew-bierman/lambe/internal/proc"
@@ -32,14 +31,15 @@ type agentProc struct {
 	stdin   *os.File // pipe write end; closed to request orderly shutdown
 	stdout  *os.File // pipe read end; closed only by waitOwner
 
-	lines     chan []byte
-	waitDelay time.Duration
-	waitDone  chan struct{}
-	waitErr   error
-	state     *os.ProcessState
-	pumpDone  chan struct{}
-	closeOnce sync.Once
-	stdinOnce sync.Once
+	lines        chan []byte
+	waitDelay    time.Duration
+	waitDone     chan struct{}
+	waitErr      error
+	state        *os.ProcessState
+	pumpDone     chan struct{}
+	releaseGroup func()
+	closeOnce    sync.Once
+	stdinOnce    sync.Once
 }
 
 // spawnOptions configures one spawned agent process. The fields mirror
@@ -92,7 +92,7 @@ func spawnAgent(opts spawnOptions) (*agentProc, error) {
 	cmd.Stdin = stdinRead
 	cmd.Stdout = stdoutWrite
 	cmd.Stderr = opts.Stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	proc.PrepareGroup(cmd)
 	cmd.WaitDelay = waitDelay
 	if err := cmd.Start(); err != nil {
 		_ = stdinRead.Close()
@@ -101,10 +101,12 @@ func spawnAgent(opts spawnOptions) (*agentProc, error) {
 		_ = stdoutWrite.Close()
 		return nil, fmt.Errorf("spawn %s: %w", opts.Path, err)
 	}
-	pgid := cmd.Process.Pid // Setpgid: the child leads its own group.
+	releaseGroup := proc.AttachGroup(cmd)
+	pgid := cmd.Process.Pid // child leads its own process group.
 	if opts.Persist != nil {
 		if err := opts.Persist(pgid, opts.Session); err != nil {
 			proc.AbortStart(cmd, stdinRead, stdinWrite, stdoutRead, stdoutWrite)
+			releaseGroup()
 			return nil, fmt.Errorf("%w: %w", proc.ErrBindingUnavailable, err)
 		}
 	}
@@ -114,15 +116,16 @@ func spawnAgent(opts spawnOptions) (*agentProc, error) {
 	_ = stdoutWrite.Close()
 
 	p := &agentProc{
-		pgid:      pgid,
-		session:   opts.Session,
-		cmd:       cmd,
-		stdin:     stdinWrite,
-		stdout:    stdoutRead,
-		lines:     make(chan []byte, 1024),
-		waitDelay: waitDelay,
-		waitDone:  make(chan struct{}),
-		pumpDone:  make(chan struct{}),
+		pgid:         pgid,
+		session:      opts.Session,
+		cmd:          cmd,
+		stdin:        stdinWrite,
+		stdout:       stdoutRead,
+		lines:        make(chan []byte, 1024),
+		waitDelay:    waitDelay,
+		waitDone:     make(chan struct{}),
+		pumpDone:     make(chan struct{}),
+		releaseGroup: releaseGroup,
 	}
 	logger.Info("agent spawned", "pgid", pgid, "session", opts.Session, "pid", cmd.Process.Pid)
 	go p.waitOwner(logger)
@@ -189,6 +192,11 @@ func (p *agentProc) Terminate(ctx context.Context, grace time.Duration) error {
 // closer of the stdout read end; it keeps the read end open until the pump
 // drains, bounded by waitDelay for descendants holding the pipe.
 func (p *agentProc) waitOwner(logger *slog.Logger) {
+	defer func() {
+		if p.releaseGroup != nil {
+			p.releaseGroup()
+		}
+	}()
 	waitErr := p.cmd.Wait()
 	// ErrWaitDelay with an otherwise-clean exit means a descendant held a
 	// pipe past the bound; that is a successful run.

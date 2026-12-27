@@ -12,9 +12,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
+
+	"github.com/gofrs/flock"
 
 	"github.com/andrew-bierman/lambe/internal/config"
 	"github.com/andrew-bierman/lambe/internal/daemon"
@@ -260,7 +261,13 @@ func TestLockHeld(t *testing.T) {
 	if held, exists := lockHeld(path); held || !exists {
 		t.Errorf("unlocked: held=%v exists=%v", held, exists)
 	}
-	must(t, syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB))
+	fl := flock.New(path, flock.SetFlag(os.O_CREATE|os.O_RDWR), flock.SetPermissions(0o600))
+	locked, err := fl.TryLock()
+	must(t, err)
+	if !locked {
+		t.Fatal("failed to acquire test lock")
+	}
+	defer func() { _ = fl.Unlock() }()
 	if held, _ := lockHeld(path); !held {
 		t.Error("lock not detected")
 	}
@@ -289,6 +296,25 @@ func TestDoctorServiceChecks(t *testing.T) {
 	}
 	if got := checkService(context.Background(), f.env, "/some/other.yaml", f.cfg); got.Status != statusWarn {
 		t.Errorf("config mismatch = %q, want warn", got.Status)
+	}
+}
+
+func TestDoctorServiceChecksWindows(t *testing.T) {
+	t.Parallel()
+	f := newDoctorFixture(t, "")
+	fw := &fakeWinService{}
+	f.env.sys = fw.env(f.env.sys.Home)
+
+	if got := checkService(context.Background(), f.env, f.configPath, f.cfg); got.Status != statusWarn {
+		t.Errorf("not installed = %+v, want warn", got)
+	}
+	fw.installed = true
+	if got := checkService(context.Background(), f.env, f.configPath, f.cfg); got.Status != statusFail || !strings.Contains(got.Fix, "Windows Event Log") {
+		t.Errorf("stopped = %+v, want fail mentioning Windows Event Log", got)
+	}
+	fw.running = true
+	if got := checkService(context.Background(), f.env, f.configPath, f.cfg); got.Status != statusOK {
+		t.Errorf("running = %+v, want ok", got)
 	}
 }
 

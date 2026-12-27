@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -332,7 +331,7 @@ var scenarios = map[string]func(*server){
 		s.line(`{"id":%s,"result":{"thread":{"id":"thread"}}}`, s.read().ID) // thread/start or thread/resume
 		s.startTurn()
 		child := exec.Command("sleep", "8")
-		child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		proc.PrepareGroup(child)
 		child.Stderr = os.Stderr
 		if err := child.Start(); err != nil {
 			panic(err)

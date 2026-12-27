@@ -17,8 +17,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
+
+	"github.com/gofrs/flock"
 
 	"github.com/andrew-bierman/lambe/internal/config"
 	"github.com/andrew-bierman/lambe/internal/daemon"
@@ -530,17 +531,17 @@ func checkWorkerHosts(ctx context.Context, cfg *config.Config) []checkResult {
 }
 
 // lockHeld reports whether another process holds the daemon's state lock.
-// It probes with a shared non-blocking flock and releases it immediately.
+// It probes with a shared non-blocking lock and releases it immediately.
 func lockHeld(path string) (held, exists bool) {
-	f, err := os.Open(path) // #nosec G304 -- derived from the state directory
+	fl := flock.New(path, flock.SetFlag(os.O_RDONLY))
+	locked, err := fl.TryRLock()
 	if err != nil {
 		return false, false
 	}
-	defer func() { _ = f.Close() }()
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
-		return errors.Is(err, syscall.EWOULDBLOCK), true
+	if !locked {
+		return true, true
 	}
-	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	_ = fl.Unlock()
 	return false, true
 }
 
@@ -722,7 +723,7 @@ func checkStateAPI(ctx context.Context, e doctorEnv, cfg *config.Config) checkRe
 	if err != nil {
 		r.Status, r.Detail = statusWarn, "enabled but no descriptor found (daemon not running?)"
 		r.Fix = "start the daemon, then re-run doctor"
-		if ln, lerr := net.Listen("tcp", cfg.StateAPI.Addr); lerr != nil && errors.Is(lerr, syscall.EADDRINUSE) {
+		if ln, lerr := net.Listen("tcp", cfg.StateAPI.Addr); lerr != nil && isAddrInUse(lerr) {
 			// A fixed port that something else holds makes the daemon run without the API.
 			r.Detail = "enabled but " + cfg.StateAPI.Addr + " is already in use, so the daemon runs without the state API"
 			r.Fix = "stop the process holding the port or change stateapi.addr (port 0 picks a free one)"
