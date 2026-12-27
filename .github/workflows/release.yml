@@ -1,17 +1,10 @@
 name: release
 
+# version.yml starts this on each new vX.Y.Z tag, and it publishes that version.
+# By hand: gh workflow run release.yml --ref vX.Y.Z
+# On a branch it is a dry run: a goreleaser --snapshot build that publishes nothing.
 on:
-  push:
-    tags:
-      - "v*"
-  # Manual run = dry run by default: a goreleaser --snapshot build that publishes nothing.
-  # auto-release.yml sets publish=true, on the vX.Y.Z tag it created.
   workflow_dispatch:
-    inputs:
-      publish:
-        description: "Publish the existing tag this run is on (false runs a dry run)"
-        type: boolean
-        default: false
 
 # Never run two releases at once, and never cancel one halfway through.
 concurrency:
@@ -24,7 +17,7 @@ permissions:
 jobs:
   # A tag on a red or unmerged commit must not ship. Wait for CI on the tagged SHA.
   gate:
-    if: github.event_name == 'push' || inputs.publish
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -89,10 +82,10 @@ jobs:
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
       - name: Release notes from CHANGELOG.md
-        if: github.event_name == 'push' || inputs.publish
+        if: github.ref_type == 'tag'
         run: scripts/changelog-section.sh "${GITHUB_REF_NAME}" > "${RUNNER_TEMP}/notes.md"
       - name: Homebrew tap deploy key
-        if: github.event_name == 'push' || inputs.publish
+        if: github.ref_type == 'tag'
         env:
           HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
         run: |
@@ -103,10 +96,10 @@ jobs:
         with:
           version: "v2.20.2"
           # Dry run: snapshot (no publish, no tap push) and no signing.
-          args: ${{ (github.event_name == 'push' || inputs.publish) && format('release --clean --release-notes={0}/notes.md', runner.temp) || 'release --snapshot --clean --skip=sign' }}
+          args: ${{ github.ref_type == 'tag' && format('release --clean --release-notes={0}/notes.md', runner.temp) || 'release --snapshot --clean --skip=sign' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - if: github.event_name == 'push' || inputs.publish
+      - if: github.ref_type == 'tag'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: dist/checksums.txt

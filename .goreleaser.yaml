@@ -49,8 +49,7 @@ archives:
 checksum:
   name_template: checksums.txt
 
-changelog:
-  disable: true
+# No `changelog.disable` here: it makes GoReleaser ignore --release-notes too.
 
 # Keyless (OIDC) signature for every release artifact (archives, deb/rpm/apk,
 # SBOMs and checksums.txt), one `<file>.sigstore.json` bundle each. Verify with

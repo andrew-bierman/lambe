@@ -3,13 +3,13 @@ name: ci
 on:
   push:
     branches: [master]
-    tags: ["v*"]
   pull_request:
 
-# Cancel stale runs on PR pushes and master merges; never cancel tag CI runs (release.yml waits on them).
+# A new push cancels the older run on the same branch, on master too. A cancelled master commit gets
+# no tag of its own: the next tag covers it.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -55,9 +55,6 @@ jobs:
         if: env.RUN_GO == 'true'
         with:
           persist-credentials: false
-      - name: CHANGELOG section for release tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: scripts/changelog-section.sh "${GITHUB_REF_NAME}" > /dev/null
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: env.RUN_GO == 'true'
         with:
@@ -69,6 +66,14 @@ jobs:
           for f in .github/workflows/*.yml; do
             grep -nE '^ +go-version:' "$f" | grep -v "\"$want\"" && { echo "::error::$f: go-version differs from mise.toml ($want)"; exit 1; } || true
           done
+      # Go refuses to package a module that holds a file name Windows reserves, such as `nul`,
+      # so `go install ...@latest` fails for everyone.
+      - name: File names allowed in a Go module
+        if: env.RUN_GO == 'true'
+        run: |
+          if git ls-files | grep -iE '(^|/)(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.[^/]*)?(/|$)'; then
+            echo "::error::rename the files above: Go modules cannot hold these names"; exit 1
+          fi
       - name: go vet
         if: env.RUN_GO == 'true'
         run: go vet ./...
