@@ -76,7 +76,7 @@ func TestQueryPeersHandlesHealthyTimeoutOfflineAndAuth(t *testing.T) {
 	}))
 	t.Cleanup(healthy.Close)
 
-	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	slow := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		select {
 		case <-time.After(500 * time.Millisecond):
 		case <-r.Context().Done():

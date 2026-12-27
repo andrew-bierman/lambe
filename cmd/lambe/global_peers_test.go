@@ -34,7 +34,7 @@ func TestGlobalWithCLIPeersTableAndJSON(t *testing.T) {
 	}))
 	t.Cleanup(nzxt.Close)
 
-	nucbox := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	nucbox := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		select {
 		case <-time.After(300 * time.Millisecond):
 		case <-r.Context().Done():
