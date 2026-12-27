@@ -1040,7 +1040,23 @@ stateapi:
             tool_names = {tool["name"] for tool in tools_reply["result"]["tools"]}
             self.assertEqual(
                 tool_names,
-                {"lambe_spawn", "lambe_status", "lambe_output", "lambe_cancel", "lambe_list"},
+                {
+                    "lambe_spawn",
+                    "lambe_status",
+                    "lambe_output",
+                    "lambe_cancel",
+                    "lambe_list",
+                    "lambe_state",
+                    "lambe_queue",
+                    "lambe_history",
+                    "lambe_issue",
+                    "lambe_config",
+                    "lambe_claims_list",
+                    "lambe_claims_release",
+                    "lambe_refresh",
+                    "lambe_enqueue",
+                    "lambe_instances",
+                },
             )
 
             proc.stdin.close()
