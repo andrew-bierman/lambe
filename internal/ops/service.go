@@ -133,6 +133,20 @@ func (s *Service) Close() {
 	}
 }
 
+// Prepare verifies that the service has a usable backend before serving: if a
+// live daemon state API is reachable for this instance it succeeds immediately,
+// otherwise it eagerly opens the local control stack so missing tracker tools
+// (such as bd on PATH) fail fast at startup instead of on the first tool call.
+func (s *Service) Prepare(ctx context.Context) error {
+	if _, ok, err := s.liveClient(ctx); err != nil {
+		return err
+	} else if ok {
+		return nil
+	}
+	_, err := s.ensureLocalControl(ctx)
+	return err
+}
+
 // State returns the full supervised snapshot, preferring a live daemon when
 // one is serving and falling back to an offline tracker snapshot.
 func (s *Service) State(ctx context.Context) (httpstate.SnapshotResponse, error) {

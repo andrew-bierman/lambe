@@ -297,3 +297,25 @@ func TestServiceOfflineFallbackAndDaemonRequiredErrors(t *testing.T) {
 		t.Fatalf("over-depth SpawnRun err = %v, want *mcp.DepthError", err)
 	}
 }
+
+func TestServicePrepareFailsFastOfflineAndSucceedsWithLiveDaemon(t *testing.T) {
+	stateDir := t.TempDir()
+	repoDir := t.TempDir()
+	cfg := &config.Config{
+		Trackers: []config.Tracker{{Name: "local", Type: "repo", Path: repoDir}},
+	}
+	// Offline with empty PATH (no bd): Prepare must fail fast.
+	t.Setenv("PATH", t.TempDir())
+	offline := New(Options{Config: cfg, StateDir: stateDir, Machine: "box", Actor: "lambe@box"})
+	defer offline.Close()
+	if err := offline.Prepare(t.Context()); err == nil || !strings.Contains(err.Error(), "find bd binary") {
+		t.Fatalf("offline Prepare = %v, want missing bd binary error", err)
+	}
+	// With a live daemon descriptor, Prepare succeeds even without bd on PATH.
+	startLiveStub(t, stateDir, cfg, &stubLiveSource{identity: httpstate.Daemon{PID: 42}})
+	live := New(Options{Config: cfg, StateDir: stateDir, Machine: "box", Actor: "lambe@box"})
+	defer live.Close()
+	if err := live.Prepare(t.Context()); err != nil {
+		t.Fatalf("live Prepare = %v, want nil", err)
+	}
+}

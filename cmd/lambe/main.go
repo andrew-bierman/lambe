@@ -368,6 +368,9 @@ func runMCP(args []string) error {
 		Log:            logging.Default(),
 	})
 	defer svc.Close()
+	if err := svc.Prepare(ctx); err != nil {
+		return err
+	}
 	err = mcp.New(svc, mcp.Options{
 		Env:        os.Environ(),
 		Version:    buildVersion().Version,
