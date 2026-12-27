@@ -1,8 +1,10 @@
 package daemon
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/andrew-bierman/lambe/internal/surface/rex"
 )
@@ -61,5 +63,46 @@ func TestObservePhaseBadgesPerRunOnceAndClears(t *testing.T) {
 	}
 	if !strings.HasSuffix(got, "state=clear:id=lambe\x1b\\") {
 		t.Errorf("clear is not the last sequence; output %q", got)
+	}
+}
+
+// gatedWriter blocks every write until its gate closes, standing in for a
+// hung terminal so the Rex effect queue backs up.
+type gatedWriter struct {
+	gate chan struct{}
+	out  syncBuffer
+}
+
+func (g *gatedWriter) Write(p []byte) (int, error) {
+	<-g.gate
+	return g.out.Write(p)
+}
+
+// TestClearSurfaceSurvivesFullEffectQueue pins that the shutdown clear is
+// queued even when badge effects have filled the queue: dropping it would
+// leave every badge on the terminal and stall shutdown for the full wait.
+func TestClearSurfaceSurvivesFullEffectQueue(t *testing.T) {
+	t.Parallel()
+	w := &gatedWriter{gate: make(chan struct{})}
+	adapter := rex.NewAdapter(rex.Availability{Available: true}, &fakeRexClient{}, w)
+	reg := NewRunRegistry(adapter, nil)
+	for i := range maxEffects + 20 {
+		reg.ObservePhase(fmt.Sprintf("ac-%d", i), "running")
+	}
+
+	done := make(chan struct{})
+	go func() {
+		reg.ClearSurface()
+		close(done)
+	}()
+	time.Sleep(200 * time.Millisecond) // let the clear reach the queue
+	close(w.gate)
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("ClearSurface did not return once the queue drained: the clear was dropped")
+	}
+	if got := w.out.String(); !strings.HasSuffix(got, "state=clear:id=lambe\x1b\\") {
+		t.Fatalf("clear is not the last sequence written; tail %q", got[max(0, len(got)-80):])
 	}
 }

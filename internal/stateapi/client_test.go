@@ -660,3 +660,43 @@ func TestListHandlesGlobMetacharactersInStateDir(t *testing.T) {
 		t.Fatalf("Resolve: %v", err)
 	}
 }
+
+// TestCacheNotRepopulatedByReadStartedBeforeInvalidation pins that a GET in
+// flight while a mutation clears the cache does not store its pre-mutation
+// body, which would hide the mutation from reads for a full TTL.
+func TestCacheNotRepopulatedByReadStartedBeforeInvalidation(t *testing.T) {
+	f := newFixtureServer(t)
+	inFlight := make(chan struct{})
+	release := make(chan struct{})
+	reply := writeJSON(t, httpstate.SnapshotResponse{SchemaVersion: 1})
+	f.setPayload("/api/v1/state", func(w http.ResponseWriter, r *http.Request) {
+		close(inFlight) // only the first GET is expected to block
+		<-release
+		reply(w, r)
+		f.setPayload("/api/v1/state", reply)
+	})
+
+	ep := endpointFor(strings.TrimPrefix(f.URL, "http://"))
+	c, err := NewClient(ep, WithCacheTTL(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.State(ctx)
+		done <- err
+	}()
+	<-inFlight
+	c.clearCache() // a mutation lands while the read is in flight
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.State(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if hits := f.hitCount("/api/v1/state"); hits != 2 {
+		t.Fatalf("state transport hits = %d, want 2: the stale in-flight body must not be cached", hits)
+	}
+}

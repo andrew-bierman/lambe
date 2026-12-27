@@ -408,6 +408,9 @@ type Client struct {
 
 	mu    sync.Mutex
 	cache map[string]cacheEntry
+	// gen counts cache invalidations so a read that began before one cannot
+	// store its now-stale body afterwards.
+	gen uint64
 }
 
 // NewClient builds a client for a validated endpoint. The endpoint must
@@ -643,6 +646,7 @@ func (c *Client) CancelRun(ctx context.Context, req httpstate.RunCancelRequest) 
 func (c *Client) clearCache() {
 	c.mu.Lock()
 	clear(c.cache)
+	c.gen++
 	c.mu.Unlock()
 }
 
@@ -701,9 +705,11 @@ func (c *Client) post(ctx context.Context, path string, payload any, headers map
 // cache key and URL path segment are separate so the issue route's
 // escaped path never collides with another issue's cache entry.
 func (c *Client) get(ctx context.Context, cacheKey, path string) ([]byte, error) {
+	var gen uint64
 	if c.ttl > 0 {
 		c.mu.Lock()
 		ent, ok := c.cache[cacheKey]
+		gen = c.gen
 		c.mu.Unlock()
 		if ok && c.now().Sub(ent.at) < c.ttl {
 			return ent.body, nil
@@ -715,7 +721,11 @@ func (c *Client) get(ctx context.Context, cacheKey, path string) ([]byte, error)
 	}
 	if c.ttl > 0 {
 		c.mu.Lock()
-		c.cache[cacheKey] = cacheEntry{at: c.now(), body: body}
+		// A mutation that invalidated the cache while this GET was in flight
+		// may have made body stale; serve it once but do not cache it.
+		if c.gen == gen {
+			c.cache[cacheKey] = cacheEntry{at: c.now(), body: body}
+		}
 		c.mu.Unlock()
 	}
 	return body, nil
