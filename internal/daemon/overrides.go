@@ -8,6 +8,7 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/andrew-bierman/lambe/internal/config"
 	"github.com/andrew-bierman/lambe/internal/enqueue"
@@ -213,18 +214,14 @@ func planGates(cfg *config.Config, route config.NamedWorkflow, s overrides.Setti
 // the harness has no way to receive.
 func checkChoice(cfg *config.Config, choice symphony.HarnessChoice) error {
 	if !cfg.HasHarness(choice.Name) {
-		return fmt.Errorf("unknown harness %q; choose pi, codex, acp, codex-app-server, claude, agy, or a configured profile", choice.Name)
+		return fmt.Errorf("unknown harness %q; choose %s, or a configured profile", choice.Name, strings.Join(config.BuiltinHarnessNames(), ", "))
 	}
 	driver := cfg.Profile(choice.Name).Driver
-	if choice.Model != "" && !modelDrivers[driver] {
+	if choice.Model != "" && !config.PresetSupportsModel(driver) {
 		return fmt.Errorf("harness %q cannot take a model setting (driver %s); choose the model in its harness profile command", choice.Name, driver)
 	}
 	return nil
 }
-
-// modelDrivers are the drivers that can pass a model to their agent. ACP
-// agents have no common way to select one.
-var modelDrivers = map[string]bool{"pi": true, "claude": true, "agy": true, "codex-app-server": true}
 
 // modelArgs returns the command-line flags that select a model. The app-server
 // takes it in the thread request instead.
