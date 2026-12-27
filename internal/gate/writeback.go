@@ -102,7 +102,10 @@ func (h *BdHub) run(ctx context.Context, args ...string) error {
 		cmd.Env = append(cmd.Environ(), "BEADS_ACTOR="+h.actor)
 	}
 	out, err := cmd.CombinedOutput()
-	if err != nil {
+	// ErrWaitDelay means bd itself exited zero and only a descendant (a hook,
+	// a server it started) still holds the pipes. The write is committed;
+	// reporting it as failed would make callers retry or misreport it.
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return fmt.Errorf("bd %s: %w: %s", args[0], err, out)
 	}
 	return nil

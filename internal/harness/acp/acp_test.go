@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -814,5 +815,33 @@ func TestPromptLimitSuspected(t *testing.T) {
 				t.Fatalf("WakeAt = %v, want in (%v, %v]", out.WakeAt, start, start.Add(tc.wantMax))
 			}
 		})
+	}
+}
+
+// TestRunAfterCancelledRunStartsFreshAgent pins that a Run issued right after
+// a cancelled one never reuses the agent whose kill ladder was just claimed:
+// the dying process would consume the new run's attempt.
+func TestRunAfterCancelledRunStartsFreshAgent(t *testing.T) {
+	var spawns atomic.Int32
+	drv, _ := newDriver(t, "silent", func(o *acp.Options) {
+		o.SilenceAfter = 10 * time.Second // only the cancel path may kill
+		o.Persist = func(int, string) error { spawns.Add(1); return nil }
+	})
+
+	first, cancelFirst := context.WithCancel(context.Background())
+	firstDone := make(chan struct{})
+	go func() {
+		defer close(firstDone)
+		_, _ = drv.Run(first, "will be cancelled")
+	}()
+	time.Sleep(200 * time.Millisecond)
+	cancelFirst()
+	<-firstDone
+
+	second, cancelSecond := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancelSecond()
+	_, _ = drv.Run(second, "must not reuse the dying agent")
+	if got := spawns.Load(); got != 2 {
+		t.Fatalf("agent processes spawned = %d, want 2: the second run reused the agent being killed", got)
 	}
 }

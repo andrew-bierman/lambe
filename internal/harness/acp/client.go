@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	acpsdk "github.com/coder/acp-go-sdk"
@@ -61,6 +62,11 @@ type client struct {
 	cbs           *clientCallbacks
 	loadSession   bool
 	resumeSession bool
+
+	// killed marks a client whose kill ladder has been claimed; it never
+	// unsets. The process group may still be dying while the leader looks
+	// alive, so ended() alone must not make such a client reusable.
+	killed atomic.Bool
 }
 
 // agentProc is one spawned agent process in its own process group with stdin
