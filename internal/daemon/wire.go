@@ -830,24 +830,17 @@ func HarnessCommand(cfg *config.Config) ([]string, error) {
 	if len(profile.Command) > 0 {
 		return append([]string(nil), profile.Command...), nil
 	}
-	switch profile.Driver {
-	case "pi":
-		return []string{"pi"}, nil
-	case "codex":
-		return acpdrv.Lookup("codex")
-	case "codex-app-server":
-		return []string{"codex", "app-server"}, nil
-	case "claude", "agy":
-		return []string{profile.Driver}, nil
-	case "acp":
+	if profile.Driver == "acp" {
 		agent := cfg.ACP.Agent
 		if agent == "" {
 			agent = "opencode"
 		}
 		return acpdrv.Lookup(agent)
-	default:
-		return nil, fmt.Errorf("unknown harness %q; choose pi, codex, acp, codex-app-server, claude, or agy", cfg.Harness)
 	}
+	if argv, ok := config.PresetCommand(profile.Driver); ok {
+		return argv, nil
+	}
+	return nil, fmt.Errorf("unknown harness %q; choose %s", cfg.Harness, strings.Join(config.BuiltinHarnessNames(), ", "))
 }
 
 // CheckHarness fails startup before claiming work when the backend executable is missing.

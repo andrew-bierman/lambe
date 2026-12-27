@@ -77,7 +77,7 @@ trap '' HUP PIPE
 while [ -e linger ]; do sleep 0.1; done
 `
 
-var remoteDrivers = []string{"pi", "acp", "codex-app-server", "claude", "agy"}
+var remoteDrivers = []string{"pi", "acp", "codex-app-server", "claude", "agy", "opencode"}
 
 type remoteFixture struct {
 	srv    *sshtest.Server
