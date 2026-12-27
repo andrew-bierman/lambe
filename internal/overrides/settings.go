@@ -57,10 +57,16 @@ type fields = map[string]any
 // settingKeys lists the keys of a settings mapping, for error messages.
 var settingKeys = []string{"harness", "model", "fallback_harness", "max_turns", "agent", "hooks", "gates", "env", "supervisor"}
 
+// sectionKeys are the settings that hold a mapping of their own.
+var sectionKeys = []string{"agent", "hooks", "gates", "env", "supervisor"}
+
 func (d decoder) settings(at string, raw fields) (*Settings, error) {
 	s := &Settings{}
 	for _, key := range slices.Sorted(maps.Keys(raw)) {
 		value, where := raw[key], join(at, key)
+		if value == nil && slices.Contains(sectionKeys, key) {
+			continue // a section with every entry commented out sets nothing
+		}
 		var err error
 		switch key {
 		case "harness":

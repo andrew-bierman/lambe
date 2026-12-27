@@ -169,6 +169,8 @@ type Daemon struct {
 	// live is the projection the cycle stamps its heartbeat on; nil before
 	// Run starts it.
 	live *liveView
+	// handOver stops the startup signal watcher before serve takes over sig.
+	handOver func()
 }
 
 // config returns the running configuration snapshot; it never changes in
@@ -356,6 +358,15 @@ func (d *Daemon) Run(ctx context.Context) error {
 	if d.opts.mux == nil {
 		notifyLifecycleSignals(sig)
 		defer signal.Stop(sig)
+		// serve is the only reader of sig, so without a startup watcher a
+		// SIGTERM during a slow tracker open or recovery would sit unread
+		// until startup finished.
+		serving := make(chan struct{})
+		var handOver sync.Once
+		stopWatching := func() { handOver.Do(func() { close(serving) }) }
+		watched := d.watchStartupSignals(sig, serving)
+		defer func() { stopWatching(); <-watched }()
+		d.handOver = func() { stopWatching(); <-watched }
 	}
 
 	lockName := d.lockName()
@@ -451,7 +462,49 @@ func (d *Daemon) Run(ctx context.Context) error {
 	}
 	d.logRunning(len(trackers))
 	ticksDone := d.startTicks(runCtx)
+	if d.handOver != nil {
+		d.handOver()
+	}
 	return d.serve(ctx, sig, ticksDone)
+}
+
+// watchStartupSignals reads sig until serving closes, so a terminating signal
+// that arrives while startup is still opening trackers or recovering orphans
+// cancels the daemon instead of waiting for startup to finish. The signal is
+// handed back on sig for serve, so the graceful shutdown still runs. A reload
+// signal is held and handed back the same way. The returned channel closes
+// when the watcher has stopped reading sig.
+func (d *Daemon) watchStartupSignals(sig chan os.Signal, serving <-chan struct{}) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var held os.Signal
+		requeue := func(s os.Signal) {
+			select {
+			case sig <- s:
+			default: // a newer signal already waits; it carries the same intent
+			}
+		}
+		for {
+			select {
+			case <-serving:
+				if held != nil {
+					requeue(held)
+				}
+				return
+			case s := <-sig:
+				if isReloadSignal(s) {
+					held = s
+					continue
+				}
+				d.log.Info("stop signal during startup, cancelling", "signal", s.String())
+				d.cancel()
+				requeue(s)
+				return
+			}
+		}
+	}()
+	return done
 }
 
 // lockName is the single-instance lock file name for this life.
