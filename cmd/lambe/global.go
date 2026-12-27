@@ -9,11 +9,9 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -174,7 +172,7 @@ func collectQueues(dirs []string, hosts []config.Host, client hostqueue.Client) 
 		// Transport clients run in their own process groups, so an interrupt
 		// at the terminal has to be passed on to them.
 		var stop context.CancelFunc
-		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		ctx, stop = signalStopContext(ctx)
 		defer stop()
 		go func() { remotes <- client.Query(ctx, hosts) }()
 	} else {

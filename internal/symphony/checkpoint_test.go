@@ -94,11 +94,11 @@ func TestRestoreStandsDownForForeignAndLegacyClaims(t *testing.T) {
 func TestRecoveryVerifiesNativeProcessIdentity(t *testing.T) {
 	f := newFixture(t, "work {{ issue }}")
 	child := exec.Command("sleep", "30")
-	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	proc.PrepareGroup(child)
 	if err := child.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = syscall.Kill(-child.Process.Pid, syscall.SIGKILL); _ = child.Wait() }()
+	defer func() { _ = proc.Kill(child.Process.Pid, syscall.SIGKILL); _ = child.Wait() }()
 	identity, err := proc.ProcessIdentity(child.Process.Pid)
 	if err != nil {
 		t.Fatal(err)

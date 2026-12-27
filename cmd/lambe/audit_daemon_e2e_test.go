@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/andrew-bierman/lambe/internal/proc"
 )
 
 // A second `lambe run` whose config reaches the served store through a symlink
@@ -36,7 +38,7 @@ func TestE2ESymlinkedStoreIsServedOnce(t *testing.T) {
 	second := exec.Command(lambeBin, "run", "-config", aliasCfg) // #nosec G204 -- binary built by this test
 	second.Dir, second.Env = rig.root, rig.env
 	second.Stdout, second.Stderr = log, log
-	second.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	proc.PrepareGroup(second)
 	must(t, second.Start())
 	exited := make(chan error, 1)
 	go func() { exited <- second.Wait() }()
@@ -47,7 +49,7 @@ func TestE2ESymlinkedStoreIsServedOnce(t *testing.T) {
 			t.Fatalf("second daemon: %v, want exit code 3\n%s", err, rig.logText())
 		}
 	case <-time.After(30 * time.Second):
-		_ = syscall.Kill(-second.Process.Pid, syscall.SIGKILL)
+		_ = proc.Kill(second.Process.Pid, syscall.SIGKILL)
 		t.Fatalf("a second daemon kept running on the same store until killed: %v", <-exited)
 	}
 

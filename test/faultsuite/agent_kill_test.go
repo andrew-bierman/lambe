@@ -6,7 +6,6 @@ import (
 	"context"
 	"os"
 	"os/exec"
-	"syscall"
 	"testing"
 
 	"github.com/andrew-bierman/lambe/internal/proc"
@@ -33,7 +32,7 @@ func TestFault_AgentKillMidTurn(t *testing.T) {
 	// process group, exactly as the supervisor spawns agents.
 	cmd := exec.Command(os.Args[0]) //nolint:gosec // the binary is this very test binary, re-exec'd
 	cmd.Env = append(os.Environ(), testchild.EnvVar+"="+testchild.BehaviorHang)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	proc.PrepareGroup(cmd)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatalf("stdout pipe: %v", err)

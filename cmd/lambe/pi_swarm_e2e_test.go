@@ -114,7 +114,7 @@ func (r *supervisionRig) capture(pid int) process {
 	p := process{pid: pid, identity: identity}
 	r.t.Cleanup(func() {
 		if p.running() {
-			_ = syscall.Kill(p.pid, syscall.SIGKILL)
+			_ = proc.KillProcess(p.pid, syscall.SIGKILL)
 		}
 	})
 	return p
@@ -229,7 +229,7 @@ func TestE2EPiSwarmDaemonStopLeavesNoMembers(t *testing.T) {
 		// The group leader is gone too: only its members are left.
 		{name: "SIGKILL with Pi", linuxOnly: true, env: []string{"LAMBE_FAKE_SURVIVE=1"}, stop: func(_ *testing.T, daemon func(syscall.Signal), pi process) {
 			daemon(syscall.SIGKILL)
-			_ = syscall.Kill(pi.pid, syscall.SIGKILL)
+			_ = proc.KillProcess(pi.pid, syscall.SIGKILL)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

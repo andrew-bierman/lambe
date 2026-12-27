@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andrew-bierman/lambe/internal/proc"
 	"github.com/andrew-bierman/lambe/internal/tracker"
 )
 
@@ -518,7 +519,7 @@ func TestRestartResumesStageGraph(t *testing.T) {
 	orphan := func(ctx context.Context, req TurnRequest) (TurnResult, error) {
 		// An agent that outlives its supervisor.
 		cmd := exec.Command("sleep", "300")
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		proc.PrepareGroup(cmd)
 		if err := cmd.Start(); err != nil {
 			return TurnResult{}, err
 		}
@@ -537,7 +538,7 @@ func TestRestartResumesStageGraph(t *testing.T) {
 	pids := []int{<-started, <-started}
 	t.Cleanup(func() {
 		for _, pid := range pids {
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			_ = proc.Kill(pid, syscall.SIGKILL)
 		}
 	})
 	if err := f.loop.Close(t.Context()); err != nil {
@@ -552,7 +553,7 @@ func TestRestartResumesStageGraph(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, pid := range pids {
-		if err := syscall.Kill(-pid, 0); !errors.Is(err, syscall.ESRCH) {
+		if err := proc.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
 			t.Errorf("stage agent %d survived recovery: %v", pid, err)
 		}
 	}

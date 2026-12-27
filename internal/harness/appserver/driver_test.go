@@ -508,7 +508,7 @@ func protocolChild(mode string) error {
 		if mode == "silent-tool" {
 			// A tool in its own process group: only this process can stop it.
 			tool := exec.Command("sleep", "30")
-			tool.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			proc.PrepareGroup(tool)
 			if err := tool.Start(); err != nil {
 				return err
 			}

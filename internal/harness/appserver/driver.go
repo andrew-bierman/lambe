@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/andrew-bierman/lambe/internal/harness"
@@ -206,7 +205,7 @@ func (d *Driver) start(ctx context.Context) error {
 	if err != nil {
 		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer cancel()
-		disconnected := errors.Is(err, errDisconnected) || errors.Is(err, syscall.EPIPE)
+		disconnected := errors.Is(err, errDisconnected) || proc.IsBrokenPipe(err)
 		if cerr := c.close(closeCtx); cerr != nil {
 			return errors.Join(err, cerr)
 		}

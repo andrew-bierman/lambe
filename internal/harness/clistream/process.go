@@ -14,7 +14,6 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/andrew-bierman/lambe/internal/proc"
@@ -77,7 +76,7 @@ func spawn(opts Options, argv []string, sessionID string, d dialect, onLine func
 	cmd := exec.Command(argv[0], argv[1:]...) // #nosec G204 -- explicit operator-configured agent argv
 	cmd.Dir, cmd.Env, cmd.Stderr = opts.Dir, opts.Env, p.stderr
 	cmd.Stdin, cmd.Stdout = stdin, stdout
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	proc.PrepareGroup(cmd)
 	cmd.WaitDelay = proc.DefaultWaitDelay
 	err = cmd.Start()
 	_ = stdin.Close()
@@ -87,14 +86,17 @@ func spawn(opts Options, argv []string, sessionID string, d dialect, onLine func
 		_ = output.Close()
 		return nil, fmt.Errorf("start %s: %w", p.name, err)
 	}
+	releaseGroup := proc.AttachGroup(cmd)
 	p.pgid = cmd.Process.Pid
 	if opts.Persist != nil {
 		if err := opts.Persist(p.pgid, sessionID); err != nil {
 			proc.AbortStart(cmd, input, output)
+			releaseGroup()
 			return nil, fmt.Errorf("%w: %w", proc.ErrBindingUnavailable, err)
 		}
 	}
 	go func() {
+		defer releaseGroup()
 		p.waitErr = cmd.Wait()
 		if errors.Is(p.waitErr, exec.ErrWaitDelay) {
 			p.waitErr = nil // a clean exit; only a descendant kept stderr open
