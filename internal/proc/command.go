@@ -8,9 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
-	"syscall"
 	"time"
 	"unicode/utf8"
 )
@@ -85,20 +83,19 @@ func runCommand(ctx context.Context, dir string, output io.Writer, argv []string
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) // #nosec G204 -- callers supply validated operator configuration or fixed argv
 	cmd.Dir = dir
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	PrepareGroup(cmd)
 	cmd.WaitDelay = time.Second
-	kill := func() error {
-		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		if errors.Is(err, syscall.ESRCH) {
-			return os.ErrProcessDone
-		}
-		return err
-	}
+	kill := func() error { return CancelGroup(cmd) }
 	cmd.Cancel = kill
 	if output != nil {
 		cmd.Stdout, cmd.Stderr = output, output
 	}
-	err := cmd.Run()
+	err := cmd.Start()
+	if err == nil {
+		release := AttachGroup(cmd)
+		defer release()
+		err = cmd.Wait()
+	}
 	if cmd.Process != nil {
 		_ = kill()
 	}

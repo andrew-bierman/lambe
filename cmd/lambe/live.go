@@ -9,9 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"strings"
-	"syscall"
 	"time"
 	"unicode"
 
@@ -261,7 +259,7 @@ func newLiveBrief(s daemon.LiveSnapshot, alive bool, machine, version string, no
 }
 
 func runLogsFollow(path string, stallAfter time.Duration, issue string, follow, asJSON, brief bool, out io.Writer) error {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, stop := signalStopContext(context.Background())
 	defer stop()
 
 	previous := map[string]daemon.LiveRun{}

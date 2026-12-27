@@ -391,14 +391,13 @@ func TestRunAutoReclaimIsLoggedBeforeRunning(t *testing.T) {
 // daemons only start after every serial test has finished.
 
 func TestRunSIGINTRunsShutdown(t *testing.T) {
+	requirePOSIXSignals(t)
 	stateDir := t.TempDir()
 	cfg := stateAPIConfig(t.TempDir(), true)
 	logs := &syncBuffer{}
 	_, runDone := startTestDaemon(t, testDaemonOptions(stateDir, cfg, logs))
 	waitForLog(t, logs, daemonRunningMsg)
-	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
-		t.Fatal(err)
-	}
+	sendSelfSignal(t, syscall.SIGINT)
 	if err := waitRun(t, runDone); err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -410,6 +409,7 @@ func TestRunSIGINTRunsShutdown(t *testing.T) {
 }
 
 func TestRunSIGHUPKeepsConfigOnInvalidReload(t *testing.T) {
+	requirePOSIXSignals(t)
 	stateDir := t.TempDir()
 	trackerDir := t.TempDir()
 	cfgFile := filepath.Join(t.TempDir(), "lambe.yaml")
@@ -433,9 +433,7 @@ func TestRunSIGHUPKeepsConfigOnInvalidReload(t *testing.T) {
 
 	hup := func(wantMsg string) {
 		t.Helper()
-		if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
-			t.Fatal(err)
-		}
+		sendSelfSignal(t, syscall.SIGHUP)
 		waitForLog(t, logs, wantMsg)
 	}
 	// A valid reload is deliberately not driven: reload swaps the running config

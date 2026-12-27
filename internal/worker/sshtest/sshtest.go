@@ -157,7 +157,7 @@ func run(dir string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	prepareSession(cmd)
 	terminated := make(chan os.Signal, 1)
 	signal.Notify(terminated, syscall.SIGTERM)
 	if err := cmd.Start(); err != nil {

@@ -614,7 +614,7 @@ func (l *Loop) stopAgentGroup(ctx context.Context, id string, pgid int, recorded
 	if pgid <= 1 {
 		return fmt.Errorf("invalid recorded process group %d", pgid)
 	}
-	err := syscall.Kill(-pgid, 0)
+	err := proc.Kill(pgid, 0)
 	if errors.Is(err, syscall.ESRCH) {
 		return nil
 	}

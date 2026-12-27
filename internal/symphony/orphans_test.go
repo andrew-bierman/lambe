@@ -103,11 +103,11 @@ func TestSlowOrphanInspectionDoesNotBlockDispatch(t *testing.T) {
 
 func TestOrphanClaimsLapseAfterTTLButAreNeverReleased(t *testing.T) {
 	child := exec.Command("sleep", "30")
-	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	proc.PrepareGroup(child)
 	if err := child.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = syscall.Kill(-child.Process.Pid, syscall.SIGKILL); _ = child.Wait() }()
+	defer func() { _ = proc.Kill(child.Process.Pid, syscall.SIGKILL); _ = child.Wait() }()
 	identity, err := proc.ProcessIdentity(child.Process.Pid)
 	if err != nil {
 		t.Fatal(err)
@@ -248,12 +248,12 @@ func TestLegacyScanResumesAfterCancellation(t *testing.T) {
 // still run is not "gone", so its claim must not lapse.
 func TestAgentGoneCountsMembersThatOutliveTheirLeader(t *testing.T) {
 	leader := exec.Command("sh", "-c", "sleep 30 & sleep 0.3")
-	leader.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	proc.PrepareGroup(leader)
 	if err := leader.Start(); err != nil {
 		t.Fatal(err)
 	}
 	pgid := leader.Process.Pid
-	defer func() { _ = syscall.Kill(-pgid, syscall.SIGKILL) }()
+	defer func() { _ = proc.Kill(pgid, syscall.SIGKILL) }()
 	identity, err := proc.ProcessIdentity(pgid)
 	if err != nil {
 		t.Fatal(err)

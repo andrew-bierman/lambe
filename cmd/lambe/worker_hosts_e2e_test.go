@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andrew-bierman/lambe/internal/proc"
 	"github.com/andrew-bierman/lambe/internal/worker/sshtest"
 )
 
@@ -99,7 +100,7 @@ func TestE2EFailsOverWhenWorkerHostIsLost(t *testing.T) {
 	srv.SetDown(t, true)
 	for _, client := range srv.Clients(t) {
 		if strings.Contains(strings.Join(client.Argv, " "), "launch") {
-			_ = syscall.Kill(client.PID, syscall.SIGTERM)
+			_ = proc.KillProcess(client.PID, syscall.SIGTERM)
 		}
 	}
 	rig.waitClosed(300 * time.Second)

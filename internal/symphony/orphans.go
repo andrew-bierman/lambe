@@ -200,7 +200,7 @@ func AgentGone(ctx context.Context, tr tracker.Tracker, id string) (bool, string
 	if latest.PGID <= 1 {
 		return false, fmt.Sprintf("invalid recorded process group %d", latest.PGID)
 	}
-	kerr := syscall.Kill(-latest.PGID, 0)
+	kerr := proc.Kill(latest.PGID, 0)
 	if errors.Is(kerr, syscall.ESRCH) {
 		return true, ""
 	}

@@ -36,7 +36,7 @@ func CheckLocalFile(path string) error {
 	if !fi.Mode().IsRegular() {
 		return fmt.Errorf("local override %s is not a regular file", path)
 	}
-	if !ownedAndPrivate(fi) {
+	if !ownedAndPrivate(path, fi) {
 		return fmt.Errorf("local override %s is not owned by you or is group/world-writable; fix its permissions", path)
 	}
 	return nil

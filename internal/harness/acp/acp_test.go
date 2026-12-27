@@ -9,12 +9,12 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/andrew-bierman/lambe/internal/harness"
 	"github.com/andrew-bierman/lambe/internal/harness/acp"
+	"github.com/andrew-bierman/lambe/internal/proc"
 	"go.uber.org/goleak"
 )
 
@@ -355,7 +355,7 @@ func TestIgnoreInterruptStillSettles(t *testing.T) {
 
 // groupAlive reports whether any process still exists in the group.
 func groupAlive(pgid int) bool {
-	return syscall.Kill(-pgid, 0) == nil
+	return proc.GroupAlive(pgid)
 }
 
 // TestSilentAgentWatchdogKills covers the silence path: an agent that
@@ -642,7 +642,7 @@ func TestPersistenceFailurePreventsACPStart(t *testing.T) {
 	if err := drv.Start(t.Context()); !errors.Is(err, failure) {
 		t.Fatalf("ACP start error = %v", err)
 	}
-	if pid <= 1 || syscall.Kill(-pid, 0) == nil {
+	if pid <= 1 || proc.GroupAlive(pid) {
 		t.Fatalf("untracked ACP group %d survived", pid)
 	}
 }
