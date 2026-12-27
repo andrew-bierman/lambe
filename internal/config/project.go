@@ -58,7 +58,7 @@ func CheckProjectFile(path string) error {
 	if !fi.Mode().IsRegular() {
 		return fmt.Errorf("project config %s is not a regular file", path)
 	}
-	if !ownedAndPrivate(fi) {
+	if !ownedAndPrivate(path, fi) {
 		return fmt.Errorf("project config %s is not owned by you or is group/world-writable; fix its permissions", path)
 	}
 	return nil

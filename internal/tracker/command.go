@@ -7,13 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
+
+	"github.com/andrew-bierman/lambe/internal/proc"
 )
 
 const (
@@ -134,19 +134,18 @@ func adapterCall[R, P any](ctx context.Context, c *Command, method string, param
 	cmd := exec.CommandContext(ctx, c.argv[0], c.argv[1:]...) // #nosec G204 -- explicit operator configuration
 	cmd.Dir = c.dir
 	cmd.Stdin = bytes.NewReader(append(input, '\n'))
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	proc.PrepareGroup(cmd)
 	cmd.WaitDelay = time.Second
-	kill := func() error {
-		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		if errors.Is(err, syscall.ESRCH) {
-			return os.ErrProcessDone
-		}
-		return err
-	}
+	kill := func() error { return proc.CancelGroup(cmd) }
 	cmd.Cancel = kill
 	var stdout adapterOutput
 	cmd.Stdout = &stdout
-	err = cmd.Run()
+	err = cmd.Start()
+	if err == nil {
+		release := proc.AttachGroup(cmd)
+		defer release()
+		err = cmd.Wait()
+	}
 	if cmd.Process != nil {
 		_ = kill()
 	}

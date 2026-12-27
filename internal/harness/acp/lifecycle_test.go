@@ -2,7 +2,6 @@ package acp_test
 
 import (
 	"context"
-	"errors"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -103,7 +102,7 @@ func testReconnect(t *testing.T, behavior string) {
 		t.Fatalf("first turn = %+v, %v", out, err)
 	}
 	before, _ := drv.SessionStats(ctx)
-	pollUntil(t, "agent to exit", func() bool { return errors.Is(syscall.Kill(int(first.Load()), 0), syscall.ESRCH) })
+	pollUntil(t, "agent to exit", func() bool { return proc.ProcessGone(int(first.Load())) })
 	out, err := drv.Run(ctx, "two")
 	if err != nil || out.Kind != harness.OutcomeSettled {
 		t.Fatalf("turn after the agent exited = %+v, %v", out, err)

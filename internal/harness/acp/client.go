@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"sync"
-	"syscall"
 	"time"
 
 	acpsdk "github.com/coder/acp-go-sdk"
@@ -76,12 +75,13 @@ type agentProc struct {
 	stdin   *os.File // write end; closed to request orderly shutdown
 	stdout  *os.File // read end; closed only after the process is reaped
 
-	waitDone  chan struct{}
-	waitErr   error
-	closeOnce sync.Once
-	stdinOnce sync.Once
-	readEOF   chan struct{}
-	eofOnce   sync.Once
+	waitDone     chan struct{}
+	waitErr      error
+	releaseGroup func()
+	closeOnce    sync.Once
+	stdinOnce    sync.Once
+	readEOF      chan struct{}
+	eofOnce      sync.Once
 }
 
 // spawnAgent launches the described process in a new process group (Setpgid)
@@ -110,7 +110,7 @@ func spawnAgent(opts clientOptions) (*agentProc, error) {
 	cmd.Stdin = stdinRead
 	cmd.Stdout = stdoutWrite
 	cmd.Stderr = opts.Stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	proc.PrepareGroup(cmd)
 	cmd.WaitDelay = proc.DefaultWaitDelay
 	if opts.WaitDelay > 0 {
 		cmd.WaitDelay = opts.WaitDelay
@@ -122,10 +122,12 @@ func spawnAgent(opts clientOptions) (*agentProc, error) {
 		_ = stdoutWrite.Close()
 		return nil, fmt.Errorf("spawn %v: %w", opts.Argv, err)
 	}
-	pgid := cmd.Process.Pid // Setpgid: the child leads its own group.
+	releaseGroup := proc.AttachGroup(cmd)
+	pgid := cmd.Process.Pid // child leads its own process group.
 	if opts.Persist != nil {
 		if err := opts.Persist(pgid, opts.Session); err != nil {
 			proc.AbortStart(cmd, stdinRead, stdinWrite, stdoutRead, stdoutWrite)
+			releaseGroup()
 			return nil, fmt.Errorf("%w: %w", proc.ErrBindingUnavailable, err)
 		}
 	}
@@ -133,13 +135,14 @@ func spawnAgent(opts clientOptions) (*agentProc, error) {
 	_ = stdoutWrite.Close()
 
 	p := &agentProc{
-		pgid:     pgid,
-		session:  opts.Session,
-		cmd:      cmd,
-		stdin:    stdinWrite,
-		stdout:   stdoutRead,
-		waitDone: make(chan struct{}),
-		readEOF:  make(chan struct{}),
+		pgid:         pgid,
+		session:      opts.Session,
+		cmd:          cmd,
+		stdin:        stdinWrite,
+		stdout:       stdoutRead,
+		waitDone:     make(chan struct{}),
+		releaseGroup: releaseGroup,
+		readEOF:      make(chan struct{}),
 	}
 	logger.Info("acp agent spawned", "pgid", pgid, "session", opts.Session, "pid", cmd.Process.Pid)
 	go p.waitOwner()
@@ -151,6 +154,11 @@ func spawnAgent(opts clientOptions) (*agentProc, error) {
 // the stdout read end so the read loop can never block forever on a
 // descendant holding the pipe.
 func (p *agentProc) waitOwner() {
+	defer func() {
+		if p.releaseGroup != nil {
+			p.releaseGroup()
+		}
+	}()
 	waitErr := p.cmd.Wait()
 	if errors.Is(waitErr, exec.ErrWaitDelay) {
 		waitErr = nil
@@ -498,7 +506,7 @@ func (c *client) ended() bool {
 	case <-c.proc.WaitDone():
 		return true
 	default:
-		return errors.Is(syscall.Kill(c.proc.Pgid(), 0), syscall.ESRCH) // reaped just now
+		return proc.ProcessGone(c.proc.Pgid()) // reaped just now
 	}
 }
 

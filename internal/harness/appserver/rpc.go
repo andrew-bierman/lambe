@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"strconv"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/andrew-bierman/lambe/internal/proc"
@@ -76,7 +75,7 @@ func spawn(opts Options, incoming func(*client, frame) error, activity func(*cli
 	cmd := exec.Command(opts.Argv[0], opts.Argv[1:]...) // #nosec G204 -- explicit operator-configured agent driver argv
 	cmd.Dir, cmd.Env, cmd.Stderr = opts.Dir, opts.Env, opts.Stderr
 	cmd.Stdin, cmd.Stdout = stdin, stdout
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	proc.PrepareGroup(cmd)
 	cmd.WaitDelay = proc.DefaultWaitDelay
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
@@ -85,12 +84,14 @@ func spawn(opts Options, incoming func(*client, frame) error, activity func(*cli
 		_ = stdout.Close()
 		return nil, fmt.Errorf("start Codex app-server: %w", err)
 	}
+	releaseGroup := proc.AttachGroup(cmd)
 	_ = stdin.Close()
 	_ = stdout.Close()
 	pgid := cmd.Process.Pid
 	if opts.Persist != nil {
 		if err := opts.Persist(pgid, opts.ThreadID); err != nil {
 			proc.AbortStart(cmd, input, output)
+			releaseGroup()
 			return nil, fmt.Errorf("%w: %w", proc.ErrBindingUnavailable, err)
 		}
 	}
@@ -101,6 +102,7 @@ func spawn(opts Options, incoming func(*client, frame) error, activity func(*cli
 		limitResets: make(map[string]time.Time),
 	}
 	go func() {
+		defer releaseGroup()
 		c.waitErr = cmd.Wait()
 		close(c.waitEnd)
 		select {

@@ -58,7 +58,7 @@ func TestHookOfKilledDaemonIsStopped(t *testing.T) {
 			if err != nil || pgid <= 1 {
 				t.Fatalf("hook pid %q: %v", data, err)
 			}
-			t.Cleanup(func() { _ = syscall.Kill(-pgid, syscall.SIGKILL) })
+			t.Cleanup(func() { _ = proc.Kill(pgid, syscall.SIGKILL) })
 			_ = child.Process.Kill()
 			_ = child.Wait()
 			if !proc.GroupAlive(pgid) {

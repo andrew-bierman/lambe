@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/andrew-bierman/lambe/internal/config"
@@ -364,7 +363,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 
 	sig := make(chan os.Signal, 1)
 	if d.opts.mux == nil {
-		signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+		notifyLifecycleSignals(sig)
 		defer signal.Stop(sig)
 	}
 
@@ -612,12 +611,11 @@ func (d *Daemon) serve(ctx context.Context, sig <-chan os.Signal, ticksDone <-ch
 			if !ok {
 				continue
 			}
-			switch s {
-			case syscall.SIGHUP:
+			if isReloadSignal(s) {
 				d.reload()
-			default:
-				return d.shutdown(ticksDone)
+				continue
 			}
+			return d.shutdown(ticksDone)
 		}
 	}
 }

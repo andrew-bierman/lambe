@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/andrew-bierman/lambe/internal/proc"
 )
 
 // An issue deleted from the tracker during its run is dropped. bd cannot
@@ -64,7 +66,7 @@ func TestE2ESymphonyHookOfKilledDaemonIsStopped(t *testing.T) {
 		pid, _ = strconv.Atoi(strings.TrimSpace(string(data)))
 		return pid > 1
 	})
-	t.Cleanup(func() { _ = syscall.Kill(-pid, syscall.SIGKILL) })
+	t.Cleanup(func() { _ = proc.Kill(pid, syscall.SIGKILL) })
 	_ = first.Process.Kill()
 	_ = first.Wait()
 	if !pidAlive(pid) {

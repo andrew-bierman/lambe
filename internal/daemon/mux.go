@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/andrew-bierman/lambe/internal/config"
@@ -139,9 +138,9 @@ func (m *Mux) Run(ctx context.Context) error {
 	// Reloads have their own channel: one queued behind another must not
 	// displace a terminating signal.
 	stop, hup := make(chan os.Signal, 1), make(chan os.Signal, 1)
-	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
+	notifyStopSignals(stop)
 	defer signal.Stop(stop)
-	signal.Notify(hup, syscall.SIGHUP)
+	notifyReloadSignals(hup)
 	defer signal.Stop(hup)
 
 	cfg := m.cfg.Load()

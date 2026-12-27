@@ -337,7 +337,7 @@ func TestSymphony173CanceledReadStopsAdapter(t *testing.T) {
 	}
 	for deadline := time.Now().Add(5 * time.Second); proc.GroupAlive(pid); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			_ = proc.Kill(pid, syscall.SIGKILL)
 			t.Fatal("adapter process group outlived the canceled read")
 		}
 	}

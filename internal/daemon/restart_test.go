@@ -171,7 +171,7 @@ func TestDaemonSIGKILLRestoresRealTrackerAndStopsSurvivingAgent(t *testing.T) {
 		data, err := os.ReadFile(filepath.Join(root, "agent.pid")) // #nosec G304 -- helper's test-owned child record
 		if err == nil {
 			if pid, err := strconv.Atoi(string(data)); err == nil {
-				_ = syscall.Kill(-pid, syscall.SIGKILL)
+				_ = proc.Kill(pid, syscall.SIGKILL)
 			}
 		}
 	}()
@@ -195,7 +195,7 @@ func TestDaemonSIGKILLRestoresRealTrackerAndStopsSurvivingAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = syscall.Kill(-pid, syscall.SIGKILL) }()
+	defer func() { _ = proc.Kill(pid, syscall.SIGKILL) }()
 	if err := first.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +244,7 @@ func TestDaemonCrashHelper(t *testing.T) {
 	runner := daemonTurnFunc(func(ctx context.Context, req symphony.TurnRequest) (symphony.TurnResult, error) {
 		if life == "first" && req.Turn == 1 {
 			child = exec.Command("sleep", "120")
-			child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			proc.PrepareGroup(child)
 			if err := child.Start(); err != nil {
 				return symphony.TurnResult{}, err
 			}

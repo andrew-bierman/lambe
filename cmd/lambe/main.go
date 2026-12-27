@@ -12,10 +12,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/andrew-bierman/lambe/internal/config"
@@ -105,17 +103,22 @@ func resolveConfigPath(explicit string) (path, source string, err error) {
 	return path, configFromUser, nil
 }
 
-// runDaemon assembles and runs the daemon until a terminating signal.
+// runDaemon assembles and runs the daemon until a terminating signal (or a
+// Windows SCM stop request when launched as a Windows Service).
 func runDaemon(args []string) error {
 	// Go kills a process that writes to a broken stderr unless it asked for
 	// SIGPIPE. Losing the log reader must not take the agents down with it.
-	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+	ignoreBrokenPipe()
+	return runDaemonMaybeService(args, runDaemonWithContext)
+}
+
+func runDaemonWithContext(ctx context.Context, args []string) error {
 	cfg, configPath, err := parseRunConfig(args)
 	if err != nil {
 		return err
 	}
 	if cfg.SymphonyMode {
-		return runSymphony(cfg, configPath)
+		return runSymphony(ctx, cfg, configPath)
 	}
 	if cfg.Multiplexed() {
 		if err := requireAnyHarness(cfg); err != nil {
@@ -125,7 +128,7 @@ func runDaemon(args []string) error {
 		if err != nil {
 			return err
 		}
-		return m.Run(context.Background()) // handles its own signals
+		return m.Run(ctx)
 	}
 	if len(cfg.Trackers) > 1 {
 		logging.Default().Warn("only the first tracker is supervised; set multiplex.enable to supervise all of them",
@@ -152,8 +155,6 @@ func runDaemon(args []string) error {
 		return err
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
 	return d.Run(ctx)
 }
 
@@ -353,7 +354,7 @@ func runMCP(args []string) error {
 	if err := requireLocalTracker(cfg); err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	ctx, stop := signalStopContext(context.Background())
 	defer stop()
 	machine, actor := hostIdentity(cfg)
 	stateDir, source := daemon.ResolveStateDir()

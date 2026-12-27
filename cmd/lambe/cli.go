@@ -408,43 +408,44 @@ examples:
   lambe doctor
   lambe doctor --json
 `},
-	{"service", "keep the daemon alive under launchd/systemd", `usage:
-  lambe service install [--config FILE] [--dry-run] [--no-start] [--force] [--label NAME] [--root DIR] [--manager launchd|systemd]
-  lambe service status  [--label NAME] [--root DIR] [--manager launchd|systemd]
-  lambe service uninstall [--label NAME] [--root DIR] [--manager launchd|systemd]
+	{"service", "keep the daemon alive under launchd, systemd, or Windows SCM", `usage:
+  lambe service install [--config FILE] [--dry-run] [--no-start] [--force] [--label NAME] [--root DIR] [--manager launchd|systemd|windows]
+  lambe service status  [--label NAME] [--root DIR] [--manager launchd|systemd|windows] [--json]
+  lambe service uninstall [--label NAME] [--root DIR] [--manager launchd|systemd|windows]
 
 examples:
   lambe service install --dry-run
   lambe service status
 `},
 	{"service install", "", `usage:
-  lambe service install [--config FILE] [--dry-run] [--no-start] [--force] [--label NAME] [--root DIR] [--manager launchd|systemd]
+  lambe service install [--config FILE] [--dry-run] [--no-start] [--force] [--label NAME] [--root DIR] [--manager launchd|systemd|windows]
 
-Writes the launchd/systemd unit and starts it. Unlike 'setup rex' and
-'enqueue', install writes by default; --dry-run previews.
+Writes the launchd/systemd unit (or registers a Windows Service via SCM) and
+starts it. Unlike 'setup rex' and 'enqueue', install writes by default;
+--dry-run previews.
 
 flags:
   --config FILE   config file the service runs with (default: the default config path)
-  --dry-run       print the unit and its destination without writing anything
-  --no-start      write the unit but do not load/start it
-  --force         replace a different existing unit
-  --label NAME    launchd label / systemd unit name (isolated installs)
-  --root DIR      write the unit under DIR instead of $HOME; never call launchctl/systemctl
-  --manager launchd|systemd  service manager (default: by OS)
+  --dry-run       print the unit/service config without writing or registering anything
+  --no-start      write/register the service but do not load/start it
+  --force         replace a different existing unit or service
+  --label NAME    launchd label / systemd unit name / Windows service name (isolated installs)
+  --root DIR      write the unit under DIR instead of $HOME; never call launchctl/systemctl (launchd/systemd only)
+  --manager launchd|systemd|windows  service manager (default: by OS)
 
 examples:
   lambe service install --dry-run
   lambe service install
 `},
 	{"service status", "", `usage:
-  lambe service status [--label NAME] [--root DIR] [--manager launchd|systemd] [--json]
+  lambe service status [--label NAME] [--root DIR] [--manager launchd|systemd|windows] [--json]
 
 Exits 1 if the service is not installed or not running.
 
 flags:
-  --label NAME    launchd label / systemd unit name
-  --root DIR      look under DIR instead of $HOME
-  --manager launchd|systemd  service manager (default: by OS)
+  --label NAME    launchd label / systemd unit name / Windows service name
+  --root DIR      look under DIR instead of $HOME (launchd/systemd only)
+  --manager launchd|systemd|windows  service manager (default: by OS)
   --json          print service status as JSON
 
 examples:
@@ -452,12 +453,12 @@ examples:
   lambe service status --json
 `},
 	{"service uninstall", "", `usage:
-  lambe service uninstall [--label NAME] [--root DIR] [--manager launchd|systemd]
+  lambe service uninstall [--label NAME] [--root DIR] [--manager launchd|systemd|windows]
 
 flags:
-  --label NAME    launchd label / systemd unit name
-  --root DIR      remove from under DIR instead of $HOME
-  --manager launchd|systemd  service manager (default: by OS)
+  --label NAME    launchd label / systemd unit name / Windows service name
+  --root DIR      remove from under DIR instead of $HOME (launchd/systemd only)
+  --manager launchd|systemd|windows  service manager (default: by OS)
 
 examples:
   lambe service uninstall
