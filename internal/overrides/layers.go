@@ -339,6 +339,9 @@ func (d decoder) scopes(at string, value any) (map[string]*Scope, error) {
 	out := map[string]*Scope{}
 	err := each(at, value, func(key, where string, value any) error {
 		section, ok := value.(fields)
+		if value == nil {
+			section, ok = fields{}, true // every entry commented out
+		}
 		if !ok {
 			return fmt.Errorf("%s must be a mapping", where)
 		}
@@ -370,6 +373,9 @@ func (d decoder) roles(at string, value any) (map[string]*Settings, error) {
 	out := map[string]*Settings{}
 	err := each(at, value, func(key, where string, value any) error {
 		section, ok := value.(fields)
+		if value == nil {
+			section, ok = fields{}, true // every entry commented out
+		}
 		if !ok {
 			return fmt.Errorf("%s must be a mapping", where)
 		}

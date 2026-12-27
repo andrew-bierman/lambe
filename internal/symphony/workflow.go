@@ -220,7 +220,8 @@ func ParseWorkflow(content []byte, env EnvLookup) (*Workflow, error) {
 		return nil, fmt.Errorf("WORKFLOW.md: hooks must be an object")
 	}
 	if validHooks {
-		for key, val := range hooksRaw {
+		for _, key := range slices.Sorted(maps.Keys(hooksRaw)) { // sorted: the same file always reports the same error
+			val := hooksRaw[key]
 			if key == "timeout_ms" {
 				continue
 			}
@@ -248,7 +249,8 @@ func ParseWorkflow(content []byte, env EnvLookup) (*Workflow, error) {
 		if !ok {
 			return nil, fmt.Errorf("WORKFLOW.md: agent must be an object")
 		}
-		for key, dest := range map[string]*int{"max_turns": &wf.MaxTurns, "max_concurrent_agents": &wf.MaxConcurrentAgents} {
+		for _, key := range []string{"max_concurrent_agents", "max_turns"} {
+			dest := map[string]*int{"max_turns": &wf.MaxTurns, "max_concurrent_agents": &wf.MaxConcurrentAgents}[key]
 			if v, ok := agent[key]; ok {
 				n, err := asInt(v)
 				if err != nil || n < 1 {
