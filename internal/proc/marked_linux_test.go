@@ -51,6 +51,7 @@ func TestTerminateMarkedGroup(t *testing.T) {
 	}{
 		{"every member marked", "sleep 30 & sleep 30 &", mine, "mine", true},
 		{"member ignores SIGTERM", "(trap '' TERM; while :; do sleep 0.1; done) &", mine, "mine", true},
+		{"member keeps calling execve", `trap '' TERM; again='exec sh -c "$0" "$0"'; sh -c "$again" "$again" &`, mine, "mine", true},
 		{"no marker", "sleep 30 &", proc.AgentRunEnv + "=", "mine", false},
 		{"different marker", "sleep 30 &", proc.AgentRunEnv + "=theirs", "mine", false},
 		{"marker is only a prefix", "sleep 30 &", proc.AgentRunEnv + "=mine-too", "mine", false},
