@@ -1,0 +1,18 @@
+# A merge to master tags the next version once CI and E2E pass on that commit.
+# See docs/RELEASING.md.
+name: Version
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  version:
+    permissions:
+      contents: write # push the tag
+      actions: write # read the runs in wait_for and start release.yml
+    uses: andrew-bierman/.github/.github/workflows/version.yml@main
+    with:
+      wait_for: ci.yml e2e.yml

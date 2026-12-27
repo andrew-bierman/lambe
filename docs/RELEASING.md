@@ -7,7 +7,7 @@ single source of truth for a version. Everything else is derived from it:
 | --- | --- |
 | `lambe` binaries, archives, `checksums.txt` | goreleaser (`.goreleaser.yaml` ldflags `main.version/commit/date`) |
 | `lambe version` / `--json` | the same ldflags; `go install ...@vX.Y.Z` reads the tag from build info |
-| GitHub release notes | the matching `CHANGELOG.md` section |
+| GitHub release notes | `scripts/changelog-section.sh`: the `[Unreleased]` entries added since the tag before |
 
 Development builds (a checkout, `go build`) report `vX.Y.Z-dev+<shortsha>`
 (`.dirty` appended for uncommitted changes). `X.Y.Z` is the release the build
@@ -55,31 +55,26 @@ remove in a later minor release and list it under "Removed".
 
 ## Release steps
 
-1. **Changelog.** On a PR to `master`, move the `[Unreleased]` entries into a
-   new `## [X.Y.Z] - YYYY-MM-DD` section (Added / Changed / Deprecated /
-   Removed / Fixed, plain language), leave a fresh `[Unreleased]`, and update
-   the compare links at the bottom of `CHANGELOG.md`. Merge once CI is green.
-2. **Tag.** Merging that PR is enough: `.github/workflows/auto-release.yml` sees
-   the new version, waits for `ci` and `E2E` to pass on the merged commit,
-   creates the annotated tag, and starts `release.yml` on it with `publish=true`.
-   If CI fails, fix or rerun it, then rerun the failed `auto-release` job. To
-   release the top `CHANGELOG.md` version by hand when it has no tag, run
-   `gh workflow run auto-release.yml`.
+1. **Changelog.** Each PR adds its user-visible changes under `[Unreleased]`
+   (Added / Changed / Deprecated / Removed / Fixed, plain language). Nobody adds
+   a version heading or picks a number.
+2. **Tag.** When a merge to `master` contains a fix or a feature,
+   `.github/workflows/version.yml` waits for `ci` and `E2E` to pass on the merged
+   commit, tags that commit with the next version, and starts `release.yml` on
+   the tag. A feature or a breaking change raises the minor number, and any other
+   change that ships raises the patch. Merges with only docs, tests or CI commits
+   release nothing. The commit subjects decide: see the
+   [table](https://github.com/andrew-bierman/.github#versionyml).
 
-   Tagging by hand still works, from a clean `master` equal to `origin/master`:
-   ```sh
-   scripts/release.sh X.Y.Z          # dry run: checks tree, branch, changelog, CI
-   scripts/release.sh X.Y.Z --tag    # creates the annotated tag locally
-   git push origin vX.Y.Z
-   ```
-   `scripts/release.sh` is a convenience; the checks that matter also run in
-   CI. A `v*` tag whose CHANGELOG section is missing fails `ci` and `release`.
-3. **CLI release.** The tag runs `.github/workflows/release.yml`:
+   If CI fails, rerun it and then rerun the failed Version job, or merge a fix:
+   the next tag covers both merges. To choose the next number yourself, raise
+   `start` in [version.json](../.github/version.json) in a PR.
+3. **CLI release.** `.github/workflows/release.yml` runs on the tag:
    goreleaser builds linux/darwin x amd64/arm64 archives, `.deb`/`.rpm`/`.apk`
    packages (nfpms), an SBOM per archive (syft), `checksums.txt` with a keyless
    cosign bundle per artifact (`<file>.sigstore.json`, including `checksums.txt`), pushes the Homebrew cask
    to `andrew-bierman/homebrew-tap`, and publishes the GitHub release using the
-   CHANGELOG section as notes. The workflow then attests build provenance for
+   new CHANGELOG entries as notes. The workflow then attests build provenance for
    everything in `checksums.txt`.
 
    Requirements: the `HOMEBREW_TAP_DEPLOY_KEY` Actions secret (private half of a
