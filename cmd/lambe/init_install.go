@@ -5,6 +5,8 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+
+	"github.com/andrew-bierman/lambe/internal/config"
 )
 
 // harnessInstalls maps the choices of `lambe init` to one command that
@@ -40,7 +42,7 @@ func starterOverrides(harness string, detected []string) string {
 	var fallbacks []string
 	for _, name := range detected {
 		// Named ACP agents need a harness profile before a chain can use them.
-		if firstClass := slices.Contains([]string{"pi", "codex", "codex-app-server", "claude", "agy"}, name); firstClass && name != harness {
+		if _, ok := config.LookupPreset(name); ok && name != "acp" && name != harness {
 			fallbacks = append(fallbacks, name)
 		}
 	}
