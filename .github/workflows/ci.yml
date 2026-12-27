@@ -6,12 +6,10 @@ on:
     tags: ["v*"]
   pull_request:
 
-# One run per PR; a new push cancels the stale PR run. Pushes (master, tags) use a
-# per-SHA group and are never cancelled: a shared group would let GitHub drop the
-# older pending run when several PRs land minutes apart.
+# Cancel stale runs on PR pushes and master merges; never cancel tag CI runs (release.yml waits on them).
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 permissions:
   contents: read
