@@ -24,6 +24,7 @@ import (
 	"github.com/andrew-bierman/lambe/internal/httpstate"
 	"github.com/andrew-bierman/lambe/internal/logging"
 	"github.com/andrew-bierman/lambe/internal/mcp"
+	"github.com/andrew-bierman/lambe/internal/ops"
 	"github.com/andrew-bierman/lambe/internal/overrides"
 )
 
@@ -240,12 +241,14 @@ func hostIdentity(cfg *config.Config) (machine, actor string) {
 }
 
 // runStatus prints the morning report from the local tracker, or with -json
-// a state-API snapshot built from that same tracker read. It never contacts
-// a daemon, so it answers whether or not one is running.
+// a state-API snapshot built from that same tracker read. By default it never
+// contacts a daemon, so it answers whether or not one is running; --live opts
+// in to reading the running daemon's live state API when available.
 func runStatus(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("lambe status", flag.ContinueOnError)
 	configFile := fs.String("config", "", configFlagHelp)
 	asJSON := fs.Bool("json", false, "print a state API snapshot as JSON")
+	live := fs.Bool("live", false, "query the running daemon's live state API when available")
 	store := storeFlag(fs)
 	if err := parseFlags(fs, args); err != nil {
 		return err
@@ -256,6 +259,35 @@ func runStatus(args []string, out io.Writer) error {
 	cfg, path, err := loadConfig(*configFile)
 	if err != nil {
 		return err
+	}
+	if *live {
+		if cfg, err = requireStore(cfg, *store); err != nil {
+			return err
+		}
+		if err := requireLocalTracker(cfg); err != nil {
+			return err
+		}
+		machine, actor := hostIdentity(cfg)
+		stateDir, source := daemon.ResolveStateDir()
+		svc := ops.New(ops.Options{
+			Config:         cfg,
+			ConfigPath:     path,
+			StateDir:       stateDir,
+			StateDirSource: source,
+			Machine:        machine,
+			Actor:          actor,
+			Version:        buildVersion().Version,
+			Log:            logging.Default(),
+		})
+		defer svc.Close()
+		snap, err := svc.StateWithMode(context.Background(), true)
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSONOut(out, snap)
+		}
+		return printSnapshotText(out, snap)
 	}
 	if cfg, err = selectStore(cfg, *store); err != nil {
 		return err
@@ -298,10 +330,9 @@ func readExitCode(err error) int {
 	}
 }
 
-// runMCP serves lambe's MCP tools over stdio: it assembles the daemon's
-// control stack (trackers plus the live-run registry) without starting the
-// tick loop, then proxies tool calls into it. The daemon proper may be
-// running separately; spawns register runs its next tick dispatches.
+// runMCP serves lambe's MCP tools over stdio: it wires the unified ops.Service
+// so tool calls proxy through a running daemon's local state API when one is
+// available and fall back to the local tracker and live projection offline.
 func runMCP(args []string) error {
 	fs := flag.NewFlagSet("lambe mcp", flag.ContinueOnError)
 	configFile := fs.String("config", "", configFlagHelp)
@@ -312,7 +343,7 @@ func runMCP(args []string) error {
 	if err := noArgs(fs); err != nil {
 		return err
 	}
-	cfg, _, err := loadConfig(*configFile)
+	cfg, path, err := loadConfig(*configFile)
 	if err != nil {
 		return err
 	}
@@ -325,18 +356,23 @@ func runMCP(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	machine, actor := hostIdentity(cfg)
-	control, release, err := daemon.OpenControl(ctx, daemon.Options{
-		Config:   cfg,
-		StateDir: daemon.DefaultStateDir(),
-		Machine:  machine,
-		Actor:    actor,
-		Log:      logging.Default(),
+	stateDir, source := daemon.ResolveStateDir()
+	svc := ops.New(ops.Options{
+		Config:         cfg,
+		ConfigPath:     path,
+		StateDir:       stateDir,
+		StateDirSource: source,
+		Machine:        machine,
+		Actor:          actor,
+		Version:        buildVersion().Version,
+		Log:            logging.Default(),
 	})
-	if err != nil {
-		return err
-	}
-	defer release()
-	err = mcp.New(control, mcp.Options{Env: os.Environ()}).ServeStdio(ctx, os.Stdin, os.Stdout)
+	defer svc.Close()
+	err = mcp.New(svc, mcp.Options{
+		Env:        os.Environ(),
+		Version:    buildVersion().Version,
+		Operations: svc,
+	}).ServeStdio(ctx, os.Stdin, os.Stdout)
 	if ctx.Err() != nil {
 		return nil // a signal is how a client stops the server
 	}
