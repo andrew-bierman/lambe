@@ -102,6 +102,9 @@ type Options struct {
 	// CallTimeout bounds one correlated ACP request; zero means
 	// DefaultCallTimeout.
 	CallTimeout time.Duration
+	// LimitHorizon is the suggested wait after a provider limit that came
+	// without a reset time; zero means harness.DefaultLimitHorizon.
+	LimitHorizon time.Duration
 	// Stats, when set, records per-turn usage into the attempt record.
 	Stats harness.TurnStatsRecorder
 }
@@ -170,6 +173,9 @@ func New(opts Options) (*Driver, error) {
 	if opts.CallTimeout <= 0 {
 		opts.CallTimeout = DefaultCallTimeout
 	}
+	if opts.LimitHorizon <= 0 {
+		opts.LimitHorizon = harness.DefaultLimitHorizon
+	}
 	return &Driver{
 		opts:   opts,
 		log:    logger,
@@ -180,11 +186,10 @@ func New(opts Options) (*Driver, error) {
 	}, nil
 }
 
-// Capabilities reports the driver's features. ACP exposes no reliable
-// provider-limit signal, so LimitSignal is false and limit classification
-// stays with the supervisor.
+// Capabilities reports the driver's features. Provider rate-limit and quota
+// errors in prompt failures are classified into OutcomeLimitSuspected.
 func (d *Driver) Capabilities() harness.Capabilities {
-	return harness.Capabilities{LimitSignal: false}
+	return harness.Capabilities{LimitSignal: true}
 }
 
 // Start spawns the agent in ACP mode, performs the initialize handshake,
@@ -747,6 +752,22 @@ func (d *Driver) onStop(turn chan harness.Outcome, resp acpsdk.PromptResponse, e
 			d.emit(harness.AgentEndedEvent{})
 			if isDisconnect(err) {
 				return // Run reports how the process ended
+			}
+			now := time.Now()
+			if l := harness.ClassifyLimitText(err.Error(), now); l != nil {
+				wake := l.WakeAt
+				if wake.IsZero() {
+					wake = now.Add(d.opts.LimitHorizon)
+				}
+				d.deliverResult(harness.Outcome{
+					Kind:            harness.OutcomeLimitSuspected,
+					WakeAt:          wake,
+					Confidence:      l.Confidence,
+					Retryable:       true,
+					AttemptConsumed: false,
+					Err:             fmt.Errorf("acp session/prompt: %w", err),
+				})
+				return
 			}
 			d.deliverResult(harness.Outcome{
 				Kind:            harness.OutcomeFailed,

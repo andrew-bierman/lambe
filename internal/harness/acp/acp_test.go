@@ -113,12 +113,12 @@ func waitEvent(t *testing.T, events <-chan harness.Event, timeout time.Duration,
 	}
 }
 
-// TestCapabilitiesAndResume covers the per-process session posture: no limit
-// signal, and a typed not-supported resume error.
+// TestCapabilitiesAndResume covers the per-process session posture: limit
+// signal advertised, and a typed not-supported resume error.
 func TestCapabilitiesAndResume(t *testing.T) {
 	drv, _ := newDriver(t, "work", nil)
-	if got := drv.Capabilities(); got.LimitSignal {
-		t.Fatal("LimitSignal must be false for the ACP driver")
+	if got := drv.Capabilities(); !got.LimitSignal {
+		t.Fatal("LimitSignal must be true for the ACP driver")
 	}
 	err := drv.Resume(context.Background(), "some-session")
 	if !errors.Is(err, acp.ErrResumeNotSupported) {
@@ -783,5 +783,36 @@ func TestStartRejectsMissingBackendSessionIdentity(t *testing.T) {
 	drv, _ := newDriver(t, "empty-session", nil)
 	if err := drv.Start(t.Context()); err == nil {
 		t.Fatal("accepted an agent with no resumable session identity")
+	}
+}
+
+func TestPromptLimitSuspected(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		behavior string
+		wantMax  time.Duration
+	}{
+		{"horizon fallback", "rate-limit", 20 * time.Minute},
+		{"parsed retry-after", "rate-limit-reset", 2 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			drv, _ := newDriver(t, tc.behavior, nil)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			start := time.Now()
+			out, err := drv.Run(ctx, "trigger limit")
+			if err != nil {
+				t.Fatalf("Run returned error %v, want nil (typed OutcomeLimitSuspected)", err)
+			}
+			if out.Kind != harness.OutcomeLimitSuspected || !out.Retryable || out.AttemptConsumed {
+				t.Fatalf("outcome = %+v, want retryable OutcomeLimitSuspected without AttemptConsumed", out)
+			}
+			if out.Confidence <= 0 {
+				t.Fatalf("confidence = %v, want > 0", out.Confidence)
+			}
+			if !out.WakeAt.After(start) || out.WakeAt.After(start.Add(tc.wantMax)) {
+				t.Fatalf("WakeAt = %v, want in (%v, %v]", out.WakeAt, start, start.Add(tc.wantMax))
+			}
+		})
 	}
 }
