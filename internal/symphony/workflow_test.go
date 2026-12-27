@@ -395,3 +395,24 @@ func TestParseWorkflowRejectsAnOversizedFile(t *testing.T) {
 		t.Fatalf("err = %v, want an oversized-file error", err)
 	}
 }
+
+// With several invalid settings, the same file must always report the same
+// one; map iteration order used to pick the error at random.
+func TestParseWorkflowReportsInvalidSettingsDeterministically(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ front, want string }{
+		"unknown hooks":  {"hooks:\n  zeta: x\n  alpha: y\n  mid: z\n", `unknown hook "alpha"`},
+		"non-string":     {"hooks:\n  before_run: [a]\n  after_run: [b]\n", `hook "after_run" must be a string`},
+		"agent integers": {"agent:\n  max_turns: 0\n  max_concurrent_agents: 0\n", "agent.max_concurrent_agents must be a positive integer"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for range 40 {
+				_, err := ParseWorkflow([]byte("---\n"+tc.front+"---\nbody\n"), func(string) (string, bool) { return "", false })
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("error %v, want %q", err, tc.want)
+				}
+			}
+		})
+	}
+}
