@@ -70,7 +70,7 @@ func reviewGateConfig() gate.Config {
 func reviewingExec(t *testing.T, responses []string) (gate.ReviewExecFunc, *[]gate.ReviewExecResult) {
 	t.Helper()
 	var calls []gate.ReviewExecResult
-	fn := func(ctx context.Context, _ string, env []string, stdin string, argv []string) gate.ReviewExecResult {
+	fn := func(ctx context.Context, _ string, env []string, stdin string, _ []string) gate.ReviewExecResult {
 		if err := ctx.Err(); err != nil {
 			return gate.ReviewExecResult{Err: err}
 		}
