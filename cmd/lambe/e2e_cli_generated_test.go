@@ -77,7 +77,7 @@ for word in "${COMPREPLY[@]}"; do printf '%s\n' "$word"; done
 		words []string
 		want  string
 	}{
-		{[]string{"service", ""}, "install status uninstall"},
+		{[]string{"service", ""}, "install render validate status uninstall"},
 		{[]string{"service", "in"}, "install"},
 		{[]string{"config", "pa"}, "path"},
 		{[]string{"service", "install", "--dr"}, "--dry-run"},

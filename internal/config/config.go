@@ -86,13 +86,25 @@ type Gate struct {
 // Tracker names one configured task store.
 type Tracker struct {
 	Name       string
-	Type       string // "hub", "repo", or "command"
+	Type       string // "hub", "repo", "command", "github-project", or "github"
 	Path       string
 	Command    []string
 	FormulaDir string
 	// WorkflowPath is this store's own WORKFLOW.md, used only by a
 	// multiplexed daemon; empty follows the search order of Config.Stores.
 	WorkflowPath string
+	// GitHub Project tracker settings. Only used by github-project/github.
+	Owner            string
+	ProjectNumber    int
+	Repo             string
+	StatusField      string
+	StatusTodo       string
+	StatusInProgress string
+	StatusInReview   string
+	StatusNeedsHuman string
+	StatusDone       string
+	// Statuses is a derived map of workflow status names by slot.
+	Statuses map[string]string
 }
 
 // FormulasDir resolves the configured formulas directory or the backend default.
@@ -418,6 +430,15 @@ func Load(opts Options) (*Config, error) {
 			}
 		}
 		kind, path := raw.String("type"), raw.String("path")
+		if kind == "github-project" || kind == "github" {
+			if strings.TrimSpace(path) == "" {
+				if opts.File != "" {
+					path = filepath.Dir(opts.File)
+				} else {
+					path = "."
+				}
+			}
+		}
 		if kind == "command" && path != "" {
 			if strings.ContainsRune(path, 0) {
 				return nil, fmt.Errorf("trackers[%d].path must be a path without NUL", i)
@@ -435,14 +456,20 @@ func Load(opts Options) (*Config, error) {
 		if storeWorkflow != "" && !filepath.IsAbs(storeWorkflow) && opts.File != "" {
 			storeWorkflow = filepath.Join(filepath.Dir(opts.File), storeWorkflow)
 		}
-		cfg.Trackers = append(cfg.Trackers, Tracker{
+		tr := Tracker{
 			Name:         raw.String("name"),
 			Type:         kind,
 			Path:         path,
 			Command:      command,
 			FormulaDir:   raw.String("formula_dir"),
 			WorkflowPath: storeWorkflow,
-		})
+		}
+		if kind == "github-project" || kind == "github" {
+			if err := loadGitHubTracker(&tr, raw, i); err != nil {
+				return nil, err
+			}
+		}
+		cfg.Trackers = append(cfg.Trackers, tr)
 	}
 
 	if raw := k.Get("labels"); raw != nil {
@@ -826,8 +853,18 @@ func validate(cfg *Config) []error {
 			if len(tr.Command) == 0 || strings.TrimSpace(tr.Command[0]) == "" {
 				errs = append(errs, fmt.Errorf("tracker %q: command must start with an executable", tr.Name))
 			}
+		case "github-project", "github":
+			if len(tr.Command) != 0 || tr.FormulaDir != "" {
+				errs = append(errs, fmt.Errorf("tracker %q: command and formula_dir require type command", tr.Name))
+			}
+			if strings.TrimSpace(tr.Owner) == "" {
+				errs = append(errs, fmt.Errorf("tracker %q: owner is required for github-project", tr.Name))
+			}
+			if tr.ProjectNumber < 1 {
+				errs = append(errs, fmt.Errorf("tracker %q: project_number must be a positive integer", tr.Name))
+			}
 		default:
-			errs = append(errs, fmt.Errorf("tracker %q: type must be \"hub\", \"repo\", or \"command\", got %q", tr.Name, tr.Type))
+			errs = append(errs, fmt.Errorf("tracker %q: type must be \"hub\", \"repo\", \"command\", \"github-project\", or \"github\", got %q", tr.Name, tr.Type))
 		}
 		if tr.Path == "" {
 			errs = append(errs, fmt.Errorf("tracker %q: path is required", tr.Name))
@@ -835,6 +872,80 @@ func validate(cfg *Config) []error {
 	}
 
 	return append(errs, validateMultiplex(cfg)...)
+}
+
+const (
+	defaultGitHubOwner          = "andrew-bierman"
+	defaultGitHubProjectNumber  = 5
+	defaultGitHubStatusField    = "Status"
+	defaultGitHubStatusTodo     = "Todo"
+	defaultGitHubStatusProgress = "In Progress"
+	defaultGitHubStatusReview   = "In Review"
+	defaultGitHubStatusHuman    = "Needs Human"
+	defaultGitHubStatusDone     = "Done"
+)
+
+func loadGitHubTracker(tr *Tracker, raw *koanf.Koanf, index int) error {
+	tr.Owner = strings.TrimSpace(raw.String("owner"))
+	if tr.Owner == "" {
+		tr.Owner = defaultGitHubOwner
+	}
+	tr.ProjectNumber = defaultGitHubProjectNumber
+	if raw.Exists("project_number") || raw.Exists("project") {
+		key := "project_number"
+		if !raw.Exists("project_number") {
+			key = "project"
+		}
+		n, ok := intFromKoanf(raw.Get(key))
+		if !ok {
+			return fmt.Errorf("trackers[%d].%s must be a positive integer", index, key)
+		}
+		tr.ProjectNumber = n
+	}
+	tr.Repo = strings.TrimSpace(raw.String("repo"))
+	if tr.Repo == "" {
+		tr.Repo = tr.Owner + "/lambe"
+	}
+	tr.StatusField = firstNonEmpty(raw.String("status_field"), defaultGitHubStatusField)
+	tr.StatusTodo = firstNonEmpty(raw.String("status_todo"), defaultGitHubStatusTodo)
+	tr.StatusInProgress = firstNonEmpty(raw.String("status_in_progress"), defaultGitHubStatusProgress)
+	tr.StatusInReview = firstNonEmpty(raw.String("status_in_review"), defaultGitHubStatusReview)
+	tr.StatusNeedsHuman = firstNonEmpty(raw.String("status_needs_human"), defaultGitHubStatusHuman)
+	tr.StatusDone = firstNonEmpty(raw.String("status_done"), defaultGitHubStatusDone)
+	tr.Statuses = map[string]string{
+		"todo":        tr.StatusTodo,
+		"in_progress": tr.StatusInProgress,
+		"in_review":   tr.StatusInReview,
+		"needs_human": tr.StatusNeedsHuman,
+		"done":        tr.StatusDone,
+	}
+	return nil
+}
+
+func firstNonEmpty(value, fallback string) string {
+	if strings.TrimSpace(value) != "" {
+		return strings.TrimSpace(value)
+	}
+	return fallback
+}
+
+func intFromKoanf(v any) (int, bool) {
+	switch x := v.(type) {
+	case int:
+		return x, true
+	case int64:
+		return int(x), true
+	case float64:
+		if x == float64(int(x)) {
+			return int(x), true
+		}
+		return 0, false
+	case string:
+		n, err := strconv.Atoi(strings.TrimSpace(x))
+		return n, err == nil
+	default:
+		return 0, false
+	}
 }
 
 // validateLoopbackAddr accepts only the exact loopback literal 127.0.0.1

@@ -23,6 +23,7 @@ import (
 
 	"github.com/andrew-bierman/lambe/internal/config"
 	"github.com/andrew-bierman/lambe/internal/daemon"
+	"github.com/andrew-bierman/lambe/internal/ops"
 )
 
 const (
@@ -453,19 +454,27 @@ type serviceStatusInfo struct {
 	Detail    string `json:"detail"`
 }
 
-// runService dispatches `lambe service install|status|uninstall`.
+// runService dispatches `lambe service install|render|validate|status|uninstall`.
 func runService(args []string, e sysEnv, out io.Writer) error {
-	if len(args) == 0 || (args[0] != "install" && args[0] != "status" && args[0] != "uninstall") {
-		return usageError{errors.New("usage: lambe service install|status|uninstall [flags]")}
+	commands := []string{"install", "render", "validate", "status", "uninstall"}
+	if len(args) == 0 || !slices.Contains(commands, args[0]) {
+		return usageError{errors.New("usage: lambe service install|status|uninstall [flags] (also render, validate)")}
 	}
-	fs := flag.NewFlagSet("lambe service "+args[0], flag.ContinueOnError)
-	configFile := fs.String("config", "", "config file the service runs with (install; env LAMBE_CONFIG; default: the default config path)")
+	sub := args[0]
+	fs := flag.NewFlagSet("lambe service "+sub, flag.ContinueOnError)
+	configFile := fs.String("config", "", "config file the service runs with (install/render/validate; env LAMBE_CONFIG; default: the default config path)")
 	root := fs.String("root", "", "write the unit under this directory instead of $HOME and never call launchctl/systemctl")
-	manager := fs.String("manager", "", "launchd, systemd, or windows (default: by OS)")
+	manager := fs.String("manager", "", "launchd, systemd, or windows (default: by OS, or by --host)")
+	host := fs.String("host", "", "canonical host profile: nucbox, nzxt, or macmini-andrew")
+	binaryPath := fs.String("binary", "", "lambe binary path baked into the rendered unit (render/validate; install uses this executable)")
+	home := fs.String("home", "", "home directory for rendered unit paths (render/validate; default $HOME)")
+	unitFile := fs.String("file", "", "validate this unit file instead of rendering a fresh one (validate)")
+	output := fs.String("output", "", "write the rendered unit to FILE instead of stdout (render)")
+	stateDirFlag := fs.String("state-dir", "", "state directory baked in as LAMBE_STATE_DIR (install/render/validate)")
 	dryRun := fs.Bool("dry-run", false, "print the unit and its destination without writing anything (install)")
 	noStart := fs.Bool("no-start", false, "write/register the service but do not load/start it (install)")
 	force := fs.Bool("force", false, "replace a different existing unit or service (install)")
-	extraPath := fs.String("path", "", "extra directories appended to the service's PATH (install)")
+	extraPath := fs.String("path", "", "extra directories appended to the service's PATH (install/render/validate)")
 	label := fs.String("label", "", "launchd label / systemd unit name / Windows service name instead of "+launchdLabel+" / lambe (isolated installs)")
 	asJSON := fs.Bool("json", false, "print service status as JSON (status)")
 	if err := parseFlags(fs, args[1:]); err != nil {
@@ -474,26 +483,65 @@ func runService(args []string, e sysEnv, out io.Writer) error {
 	if err := noArgs(fs); err != nil {
 		return err
 	}
-	if *asJSON && args[0] != "status" {
+	if *asJSON && sub != "status" {
 		return usageError{errors.New("--json is only supported on `lambe service status`")}
+	}
+	renderOnly := *binaryPath != "" || *home != "" || *output != "" || *unitFile != ""
+	if (sub == "status" || sub == "uninstall") && (renderOnly || *stateDirFlag != "") {
+		return usageError{fmt.Errorf("--binary, --home, --file, --output, and --state-dir are not supported on `lambe service %s`", sub)}
+	}
+	if sub == "install" && renderOnly {
+		return usageError{errors.New("--binary, --home, --file, and --output are only supported on `lambe service render` or `lambe service validate`")}
+	}
+	if sub == "render" && *unitFile != "" {
+		return usageError{errors.New("--file is only supported on `lambe service validate`")}
+	}
+	if sub == "validate" && *output != "" {
+		return usageError{errors.New("--output is only supported on `lambe service render`")}
+	}
+	if (sub == "render" || sub == "validate") && *label != "" {
+		return usageError{errors.New("--label is not supported for canonical host rendering; omit --label")}
 	}
 	if *label != "" && !labelPattern.MatchString(*label) {
 		return usageError{fmt.Errorf("invalid --label %q: use letters, digits, '.', '_' and '-'", *label)}
 	}
+	if *host != "" && *label != "" {
+		return usageError{errors.New("--label cannot be combined with --host; canonical host units use fixed names")}
+	}
+	if (sub == "render" || sub == "validate") && *host == "" {
+		return usageError{fmt.Errorf("--host is required for `lambe service %s`; choose one of nucbox, nzxt, or macmini-andrew", sub)}
+	}
 	e.Label = *label
-	mgr, err := e.managerFor(*manager)
+	mgr, profile, err := resolveServiceManager(e, *host, *manager)
 	if err != nil {
 		return err
 	}
-	// A --root install is a sandbox: touching the real service manager
-	// from there would load a unit that lives elsewhere.
 	live := *root == ""
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	switch args[0] {
+	switch sub {
 	case "install":
-		return serviceInstall(ctx, e, out, mgr, *root, *configFile, *extraPath, *dryRun, *noStart || !live, *force)
+		if *host != "" && live && !*dryRun {
+			if err := requireHostOS(e, profile); err != nil {
+				return err
+			}
+		}
+		return serviceInstall(ctx, e, out, serviceInstallOptions{
+			Manager:    mgr,
+			Root:       *root,
+			ConfigFile: *configFile,
+			ExtraPath:  *extraPath,
+			Host:       *host,
+			StateDir:   *stateDirFlag,
+			DryRun:     *dryRun,
+			NoStart:    *noStart || !live,
+			Force:      *force,
+		})
+	case "render":
+		return serviceRender(e, *host, *home, *configFile, *binaryPath, *extraPath, *stateDirFlag, *output, out)
+	case "validate":
+		return serviceValidate(e, *host, *home, *configFile, *binaryPath, *extraPath, *stateDirFlag, *unitFile, out)
 	case "status":
 		st := queryService(ctx, e, mgr, *root, live)
 		if *asJSON {
@@ -517,10 +565,174 @@ func runService(args []string, e sysEnv, out io.Writer) error {
 	case "uninstall":
 		return serviceUninstall(ctx, e, out, mgr, *root, live)
 	}
-	return fmt.Errorf("unknown service command %q; choose install, status, or uninstall", args[0])
+	return fmt.Errorf("unknown service command %q; choose install, status, or uninstall", sub)
 }
 
-func serviceInstall(ctx context.Context, e sysEnv, out io.Writer, mgr, root, configFile, extraPath string, dryRun, noStart, force bool) error {
+func resolveServiceManager(e sysEnv, host, override string) (string, ops.HostServiceProfile, error) {
+	if host == "" {
+		mgr, err := e.managerFor(override)
+		return mgr, ops.HostServiceProfile{}, err
+	}
+	profile, err := ops.LookupHostProfile(host)
+	if err != nil {
+		return "", ops.HostServiceProfile{}, usageError{err}
+	}
+	if override != "" {
+		mgr, err := e.managerFor(override)
+		if err != nil {
+			return "", ops.HostServiceProfile{}, err
+		}
+		if mgr != string(profile.Manager) {
+			return "", ops.HostServiceProfile{}, usageError{fmt.Errorf("host %s uses %s, not %s", profile.Host, profile.Manager, mgr)}
+		}
+	}
+	return string(profile.Manager), profile, nil
+}
+
+func requireHostOS(e sysEnv, profile ops.HostServiceProfile) error {
+	want := ""
+	switch profile.Manager {
+	case ops.ManagerSystemd:
+		want = "linux"
+	case ops.ManagerLaunchd:
+		want = "darwin"
+	}
+	if want != "" && e.GOOS != want {
+		return fmt.Errorf("host %s uses %s on %s; run on %s or pass --dry-run or --root", profile.Host, profile.Manager, want, want)
+	}
+	return nil
+}
+
+func serviceRender(e sysEnv, host, homeFlag, configFile, binaryPath, extraPath, stateDir, output string, out io.Writer) error {
+	opts, err := hostRenderOptions(e, host, homeFlag, configFile, binaryPath, extraPath, stateDir)
+	if err != nil {
+		return err
+	}
+	rendered, err := ops.RenderService(host, opts)
+	if err != nil {
+		return err
+	}
+	if output == "" {
+		_, err := io.WriteString(out, rendered.Content)
+		return err
+	}
+	path, err := filepath.Abs(output)
+	if err != nil {
+		return fmt.Errorf("resolve --output: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil { // #nosec G703 -- operator-supplied output path
+		return err
+	}
+	if err := os.WriteFile(path, []byte(rendered.Content), 0o600); err != nil { // #nosec G703 -- operator-supplied output path
+		return err
+	}
+	say(out, "wrote %s\n", path)
+	return nil
+}
+
+func serviceValidate(e sysEnv, host, homeFlag, configFile, binaryPath, extraPath, stateDir, file string, out io.Writer) error {
+	profile, err := ops.LookupHostProfile(host)
+	if err != nil {
+		return usageError{err}
+	}
+	var content, source string
+	if file != "" {
+		data, err := os.ReadFile(file) // #nosec G304 G703 -- operator-supplied unit file
+		if err != nil {
+			return fmt.Errorf("read %s: %w", file, err)
+		}
+		content, source = string(data), file
+	} else {
+		opts, err := hostRenderOptions(e, host, homeFlag, configFile, binaryPath, extraPath, stateDir)
+		if err != nil {
+			return err
+		}
+		rendered, err := ops.RenderService(host, opts)
+		if err != nil {
+			return err
+		}
+		content, source = rendered.Content, "rendered unit"
+	}
+	if err := ops.ValidateService(host, content); err != nil {
+		return fmt.Errorf("invalid %s unit for host %s (%s): %w", profile.Manager, profile.Host, source, err)
+	}
+	_, err = fmt.Fprintf(out, "valid %s unit for host %s (%s): %s\n", profile.Manager, profile.Host, profile.UnitName, source)
+	return err
+}
+
+func hostRenderOptions(e sysEnv, host, homeFlag, configFile, binaryPath, extraPath, stateDir string) (ops.ServiceRenderOptions, error) {
+	profile, err := ops.LookupHostProfile(host)
+	if err != nil {
+		return ops.ServiceRenderOptions{}, usageError{err}
+	}
+	home := homeFlag
+	if home == "" {
+		home = e.Home
+	}
+	if home == "" || !filepath.IsAbs(home) {
+		return ops.ServiceRenderOptions{}, usageError{errors.New("--home must be an absolute path")}
+	}
+	configPath := configFile
+	if configPath == "" {
+		configPath = os.Getenv("LAMBE_CONFIG")
+	}
+	if configPath != "" && (profile.Manager != ops.ManagerSystemd || !strings.HasPrefix(configPath, "%h/")) {
+		abs, err := filepath.Abs(configPath)
+		if err != nil {
+			return ops.ServiceRenderOptions{}, fmt.Errorf("resolve config path: %w", err)
+		}
+		configPath = abs
+		if profile.Manager == ops.ManagerSystemd && filepath.Clean(configPath) == profile.DefaultConfigPath(home) {
+			configPath = "%h/.config/lambe/config.yaml"
+		}
+	}
+	if binaryPath == "" && profile.Manager == ops.ManagerSystemd {
+		binaryPath = "%h/.local/bin/lambe"
+	}
+	return ops.ServiceRenderOptions{
+		Home:      home,
+		Binary:    binaryPath,
+		Config:    configPath,
+		ExtraPath: extraPath,
+		StateDir:  stateDir,
+	}, nil
+}
+
+func hostExtraPath(cfg *config.Config, extra string) string {
+	var dirs []string
+	for _, tool := range serviceTools(cfg) {
+		if p, err := exec.LookPath(tool); err == nil {
+			dirs = append(dirs, filepath.Dir(p))
+		}
+	}
+	if extra != "" {
+		dirs = append(dirs, filepath.SplitList(extra)...)
+	}
+	return strings.Join(dirs, string(os.PathListSeparator))
+}
+
+// serviceInstallOptions are the inputs to `lambe service install`.
+type serviceInstallOptions struct {
+	Manager    string
+	Root       string
+	ConfigFile string
+	ExtraPath  string
+	Host       string
+	StateDir   string
+	DryRun     bool
+	NoStart    bool
+	Force      bool
+}
+
+func serviceInstall(ctx context.Context, e sysEnv, out io.Writer, opts serviceInstallOptions) error {
+	mgr := opts.Manager
+	var profile ops.HostServiceProfile
+	var err error
+	if opts.Host != "" {
+		if profile, err = ops.LookupHostProfile(opts.Host); err != nil {
+			return err
+		}
+	}
 	bin, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("locate lambe binary: %w", err)
@@ -528,15 +740,24 @@ func serviceInstall(ctx context.Context, e sysEnv, out io.Writer, mgr, root, con
 	if resolved, err := filepath.EvalSymlinks(bin); err == nil {
 		bin = resolved
 	}
-	cfgPath, err := cliConfigPath(configFile)
+	var cfgPath string
+	if opts.ConfigFile != "" || os.Getenv("LAMBE_CONFIG") != "" {
+		cfgPath, err = cliConfigPath(opts.ConfigFile)
+	} else if opts.Host != "" {
+		cfgPath = profile.DefaultConfigPath(e.Home)
+	} else {
+		cfgPath, err = cliConfigPath("")
+	}
 	if err != nil {
 		return err
 	}
 	if cfgPath == "" {
 		cfgPath, err = filepath.Abs(config.DefaultPath())
-		if err != nil {
-			return err
-		}
+	} else if !filepath.IsAbs(cfgPath) {
+		cfgPath, err = filepath.Abs(cfgPath)
+	}
+	if err != nil {
+		return err
 	}
 	var cfg *config.Config
 	if _, err := os.Stat(cfgPath); err == nil { // #nosec G703 -- operator-supplied config path
@@ -544,10 +765,13 @@ func serviceInstall(ctx context.Context, e sysEnv, out io.Writer, mgr, root, con
 		if err != nil {
 			return fmt.Errorf("config %s: %w", cfgPath, err)
 		}
-	} else if !dryRun || !errors.Is(err, os.ErrNotExist) {
+	} else if !opts.DryRun || !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("config %s: %w; run `lambe init` first (or pass -config FILE)", cfgPath, err)
 	}
-	stateDir := os.Getenv("LAMBE_STATE_DIR")
+	stateDir := opts.StateDir
+	if stateDir == "" {
+		stateDir = os.Getenv("LAMBE_STATE_DIR")
+	}
 	if stateDir != "" {
 		// The service starts in another directory than this shell.
 		if stateDir, err = filepath.Abs(stateDir); err != nil {
@@ -555,27 +779,58 @@ func serviceInstall(ctx context.Context, e sysEnv, out io.Writer, mgr, root, con
 		}
 	}
 	if mgr == "windows" {
-		return serviceInstallWindows(e, out, root, bin, cfgPath, cfg, extraPath, stateDir, dryRun, noStart, force)
+		return serviceInstallWindows(e, out, opts.Root, bin, cfgPath, cfg, opts.ExtraPath, stateDir, opts.DryRun, opts.NoStart, opts.Force)
 	}
-	unit, err := renderUnit(mgr, unitParams{Binary: bin, Config: cfgPath, Path: servicePATHFor(e.GOOS, e.Home, cfg, extraPath), Log: e.logPath(), Label: e.unitName("launchd"), StateDir: stateDir, ConfigHome: e.configHome()})
-	if err != nil {
-		return err
+	var unit string
+	if opts.Host != "" {
+		renderBin, renderCfg := bin, cfgPath
+		if profile.Manager == ops.ManagerSystemd {
+			if filepath.Clean(renderBin) == filepath.Join(filepath.Clean(e.Home), ".local", "bin", "lambe") {
+				renderBin = "%h/.local/bin/lambe"
+			}
+			if filepath.Clean(renderCfg) == profile.DefaultConfigPath(e.Home) {
+				renderCfg = "%h/.config/lambe/config.yaml"
+			}
+		}
+		rendered, renderErr := ops.RenderService(opts.Host, ops.ServiceRenderOptions{
+			Home:      e.Home,
+			Binary:    renderBin,
+			Config:    renderCfg,
+			ExtraPath: hostExtraPath(cfg, opts.ExtraPath),
+			Log:       e.logPath(),
+			StateDir:  stateDir,
+		})
+		if renderErr != nil {
+			return renderErr
+		}
+		unit = rendered.Content
+	} else {
+		unit, err = renderUnit(mgr, unitParams{Binary: bin, Config: cfgPath, Path: servicePATHFor(e.GOOS, e.Home, cfg, opts.ExtraPath), Log: e.logPath(), Label: e.unitName("launchd"), StateDir: stateDir, ConfigHome: e.configHome()})
+		if err != nil {
+			return err
+		}
 	}
-	path := e.unitPath(mgr, root)
-	if dryRun {
+	path := e.unitPath(mgr, opts.Root)
+	if opts.DryRun {
 		say(out, "# would write %s\n%s", path, unit)
 		return nil
 	}
 	existing, readErr := os.ReadFile(path) // #nosec G304 G703 -- derived from the home directory or operator --root
-	if readErr == nil && string(existing) != unit && !force {
+	if readErr == nil && string(existing) != unit && !opts.Force {
 		return fmt.Errorf("%s exists with different content; re-run with --force to replace it", path)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil { // #nosec G703 -- derived from the home directory or operator --root
 		return err
 	}
+	if opts.Host != "" {
+		tmpDir := filepath.Join(e.Home, ".cache", "lambe", "tmp")
+		if err := os.MkdirAll(tmpDir, 0o750); err != nil { // #nosec G703 -- derived from the home directory
+			return err
+		}
+	}
 	if mgr == "launchd" {
 		// launchd does not create the log directory; a missing one fails the job silently.
-		if err := os.MkdirAll(filepath.Dir(e.logPath()), 0o750); err != nil {
+		if err := os.MkdirAll(filepath.Dir(e.logPath()), 0o750); err != nil { // #nosec G703 -- derived from the home directory
 			return err
 		}
 	}
@@ -583,7 +838,7 @@ func serviceInstall(ctx context.Context, e sysEnv, out io.Writer, mgr, root, con
 		return err
 	}
 	say(out, "wrote %s\n", path)
-	if noStart {
+	if opts.NoStart {
 		say(out, "not started; load it with `lambe service install` (without --root/--no-start)\n")
 		return nil
 	}

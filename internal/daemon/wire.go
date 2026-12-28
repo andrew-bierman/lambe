@@ -71,7 +71,8 @@ func DefaultWire(cfg *config.Config, bdBin, actor string) func(*Assembly) error 
 		}
 		var hub gateStore
 		var persist func(string, int) error
-		if primary.Type == "command" {
+		switch primary.Type {
+		case "command":
 			command, err := tracker.NewCommand(primary.Command, primary.Path, actor)
 			if err != nil {
 				return err
@@ -83,7 +84,22 @@ func DefaultWire(cfg *config.Config, bdBin, actor string) func(*Assembly) error 
 			persist = func(sessionID string, pgid int) error {
 				return save(context.Background(), sessionID, pgid)
 			}
-		} else {
+		case "github-project", "github":
+			gh, err := newGitHubProjectTracker(primary, actor)
+			if err != nil {
+				return fmt.Errorf("wire github project tracker: %w", err)
+			}
+			if asm.Trackers == nil {
+				asm.Trackers = []tracker.Tracker{gh}
+			}
+			hub = githubGateStore{gh}
+			save := newAttemptPersisterFrom(func(context.Context) (tracker.Tracker, error) {
+				return gh, nil
+			}, log, proc.ProcessIdentity)
+			persist = func(sessionID string, pgid int) error {
+				return save(context.Background(), sessionID, pgid)
+			}
+		default:
 			beads, err := gate.NewBdHub(bdBin, primary.Path, actor)
 			if err != nil {
 				return fmt.Errorf("wire gate hub: %w", err)
@@ -123,6 +139,27 @@ func DefaultWire(cfg *config.Config, bdBin, actor string) func(*Assembly) error 
 		return nil
 	}
 }
+
+// githubGateStore adapts the GitHub Project tracker to the gate writeback
+// contract, translating its sentinel errors onto gate's close sentinels.
+type githubGateStore struct {
+	*tracker.GitHubProject
+}
+
+// Close moves the issue to Done and closes it, translating lost race and
+// comment-only failures into the gate's sentinel errors.
+func (s githubGateStore) Close(ctx context.Context, issue, assignee, reason string) error {
+	err := s.GitHubProject.Close(ctx, issue, assignee, reason)
+	if errors.Is(err, tracker.ErrLostRace) {
+		err = errors.Join(gate.ErrCloseRace, err)
+	}
+	if errors.Is(err, tracker.ErrCloseComment) {
+		err = errors.Join(gate.ErrCloseComment, err)
+	}
+	return err
+}
+
+var _ gateStore = githubGateStore{}
 
 // harnessRunner adapts harness drivers to the symphony AgentRunner seam.
 // One driver belongs to one issue workspace. Pi reopens the stable backend
