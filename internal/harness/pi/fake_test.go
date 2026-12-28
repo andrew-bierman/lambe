@@ -80,10 +80,10 @@ func TestMain(m *testing.M) {
 		runFake(script)
 		os.Exit(0)
 	}
-	// Driver.kill is fire-and-forget: it runs the group kill ladder on its own
-	// goroutine, bounded by TerminateGrace and DefaultCallTimeout, so a test
-	// that ends right after a watchdog kill can still see it winding down.
-	goleak.VerifyTestMain(m, goleak.IgnoreAnyFunction("github.com/andrew-bierman/lambe/internal/harness/pi.(*Driver).kill"))
+	// Driver.runKill is fire-and-forget: it runs the group kill ladder on its
+	// own goroutine, bounded by TerminateGrace and DefaultCallTimeout, so a
+	// test that ends right after a watchdog kill can still see it winding down.
+	goleak.VerifyTestMain(m, goleak.IgnoreAnyFunction("github.com/andrew-bierman/lambe/internal/harness/pi.(*Driver).runKill"))
 }
 
 // blockForever sleeps forever; a plain select{} would trip the runtime
