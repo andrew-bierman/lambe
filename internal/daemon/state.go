@@ -62,6 +62,7 @@ type StateSourceAdapter struct {
 	releaseClaimFn func(context.Context, httpstate.ClaimReleaseRequest) (httpstate.ClaimReleaseResponse, error)
 	spawnRunFn     func(context.Context, httpstate.RunSpawnRequest) (httpstate.RunSpawnResponse, error)
 	cancelRunFn    func(context.Context, httpstate.RunCancelRequest) (httpstate.RunCancelResponse, error)
+	quotaFn        func(context.Context, httpstate.QuotaRequest) (httpstate.QuotaSummary, error)
 
 	// info is the daemon identity block served with every response; zero
 	// until Identify wires it.
@@ -429,6 +430,14 @@ func (a *StateSourceAdapter) CancelRun(ctx context.Context, req httpstate.RunCan
 		return httpstate.RunCancelResponse{}, httpstate.ErrControlUnavailable
 	}
 	return a.cancelRunFn(ctx, req)
+}
+
+// Quota returns cached read-only host quota and optional long-TTL offline spend telemetry.
+func (a *StateSourceAdapter) Quota(ctx context.Context, req httpstate.QuotaRequest) (httpstate.QuotaSummary, error) {
+	if a.quotaFn == nil {
+		return httpstate.QuotaSummary{}, httpstate.ErrQuotaUnavailable
+	}
+	return a.quotaFn(ctx, req)
 }
 
 // StateAPIDescriptorSchemaVersion is the version of the descriptor

@@ -580,6 +580,39 @@ func (c *Client) Refresh(ctx context.Context) (httpstate.RefreshResponse, error)
 	return out, nil
 }
 
+// Quota reads GET /api/v1/quota (or /api/v1/quota?spend=1 when includeSpend is
+// true), returning the host's read-only cached cswap pace/reset telemetry and
+// optional long-TTL offline ccusage spend.
+func (c *Client) Quota(ctx context.Context, includeSpend bool) (httpstate.QuotaResponse, error) {
+	path := "quota"
+	cacheKey := "quota"
+	if includeSpend {
+		path = "quota?spend=1"
+		cacheKey = "quota:spend"
+	}
+	body, err := c.get(ctx, cacheKey, path)
+	if err != nil {
+		return httpstate.QuotaResponse{}, err
+	}
+	var out httpstate.QuotaResponse
+	if err := json.Unmarshal(body, &out); err != nil {
+		return httpstate.QuotaResponse{}, &DecodeError{Route: path, Err: err}
+	}
+	if out.SchemaVersion != httpstate.SchemaVersion {
+		return httpstate.QuotaResponse{}, &DecodeError{
+			Route: path,
+			Err:   fmt.Errorf("unsupported schema_version %d", out.SchemaVersion),
+		}
+	}
+	if out.Cswap.Accounts == nil {
+		out.Cswap.Accounts = []httpstate.CswapAccountDTO{}
+	}
+	if out.Spend != nil && out.Spend.Harnesses == nil {
+		out.Spend.Harnesses = []httpstate.HarnessSpendDTO{}
+	}
+	return out, nil
+}
+
 // Enqueue previews (dry_run true/nil) or applies (dry_run false with
 // idempotencyKey) a workflow assignment on the daemon.
 func (c *Client) Enqueue(ctx context.Context, req httpstate.EnqueueRequest, idempotencyKey string) (httpstate.EnqueueResponse, error) {
