@@ -411,33 +411,104 @@ examples:
   lambe doctor --json
 `},
 	{"service", "keep the daemon alive under launchd, systemd, or Windows SCM", `usage:
-  lambe service install [--config FILE] [--dry-run] [--no-start] [--force] [--label NAME] [--root DIR] [--manager launchd|systemd|windows]
-  lambe service status  [--label NAME] [--root DIR] [--manager launchd|systemd|windows] [--json]
-  lambe service uninstall [--label NAME] [--root DIR] [--manager launchd|systemd|windows]
+  lambe service install  [--host HOST] [--config FILE] [--dry-run] [--no-start] [--force] [--label NAME] [--root DIR] [--manager launchd|systemd|windows]
+  lambe service render   --host HOST [--binary FILE] [--config FILE] [--home DIR] [--path DIRS] [--state-dir DIR] [--output FILE]
+  lambe service validate --host HOST [--file FILE] [--binary FILE] [--config FILE] [--home DIR] [--path DIRS] [--state-dir DIR]
+  lambe service status   [--host HOST] [--label NAME] [--root DIR] [--manager launchd|systemd|windows] [--json]
+  lambe service uninstall [--host HOST] [--label NAME] [--root DIR] [--manager launchd|systemd|windows]
+
+Canonical host profiles: nucbox and nzxt (Linux systemd user units) and
+macmini-andrew (macOS launchd agent). Host units set Nice=10, a per-user
+TMPDIR, Restart=on-failure / KeepAlive, and enable the loopback http state
+API for abacus. Use 'mise run bootstrap -- HOST' to build and install one.
 
 examples:
+  lambe service render --host nucbox
+  lambe service validate --host nucbox
+  lambe service install --host nucbox --dry-run
   lambe service install --dry-run
   lambe service status
 `},
 	{"service install", "", `usage:
-  lambe service install [--config FILE] [--dry-run] [--no-start] [--force] [--label NAME] [--root DIR] [--manager launchd|systemd|windows]
+  lambe service install [--host HOST] [--config FILE] [--dry-run] [--no-start] [--force] [--label NAME] [--root DIR] [--manager launchd|systemd|windows] [--path DIRS] [--state-dir DIR]
 
 Writes the launchd/systemd unit (or registers a Windows Service via SCM) and
 starts it. Unlike 'setup rex' and 'enqueue', install writes by default;
 --dry-run previews.
 
+With --host, install renders and validates the canonical unit for nucbox,
+nzxt, or macmini-andrew: Nice=10, TMPDIR under the user cache, restart on
+failure, and LAMBE_STATEAPI_ENABLE=true so abacus can discover the daemon's
+http state descriptor. --host cannot be combined with --label.
+
 flags:
+  --host HOST     canonical profile: nucbox, nzxt, or macmini-andrew
   --config FILE   config file the service runs with (default: the default config path)
   --dry-run       print the unit/service config without writing or registering anything
   --no-start      write/register the service but do not load/start it
   --force         replace a different existing unit or service
   --label NAME    launchd label / systemd unit name / Windows service name (isolated installs)
   --root DIR      write the unit under DIR instead of $HOME; never call launchctl/systemctl (launchd/systemd only)
-  --manager launchd|systemd|windows  service manager (default: by OS)
+  --manager launchd|systemd|windows  service manager (default: by OS, or by --host)
+  --path DIRS     extra directories appended to the service's PATH
+  --state-dir DIR bake DIR in as LAMBE_STATE_DIR instead of env LAMBE_STATE_DIR
 
 examples:
+  lambe service install --host nucbox --dry-run
+  lambe service install --host nucbox
   lambe service install --dry-run
   lambe service install
+`},
+	{"service render", "", `usage:
+  lambe service render --host HOST [--binary FILE] [--config FILE] [--home DIR] [--path DIRS] [--state-dir DIR] [--output FILE]
+
+Renders the canonical unit for a fleet host without touching the service
+manager. Prints the unit to stdout, or writes it with --output (0o600, parent
+directories 0o750).
+
+Hosts: nucbox and nzxt render a systemd user unit (Restart=on-failure, Nice=10,
+TMPDIR=%h/.cache/lambe/tmp); macmini-andrew renders a launchd agent (KeepAlive,
+Nice=10, TMPDIR under ~/.cache/lambe/tmp). Both enable LAMBE_STATEAPI_ENABLE
+for abacus and set LAMBE_MACHINE to the canonical machine name. The macmini
+agent keeps the runner/xcode slot lock out of the long-lived daemon and puts
+the factory xcode guard ahead of ~/.local/bin in PATH so agent builds serialize
+through the same lock as xcode-run and runner jobs.
+
+flags:
+  --host HOST      canonical profile: nucbox, nzxt, or macmini-andrew (required)
+  --binary FILE    lambe binary path baked into the unit (default: profile path)
+  --config FILE    config file baked into the unit (default: profile path, or env LAMBE_CONFIG)
+  --home DIR       home directory for rendered paths (default: $HOME)
+  --path DIRS      extra directories appended to the unit's PATH
+  --state-dir DIR  bake DIR in as LAMBE_STATE_DIR
+  --output FILE    write the unit to FILE instead of stdout
+
+examples:
+  lambe service render --host nucbox
+  lambe service render --host macmini-andrew --output ~/Library/LaunchAgents/com.lambe.daemon.plist
+  lambe service render --host nucbox --output ~/.config/systemd/user/lambe.service
+`},
+	{"service validate", "", `usage:
+  lambe service validate --host HOST [--file FILE] [--binary FILE] [--config FILE] [--home DIR] [--path DIRS] [--state-dir DIR]
+
+Validates a rendered or hand-maintained canonical unit against the host
+profile. Without --file, renders a fresh unit from the same options as
+'service render' and validates it. Exits 1 with the failing directive or plist
+key when the unit is not canonical.
+
+flags:
+  --host HOST      canonical profile: nucbox, nzxt, or macmini-andrew (required)
+  --file FILE      validate FILE instead of rendering a fresh unit
+  --binary FILE    lambe binary path used when rendering
+  --config FILE    config file used when rendering
+  --home DIR       home directory used when rendering (default: $HOME)
+  --path DIRS      extra directories used when rendering
+  --state-dir DIR  state directory used when rendering
+
+examples:
+  lambe service validate --host nucbox
+  lambe service validate --host nucbox --file ~/.config/systemd/user/lambe.service
+  lambe service validate --host macmini-andrew --file ~/Library/LaunchAgents/com.lambe.daemon.plist
 `},
 	{"service status", "", `usage:
   lambe service status [--label NAME] [--root DIR] [--manager launchd|systemd|windows] [--json]
