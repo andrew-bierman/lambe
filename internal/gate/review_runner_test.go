@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // runGit runs git in dir with a per-repo identity so tests never depend on
@@ -625,5 +626,52 @@ func TestReviewRunnerWithFakeReviewerBinary(t *testing.T) {
 	}
 	if rec.Review["LAMBE_REVIEW_BUILDER"] != "claude/opus" || rec.Review["LAMBE_REVIEW_REVIEWER"] != "codex/gpt-5" {
 		t.Errorf("review env identities = %v", rec.Review)
+	}
+}
+
+func TestReviewRunnerHonorsTimeoutAndInterruptedSession(t *testing.T) {
+	dir := committedReviewRepo(t)
+	runner := &ReviewRunner{Exec: func(ctx context.Context, _ string, _ []string, _ string, _ []string) ReviewExecResult {
+		<-ctx.Done()
+		return ReviewExecResult{ExitCode: -1, Err: ctx.Err()}
+	}}
+	_, err := runner.Run(context.Background(), ReviewRequest{
+		Workspace: dir,
+		Reviewer:  "codex",
+		Builder:   "claude",
+		Timeout:   10 * time.Millisecond,
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("error = %v, want context.DeadlineExceeded", err)
+	}
+}
+
+func TestReviewProcessEnvCannotBeOverridden(t *testing.T) {
+	t.Setenv("LAMBE_REVIEW_EDITS", "1")
+	t.Setenv("LAMBE_REVIEW_READ_ONLY", "0")
+	env := reviewProcessEnv(
+		[]string{"LAMBE_REVIEW_EDITS=1", "CUSTOM=ok"},
+		[][2]string{
+			{"LAMBE_REVIEW_READ_ONLY", "1"},
+			{"LAMBE_REVIEW_EDITS", "0"},
+		},
+	)
+	var edits, readOnly []string
+	for _, entry := range env {
+		switch {
+		case strings.HasPrefix(entry, "LAMBE_REVIEW_EDITS="):
+			edits = append(edits, entry)
+		case strings.HasPrefix(entry, "LAMBE_REVIEW_READ_ONLY="):
+			readOnly = append(readOnly, entry)
+		}
+	}
+	if !slices.Equal(edits, []string{"LAMBE_REVIEW_EDITS=0"}) {
+		t.Errorf("edits env = %v, want fixed 0", edits)
+	}
+	if !slices.Equal(readOnly, []string{"LAMBE_REVIEW_READ_ONLY=1"}) {
+		t.Errorf("read-only env = %v, want fixed 1", readOnly)
+	}
+	if !slices.Contains(env, "CUSTOM=ok") {
+		t.Errorf("extra env dropped: %v", env)
 	}
 }

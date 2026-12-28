@@ -548,7 +548,7 @@ type ReviewRequest struct {
 	ContractFiles []string
 	// Command is an explicit reviewer argv (for example a configured ACP
 	// adapter or the fakereviewer test fixture). The prompt arrives on
-	// stdin and in LAMBE_REVIEW_PROMPT.
+	// stdin.
 	Command []string
 	// Output is the builder's completion claim, included for context.
 	Output string
@@ -685,7 +685,6 @@ func (r *ReviewRunner) Run(ctx context.Context, req ReviewRequest) (ReviewResult
 		{"LAMBE_REVIEW_BUILDER", ParseReviewIdentity(req.Builder, req.BuilderModel).String()},
 		{"LAMBE_REVIEW_REVIEWER", reviewer.String()},
 		{"LAMBE_REVIEW_COMMIT", contracts.Commit},
-		{"LAMBE_REVIEW_PROMPT", prompt},
 	})
 
 	timeout := req.Timeout
@@ -702,6 +701,9 @@ func (r *ReviewRunner) Run(ctx context.Context, req ReviewRequest) (ReviewResult
 		execFn = osReviewExec
 	}
 	res := execFn(runCtx, req.Workspace, env, prompt, argv)
+	if err := runCtx.Err(); err != nil {
+		return ReviewResult{}, fmt.Errorf("review session %s interrupted: %w (stderr=%q)", reviewer, err, boundOutput(res.Stderr))
+	}
 	parsed, parseErr := ParseReviewResult(res.Stdout)
 	if parseErr != nil {
 		if res.Err != nil {
@@ -731,11 +733,10 @@ func reviewProcessEnv(extra []string, fixed [][2]string) []string {
 	out := make([]string, 0, len(os.Environ())+len(extra)+len(fixed))
 	appendFiltered := func(entries []string) {
 		for _, entry := range entries {
-			key, _, ok := strings.Cut(entry, "=")
+			key, _, _ := strings.Cut(entry, "=")
 			if strings.HasPrefix(key, "LAMBE_REVIEW_") {
 				continue
 			}
-			_ = ok
 			out = append(out, entry)
 		}
 	}
