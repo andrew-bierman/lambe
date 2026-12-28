@@ -670,11 +670,41 @@ To supervise several trackers from one daemon, set `multiplex.enable`; see
 ## Keeping the daemon running
 
 The recommended production setup is to let the operating system keep `lambe
-run` alive so a supervisor crash is handled by the platform, not by Lambe. Example service units ship in
-[examples/](../examples/):
+run` alive so a supervisor crash is handled by the platform, not by Lambe.
+Canonical per-host units are rendered and validated from built-in profiles:
+
+| Host | OS | Manager | Unit | Key settings |
+|---|---|---|---|---|
+| `nucbox` | Linux | systemd user | `~/.config/systemd/user/lambe.service` | `Restart=on-failure`, `Nice=10`, `TMPDIR=%h/.cache/lambe/tmp`, `LAMBE_STATEAPI_ENABLE=true` |
+| `nzxt` | Linux | systemd user | `~/.config/systemd/user/lambe.service` | same as `nucbox` |
+| `macmini-andrew` | macOS | launchd agent | `~/Library/LaunchAgents/com.lambe.daemon.plist` | `KeepAlive`, `Nice=10`, `TMPDIR` under `~/.cache/lambe/tmp`, xcode/runner slot serialization |
+
+```sh
+lambe service render --host nucbox
+lambe service validate --host nucbox
+lambe service install --host nucbox                # on Linux; use --dry-run to preview elsewhere
+lambe service install --host macmini-andrew        # on the Mac
+mise run bootstrap -- nucbox                       # build + install binary + enable service
+```
+
+The rendered units set `LAMBE_MACHINE` to the host profile, enable the loopback
+http state API so abacus can read live worker/gate/PR state, and bake a PATH
+that reaches mise shims and the agent tools. `lambe service render|validate`
+accept `--home`, `--binary`, `--config`, `--path`, and `--state-dir`;
+`validate --file FILE` checks a hand-edited unit against the profile.
+On `macmini-andrew` the launchd agent does not hold the runner/xcode slot lock
+itself; it orders the factory xcode guard ahead of `~/.local/bin` in `PATH` so
+builds serialize through the same `gh-runner-slot-lock.sh` contract as
+`xcode-run` and GitHub runner jobs. See
+[service management](OPERATIONS.md#service-management) and
+[multi-machine packaging](MULTI-MACHINE.md#daemon-packaging).
+
+Generic example units still ship in [examples/services](../examples/services/)
+for custom, non-fleet installs; copy and adjust them, or use
+`lambe service install --dry-run` to generate a unit matching your paths:
 
 - **macOS (launchd):** `KeepAlive` restarts the daemon on exit. Copy the
-  plist, adjust paths, then `launchctl load`.
+  plist, adjust paths, then `launchctl bootstrap "gui/$(id -u)" FILE`.
 - **Linux (systemd user):** `Restart=on-failure`. Copy the unit, adjust paths,
   then `systemctl --user enable --now lambe`.
 

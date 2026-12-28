@@ -13,8 +13,10 @@ the sync model, liveness invariants, and what to do when lambe asks for a human.
    formula. Add a `[gate]` completion check before starting the daemon.
 3. Run `lambe doctor` and fix anything it marks `fail`.
 4. Install the OS service so the daemon survives crashes and reboots:
-   `lambe service install`. This is the recommended setup, not an optional
-   one: an unsupervised supervisor is the dominant documented failure mode.
+   `lambe service install`, or `mise run bootstrap -- HOST` for a canonical
+   fleet host (`nucbox`, `nzxt`, `macmini-andrew`). This is the recommended
+   setup, not an optional one: an unsupervised supervisor is the dominant
+   documented failure mode.
 5. Check the morning read: `lambe status`.
 
 Lambe locks each tracker instance within its state directory so a second
@@ -242,6 +244,82 @@ with a stuck loop is caught. A snapshot from an older daemon has no heartbeat
 and `loop` skips. The tracker lease heartbeat itself is not checked.
 
 ## Service management
+
+Canonical host profiles ship in `internal/ops` and are rendered and validated
+by `lambe service render --host HOST` and `lambe service validate --host HOST`.
+Use them for the fleet hosts; use the generic `lambe service install` path
+below for a custom or isolated daemon.
+
+### Fleet host profiles
+
+| Host | OS | Manager | Unit path | Default config | Packaging requirements |
+|---|---|---|---|---|---|
+| `nucbox` | Linux | systemd user | `~/.config/systemd/user/lambe.service` | `~/.config/lambe/config.yaml` | `Restart=on-failure`, `Nice=10`, `TMPDIR=%h/.cache/lambe/tmp`, `LAMBE_STATEAPI_ENABLE=true` |
+| `nzxt` | Linux | systemd user | `~/.config/systemd/user/lambe.service` | `~/.config/lambe/config.yaml` | `Restart=on-failure`, `Nice=10`, `TMPDIR=%h/.cache/lambe/tmp`, `LAMBE_STATEAPI_ENABLE=true` |
+| `macmini-andrew` | macOS | launchd agent | `~/Library/LaunchAgents/com.lambe.daemon.plist` | `~/Library/Application Support/lambe/config.yaml` | `KeepAlive`, `Nice=10`, `TMPDIR=~/.cache/lambe/tmp`, `LAMBE_STATEAPI_ENABLE=true`, runner/xcode serialization |
+
+Every canonical unit sets `LAMBE_MACHINE` to the profile name, so a daemon on
+`nucbox` writes as `lambe@nucbox` and one on `macmini-andrew` writes as
+`lambe@macmini-andrew` even if a hostname changes. Units also set
+`LAMBE_STATEAPI_ENABLE=true`, which makes the daemon publish its loopback
+state API descriptor under the state directory so abacus (and `lambe global`)
+can discover live worker, gate, and PR state. `--state-dir DIR` bakes
+`LAMBE_STATE_DIR` into the unit if the state directory is not the default.
+No tokens or secrets are written into a unit; agent and GitHub credentials
+stay in the user's normal config or credential store.
+
+Linux units create `%h/.cache/lambe/tmp` before starting and put
+`~/.local/bin` and mise shims on `PATH`; `systemd` runs the daemon with
+`Restart=on-failure` and stops it with `TimeoutStopSec=45` (exit code 3 means
+the lock is already held and is not a failure). On `macmini-andrew`, the
+launchd agent uses `KeepAlive`, `Nice=10`, `LowPriorityIO`, and
+`ProcessType=Background`. It deliberately does not wrap the daemon in
+`gh-runner-slot-lock.sh` or hold `GC_MAC_XCODE_LOCK`: doing so would block
+every build while lambe idles. Instead its `PATH` puts the factory xcode guard
+directory (`~/Code/gascity-config/runtime/mac-tools/bin`) ahead of
+`~/.local/bin`, so agent builds serialize through the same slot lock as
+`xcode-run` and GitHub runner jobs.
+
+Render and validate without touching the service manager:
+
+```sh
+lambe service render --host nucbox                       # unit to stdout
+lambe service render --host nzxt --output ~/.config/systemd/user/lambe.service
+lambe service render --host macmini-andrew --output ~/Library/LaunchAgents/com.lambe.daemon.plist
+lambe service validate --host nucbox
+lambe service validate --host macmini-andrew --file ~/Library/LaunchAgents/com.lambe.daemon.plist
+```
+
+`render` and `validate` accept `--binary`, `--config`, `--home`, `--path` and
+`--state-dir` when rendering; `validate --file FILE` checks an existing unit
+against the profile. `validate` exits 1 and names the failing directive or
+plist key when a unit is not canonical. `--output` writes mode `0600` with
+parent directories `0750`. Cross-host previews (`render`, `validate`,
+`install --host ... --dry-run`, and `--root DIR`) work on any OS; a live
+`install --host` refuses to run for a host whose OS does not match the current
+machine. `--host` cannot be combined with `--label`, and `--manager` must
+agree with the profile.
+
+### Bootstrap task
+
+`mise run bootstrap` builds `lambe`, installs the binary atomically at
+`~/.local/bin/lambe` (override with `LAMBE_BOOTSTRAP_BIN=/path/to/lambe`), and
+runs `lambe service install --host HOST` with any extra install flags:
+
+```sh
+mise run bootstrap -- nucbox --dry-run     # preview the canonical systemd unit; writes no files
+mise run bootstrap -- nucbox               # build, install binary, enable/start
+mise run bootstrap -- macmini-andrew       # run on the Mac; launchd agent
+mise run bootstrap -- nzxt --force         # replace a differing unit and restart
+```
+
+The task forwards `--config`, `--path`, `--state-dir`, `--dry-run`,
+`--no-start`, `--force`, and `--root` to `lambe service install`. After the
+first Linux install, run `loginctl enable-linger "$USER"` once so the user
+unit survives logout. Re-run the task (or `lambe service install --host HOST
+--force`) after moving the binary or changing the config path.
+
+### Custom and isolated units
 
 `lambe service install | status | uninstall` generates and manages a launchd
 user agent (macOS, `~/Library/LaunchAgents/com.lambe.daemon.plist`) or a

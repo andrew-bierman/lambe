@@ -110,6 +110,43 @@ once, not per store. Each store gets its own directory below `workspace_root`.
 - `workspace_root` is private to one daemon. Two daemons sharing one would stop
   each other's agents.
 
+### Daemon packaging
+
+Each fleet host runs one daemon under its canonical OS service unit, generated
+from `internal/ops` host profiles. The unit pins `LAMBE_MACHINE` to the host
+name, so the actor stays `lambe@<host>` regardless of hostname changes, and it
+enables `LAMBE_STATEAPI_ENABLE=true` so abacus and `lambe global` can discover
+live worker and gate state.
+
+| Host | OS | Manager | Unit path | Default config |
+|---|---|---|---|---|
+| `nucbox` | Linux | systemd user | `~/.config/systemd/user/lambe.service` | `~/.config/lambe/config.yaml` |
+| `nzxt` | Linux | systemd user | `~/.config/systemd/user/lambe.service` | `~/.config/lambe/config.yaml` |
+| `macmini-andrew` | macOS | launchd agent | `~/Library/LaunchAgents/com.lambe.daemon.plist` | `~/Library/Application Support/lambe/config.yaml` |
+
+Linux units use `Restart=on-failure`, `Nice=10`, and
+`TMPDIR=%h/.cache/lambe/tmp`; the macOS agent uses `KeepAlive`, `Nice=10`, and
+a per-user `TMPDIR` under `~/.cache/lambe/tmp`. On `macmini-andrew`,
+`xcode-run` and GitHub runner jobs share `gh-runner-slot-lock.sh` /
+`mac-xcode`; the long-lived lambe launchd job must not wrap itself in that lock
+or hold `GC_MAC_XCODE_LOCK` (that would block builds while lambe idles).
+Instead its `PATH` puts the factory xcode guard directory ahead of
+`~/.local/bin`, so agent builds serialize through the same lock.
+
+```sh
+mise run bootstrap -- nucbox            # build, install ~/.local/bin/lambe, enable systemd unit
+mise run bootstrap -- nzxt
+mise run bootstrap -- macmini-andrew    # run on the Mac; bootstrap launchd agent
+lambe service render --host nucbox      # preview without installing
+lambe service validate --host nucbox --file ~/.config/systemd/user/lambe.service
+```
+
+A live `lambe service install --host HOST` must run on the matching OS; use
+`--dry-run` or `--root DIR` to preview another host's unit from anywhere. On
+Linux, run `loginctl enable-linger "$USER"` so the unit runs without an active
+login. See [service management](OPERATIONS.md#service-management) for render,
+validate, and install details.
+
 `lambe doctor` contacts each worker host and looks for the agent there.
 `env` values and harness profile `env` are sent over the connection's standard
 input, not on a command line. The daemon's own environment is not sent, though

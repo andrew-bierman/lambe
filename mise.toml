@@ -1,3 +1,138 @@
 [tools]
 go = "1.27.5"
 goreleaser = "2.20.2"
+
+[tasks.bootstrap]
+description = "Build lambe and install the canonical daemon service for a fleet host (nucbox, nzxt, macmini-andrew)"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat >&2 <<'USAGE'
+usage: mise run bootstrap -- HOST [install flags...]
+       mise run bootstrap -- --host HOST [install flags...]
+hosts: nucbox and nzxt (Linux systemd user units), macmini-andrew (macOS launchd agent)
+Builds ./cmd/lambe, installs it to ~/.local/bin/lambe (or $LAMBE_BOOTSTRAP_BIN),
+then runs: lambe service install --host HOST [flags]
+Flags forwarded: --config, --path, --state-dir, --dry-run, --no-start, --force, --root
+USAGE
+}
+
+root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
+cd "$root"
+
+host="${LAMBE_HOST:-}"
+target_bin="${LAMBE_BOOTSTRAP_BIN:-$HOME/.local/bin/lambe}"
+install_args=()
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --host)
+      if [ "$#" -lt 2 ]; then
+        echo "mise run bootstrap: --host needs a value" >&2
+        usage
+        exit 2
+      fi
+      host="$2"
+      shift 2
+      ;;
+    --host=*)
+      host="${1#--host=}"
+      shift
+      ;;
+    --binary|--binary=*)
+      echo "mise run bootstrap: set LAMBE_BOOTSTRAP_BIN=/path/to/lambe instead of --binary" >&2
+      exit 2
+      ;;
+    *)
+      install_args+=("$1")
+      shift
+      ;;
+  esac
+done
+
+if [ -z "$host" ]; then
+  first="${install_args[0]:-}"
+  case "$first" in
+    '')
+      ;;
+    -*)
+      ;;
+    *)
+      host="$first"
+      install_args=("${install_args[@]:1}")
+      ;;
+  esac
+fi
+
+if [ -z "$host" ]; then
+  echo "mise run bootstrap: HOST is required" >&2
+  usage
+  exit 2
+fi
+
+case "$host" in
+  nucbox|nzxt) host_os=linux ;;
+  macmini-andrew) host_os=darwin ;;
+  *)
+    echo "mise run bootstrap: unknown host \"$host\"; choose nucbox, nzxt, or macmini-andrew" >&2
+    exit 2
+    ;;
+esac
+
+dry_run=0
+has_root=0
+for arg in "${install_args[@]}"; do
+  case "$arg" in
+    --dry-run) dry_run=1 ;;
+    --root|--root=*) has_root=1 ;;
+  esac
+done
+
+current_os=linux
+if [ "$(uname -s)" = "Darwin" ]; then
+  current_os=darwin
+fi
+if [ "$current_os" != "$host_os" ] && [ "$dry_run" -eq 0 ] && [ "$has_root" -eq 0 ]; then
+  echo "mise run bootstrap: host $host uses $host_os; run on $host_os, or pass --dry-run or --root DIR" >&2
+  exit 1
+fi
+
+mkdir -p "$root/bin"
+GOMAXPROCS="${GOMAXPROCS:-4}" nice -n 10 go build -trimpath -o "$root/bin/lambe" ./cmd/lambe
+
+if [ "$dry_run" -eq 1 ]; then
+  render_args=(--host "$host" --binary "$target_bin")
+  skip_next=0
+  for arg in "${install_args[@]}"; do
+    if [ "$skip_next" -eq 1 ]; then
+      skip_next=0
+      continue
+    fi
+    case "$arg" in
+      --dry-run|--force|--no-start) ;;
+      --root) skip_next=1 ;;
+      --root=*) ;;
+      *) render_args+=("$arg") ;;
+    esac
+  done
+  echo "# dry-run: would install $target_bin and write the canonical unit below" >&2
+  exec "$root/bin/lambe" service render "${render_args[@]}"
+fi
+
+mkdir -p "$(dirname "$target_bin")"
+tmp_bin="$(mktemp "$(dirname "$target_bin")/.lambe-bootstrap.XXXXXX")"
+trap 'rm -f "$tmp_bin"' EXIT
+cp "$root/bin/lambe" "$tmp_bin"
+chmod 0755 "$tmp_bin"
+mv -f "$tmp_bin" "$target_bin"
+trap - EXIT
+echo "installed $target_bin"
+
+exec "$target_bin" service install --host "$host" "${install_args[@]}"
+'''
