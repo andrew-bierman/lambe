@@ -294,6 +294,13 @@ func TestBuildReviewCommandReadOnlyFlags(t *testing.T) {
 			if got.PromptOnArgv != tc.onArgv {
 				t.Errorf("PromptOnArgv = %v, want %v", got.PromptOnArgv, tc.onArgv)
 			}
+			// Fresh session: built-in reviewers must not resume or bind a
+			// pre-existing session.
+			for _, forbidden := range []string{"--resume", "--continue", "--session-id", "-c"} {
+				if slices.Contains(got.Argv, forbidden) {
+					t.Errorf("argv %v contains session-reuse flag %q", got.Argv, forbidden)
+				}
+			}
 		})
 	}
 }
