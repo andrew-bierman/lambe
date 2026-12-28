@@ -390,3 +390,94 @@ func TestReviewGateThroughRunnerPassResetsAfterFailures(t *testing.T) {
 		t.Errorf("MetaReviewFindings after pass = %q, want empty", raw)
 	}
 }
+
+func TestReviewGateThroughRunnerPrefersRequestBuilder(t *testing.T) {
+	repo := reviewEscalationRepo(t)
+	hub, kv := newFakeHub(), newMemKV()
+	execFn, calls := reviewingExec(t, []string{reviewFailJSON})
+	r := newTestRunner(t, t.TempDir(), hub, kv, nil, nil)
+	r.Review = gate.ReviewRunner{Exec: execFn}
+
+	cfg := reviewGateConfig()
+	cfg.Builder = symphony.HarnessChoice{}
+	cfg.MaxCycles = 3
+	specData, err := json.Marshal([]gate.Spec{{
+		Name: "review", Path: "/formulas/review.formula.toml", Revision: "rev-1", Config: cfg,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The fallback seam names a different builder, while the request's active
+	// builder matches the reviewer. The request must win so self-review is
+	// rejected before any review session starts.
+	r.ReviewBuilder = func(symphony.GateRequest) symphony.HarnessChoice {
+		return symphony.HarnessChoice{Name: "claude", Model: "opus"}
+	}
+	req := symphony.GateRequest{
+		Issue:     testIssue(),
+		Attempt:   1,
+		Workspace: repo,
+		Output:    "builder claims done",
+		GateSpec:  specData,
+		Builder:   cfg.Reviewer,
+	}
+	outcome, err := r.Evaluate(context.Background(), req)
+	if err != nil {
+		t.Fatalf("evaluate: %v", err)
+	}
+	if outcome.Verdict != symphony.GateErr || !strings.Contains(outcome.Output, "different harness/model than the builder") {
+		t.Fatalf("outcome = %+v, want self-review gate error", outcome)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("reviewer ran %d times on self-review rejection", len(*calls))
+	}
+	if raw, _ := kv.Get(context.Background(), testIssue().ID, gate.MetaReviewCycles); raw != "" && raw != "0" {
+		t.Errorf("MetaReviewCycles = %q, want untouched/0", raw)
+	}
+}
+
+func TestReviewGateThroughRunnerUsesRequestBuilderWithoutConfigBuilder(t *testing.T) {
+	repo := reviewEscalationRepo(t)
+	hub, kv := newFakeHub(), newMemKV()
+	execFn, calls := reviewingExec(t, []string{reviewFailJSON})
+	r := newTestRunner(t, t.TempDir(), hub, kv, nil, nil)
+	r.Review = gate.ReviewRunner{Exec: execFn}
+
+	cfg := reviewGateConfig()
+	cfg.Builder = symphony.HarnessChoice{}
+	cfg.MaxCycles = 3
+	specData, err := json.Marshal([]gate.Spec{{
+		Name: "review", Path: "/formulas/review.formula.toml", Revision: "rev-1", Config: cfg,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := symphony.GateRequest{
+		Issue:     testIssue(),
+		Attempt:   1,
+		Workspace: repo,
+		Output:    "builder claims done",
+		GateSpec:  specData,
+		Builder:   symphony.HarnessChoice{Name: "claude", Model: "opus"},
+	}
+	ctx := context.Background()
+	for cycle := 1; cycle <= 3; cycle++ {
+		req.Attempt = cycle
+		outcome, err := r.Evaluate(ctx, req)
+		if err != nil {
+			t.Fatalf("attempt %d: %v", cycle, err)
+		}
+		if outcome.Verdict != symphony.GateRed {
+			t.Fatalf("attempt %d verdict = %d, want red (output %q)", cycle, outcome.Verdict, outcome.Output)
+		}
+	}
+	if len(*calls) != 3 {
+		t.Errorf("reviewer invocations = %d, want 3", len(*calls))
+	}
+	if len(hub.needHuman) != 1 || !strings.Contains(hub.needHuman[0].reason, "review failed 3 consecutive cycles") {
+		t.Fatalf("needs-human = %+v, want 3-cycle escalation", hub.needHuman)
+	}
+	if raw, _ := kv.Get(ctx, testIssue().ID, gate.MetaReviewCycles); raw != "3" {
+		t.Errorf("MetaReviewCycles = %q, want 3", raw)
+	}
+}

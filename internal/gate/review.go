@@ -23,22 +23,14 @@ const (
 // read for a review gate.
 var DefaultReviewContractFiles = []string{"REVIEW.md", "WORKFLOW.md"}
 
-// knownReviewerHarnesses are the first-class review backends a review gate may
-// spawn. Built-in harness names match internal/config presets; ce-code-review
-// is the repository's review skill CLI.
+// knownReviewerHarnesses are the review backends with built-in read-only
+// command resolution in BuildReviewCommand: the Codex and Claude CLIs and the
+// repository's ce-code-review skill CLI. Parse-time validation uses the same
+// set so a config cannot pass parsing and then fail every evaluation.
 var knownReviewerHarnesses = []string{
-	"acp",
-	"agy",
-	"amp",
 	"ce-code-review",
 	"claude",
-	"code-review",
 	"codex",
-	"codex-app-server",
-	"grok",
-	"kiro",
-	"opencode",
-	"pi",
 }
 
 // IsKnownReviewer reports whether name is a supported reviewer harness or

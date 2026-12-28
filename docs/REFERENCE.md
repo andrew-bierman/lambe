@@ -338,7 +338,7 @@ gates:
   checks:
     - name: review
       type: review
-      reviewer: claude/opus      # known reviewer harness or harness/model
+      reviewer: claude/opus      # codex, claude, ce-code-review, or harness/model
       builder: pi/vendor/model   # builder harness or harness/model
       edits: false               # read-only enforcement; true is rejected
       max_cycles: 3              # failed build-review cycles before NeedsHuman
@@ -349,7 +349,8 @@ Inline tables (`reviewer: {harness: claude, model: opus}`) and split keys
 (`reviewer_harness`, `reviewer_model`, `builder_harness`, `builder_model`) are
 also accepted. `builder` may be omitted when the runner supplies the attempt's
 harness; when both are set and the reviewer matches the builder, parsing fails
-as self-review. An unknown reviewer harness is also rejected.
+as self-review. Reviewer harnesses without built-in read-only command
+resolution (`codex`, `claude`, `ce-code-review`) are rejected at parse time.
 
 The reviewer executes a separate session against the HEAD-pinned copies of
 `contract_files` (repository-relative paths; defaults `REVIEW.md` and

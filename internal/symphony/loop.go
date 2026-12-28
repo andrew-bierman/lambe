@@ -130,6 +130,9 @@ type GateRequest struct {
 	Revision  Revision
 	GateSpec  json.RawMessage
 	Output    string
+	// Builder is the harness/model that produced Output. Review gates use it
+	// to prove cross-model separation when the gate config omits builder.
+	Builder HarnessChoice
 	// Stage names the workflow stage being judged. A green stage only lets the
 	// graph continue: the evaluator must not complete the issue. Empty judges
 	// the whole run.
@@ -1692,6 +1695,7 @@ func (w *worker) evaluateGate(ctx context.Context, s *session, output string, lo
 		Revision:  s.wf.Revision,
 		GateSpec:  s.wf.GateSpec,
 		Output:    output,
+		Builder:   s.failover.Active,
 		LastTry:   s.gateErrors+1 >= gateEscalationThreshold,
 	}
 	if run := s.wf.Run; run != nil {

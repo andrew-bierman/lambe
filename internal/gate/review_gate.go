@@ -252,7 +252,10 @@ func (r *Runner) evaluateReviewGate(ctx context.Context, cfg Config, req symphon
 		return symphony.GateErr, "review gates run on the worker host", true, nil
 	}
 	builder := cfg.Builder
-	if r.ReviewBuilder != nil {
+	switch {
+	case strings.TrimSpace(req.Builder.Name) != "" || strings.TrimSpace(req.Builder.Model) != "":
+		builder = req.Builder
+	case r.ReviewBuilder != nil:
 		if chosen := r.ReviewBuilder(req); strings.TrimSpace(chosen.Name) != "" || strings.TrimSpace(chosen.Model) != "" {
 			builder = chosen
 		}

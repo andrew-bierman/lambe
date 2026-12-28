@@ -42,7 +42,7 @@ max_turns: 20
 #   checks:
 #     - name: review
 #       type: review
-#       reviewer: claude/opus          # reviewer harness or harness/model; must be known
+#       reviewer: claude/opus          # codex, claude, ce-code-review, or harness/model
 #       builder: pi/vendor/model       # builder harness or harness/model; must not match reviewer
 #       edits: false                   # read-only enforcement; true is rejected
 #       max_cycles: 3                  # failed cycles before NeedsHuman

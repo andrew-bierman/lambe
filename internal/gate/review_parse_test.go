@@ -146,6 +146,7 @@ func TestParseReviewGateValidation(t *testing.T) {
 	}{
 		{"missing reviewer", `type = "review"`, "reviewer is required"},
 		{"unknown reviewer", "type = \"review\"\nreviewer = \"mystery\"", "unknown reviewer harness"},
+		{"unsupported reviewer harness", "type = \"review\"\nreviewer = \"pi\"", "unknown reviewer harness"},
 		{"self review", "type = \"review\"\nreviewer = \"claude/opus\"\nbuilder = \"claude/opus\"", "self-review is not allowed"},
 		{"self review implicit model", "type = \"review\"\nreviewer = \"claude\"\nbuilder = \"claude\"", "self-review is not allowed"},
 		{"edits true", "type = \"review\"\nreviewer = \"claude\"\nedits = true", "edits must be false"},
