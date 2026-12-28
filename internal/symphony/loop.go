@@ -738,6 +738,8 @@ func (l *Loop) Tick(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	ctx, releaseSnapshot := tracker.WithReadSnapshotScope(ctx)
+	defer releaseSnapshot()
 	l.starved, l.awaitingHost = false, false
 	l.collect(ctx)
 	l.recoverPending(ctx)
@@ -1139,6 +1141,8 @@ func (l *Loop) releasePendingClaim(ctx context.Context) error {
 }
 
 func (l *Loop) dispatchCandidates(ctx context.Context) ([]tracker.Issue, error) {
+	ctx, releaseSnapshot := tracker.WithReadSnapshotScope(ctx)
+	defer releaseSnapshot()
 	if l.SymphonyProfile {
 		active, _ := l.stateLists()
 		return l.Tracker.Dispatchable(ctx, tracker.DispatchQuery{Statuses: stateQuery(active), Unlimited: true})

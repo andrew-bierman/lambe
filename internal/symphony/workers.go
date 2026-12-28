@@ -73,6 +73,7 @@ func (l *Loop) hasStateSlot(wf *Workflow, state string) bool {
 // releases it. With a Budget, the caller has also taken the slot the worker
 // returns on exit.
 func (l *Loop) start(ctx context.Context, s *session, kind RetryKind, host string) {
+	ctx = tracker.WithoutReadSnapshot(ctx)
 	if l.SymphonyProfile && kind == RetryGate {
 		// A resumed Lambe checkpoint can retain its old gate retry.
 		kind = RetryFailure
