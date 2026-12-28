@@ -220,7 +220,7 @@ func TestServiceInstallHostDryRunWritesNothing(t *testing.T) {
 		goos string
 		want []string
 	}{
-		{host: "nucbox", goos: "linux", want: []string{".config/systemd/user/lambe.service", "Restart=on-failure", "LAMBE_MACHINE=nucbox"}},
+		{host: "nucbox", goos: "linux", want: []string{".config/systemd/user/lambe.service", "Restart=on-failure", "LAMBE_MACHINE=nucbox", `run --config "%h/.config/lambe/config.yaml"`}},
 		{host: "nzxt", goos: "linux", want: []string{".config/systemd/user/lambe.service", "LAMBE_MACHINE=nzxt"}},
 		{host: "macmini-andrew", goos: "darwin", want: []string{"Library/LaunchAgents/com.lambe.daemon.plist", "KeepAlive", "<string>macmini-andrew</string>"}},
 		// Previewing a cross-host unit is allowed without touching that host's manager.
@@ -395,6 +395,45 @@ func TestServiceHostRejectsConflicts(t *testing.T) {
 				t.Errorf("runService(%v) = %v, want containing %q", tc.args, err, tc.want)
 			}
 		})
+	}
+}
+
+func TestServiceInstallHostDefaultPathsUseHomeSpecifier(t *testing.T) {
+	t.Parallel()
+	home, root := t.TempDir(), t.TempDir()
+	cfgPath := filepath.Join(home, ".config", "lambe", "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte("harness: pi\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeSys{}
+	var out bytes.Buffer
+	if err := runService([]string{"install", "--host", "nucbox", "--root", root}, f.env("linux", home), &out); err != nil {
+		t.Fatalf("install with default config: %v", err)
+	}
+	unitPath := filepath.Join(root, ".config", "systemd", "user", "lambe.service")
+	// #nosec G304 -- test temp file.
+	data, err := os.ReadFile(unitPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `run --config "%h/.config/lambe/config.yaml"`) {
+		t.Errorf("default config path not home-relative:\n%s", data)
+	}
+	// Explicit default config path normalizes the same way; explicit custom stays absolute.
+	out.Reset()
+	if err := runService([]string{"install", "--host", "nucbox", "--root", root, "--config", cfgPath}, f.env("linux", home), &out); err != nil {
+		t.Fatalf("reinstall with explicit default config: %v", err)
+	}
+	// Rendering with explicit default path keeps %h too.
+	out.Reset()
+	if err := runService([]string{"render", "--host", "nucbox", "--home", home, "--config", cfgPath}, f.env("linux", home), &out); err != nil {
+		t.Fatalf("render explicit default config: %v", err)
+	}
+	if !strings.Contains(out.String(), `run --config "%h/.config/lambe/config.yaml"`) {
+		t.Errorf("render did not normalize default config:\n%s", out.String())
 	}
 }
 

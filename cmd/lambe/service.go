@@ -682,6 +682,12 @@ func hostRenderOptions(e sysEnv, host, homeFlag, configFile, binaryPath, extraPa
 			return ops.ServiceRenderOptions{}, fmt.Errorf("resolve config path: %w", err)
 		}
 		configPath = abs
+		if profile.Manager == ops.ManagerSystemd && filepath.Clean(configPath) == profile.DefaultConfigPath(home) {
+			configPath = "%h/.config/lambe/config.yaml"
+		}
+	}
+	if binaryPath == "" && profile.Manager == ops.ManagerSystemd {
+		binaryPath = "%h/.local/bin/lambe"
 	}
 	return ops.ServiceRenderOptions{
 		Home:      home,
@@ -777,10 +783,19 @@ func serviceInstall(ctx context.Context, e sysEnv, out io.Writer, opts serviceIn
 	}
 	var unit string
 	if opts.Host != "" {
+		renderBin, renderCfg := bin, cfgPath
+		if profile.Manager == ops.ManagerSystemd {
+			if filepath.Clean(renderBin) == filepath.Join(filepath.Clean(e.Home), ".local", "bin", "lambe") {
+				renderBin = "%h/.local/bin/lambe"
+			}
+			if filepath.Clean(renderCfg) == profile.DefaultConfigPath(e.Home) {
+				renderCfg = "%h/.config/lambe/config.yaml"
+			}
+		}
 		rendered, renderErr := ops.RenderService(opts.Host, ops.ServiceRenderOptions{
 			Home:      e.Home,
-			Binary:    bin,
-			Config:    cfgPath,
+			Binary:    renderBin,
+			Config:    renderCfg,
 			ExtraPath: hostExtraPath(cfg, opts.ExtraPath),
 			Log:       e.logPath(),
 			StateDir:  stateDir,

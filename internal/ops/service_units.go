@@ -121,7 +121,7 @@ func RenderService(host string, opts ServiceRenderOptions) (RenderedService, err
 		return RenderedService{}, errors.New("service render: home must be an absolute path")
 	}
 	home = filepath.Clean(home)
-	if err := validateRenderOptions(opts); err != nil {
+	if err := validateRenderOptions(profile, opts); err != nil {
 		return RenderedService{}, err
 	}
 
@@ -143,7 +143,7 @@ func RenderService(host string, opts ServiceRenderOptions) (RenderedService, err
 	return rendered, nil
 }
 
-func validateRenderOptions(opts ServiceRenderOptions) error {
+func validateRenderOptions(profile HostServiceProfile, opts ServiceRenderOptions) error {
 	for name, value := range map[string]string{
 		"binary":     opts.Binary,
 		"config":     opts.Config,
@@ -155,6 +155,22 @@ func validateRenderOptions(opts ServiceRenderOptions) error {
 		if err := checkNoControl("service render: "+name, value); err != nil {
 			return err
 		}
+	}
+	if opts.StateDir != "" && !filepath.IsAbs(opts.StateDir) {
+		return errors.New("service render: state dir must be an absolute path")
+	}
+	if opts.Log != "" && !filepath.IsAbs(opts.Log) {
+		return errors.New("service render: log must be an absolute path")
+	}
+	allowHomePrefix := profile.Manager == ManagerSystemd
+	isPath := func(value string) bool {
+		return value == "" || filepath.IsAbs(value) || (allowHomePrefix && strings.HasPrefix(value, "%h/"))
+	}
+	if !isPath(opts.Binary) {
+		return errors.New("service render: binary must be an absolute path")
+	}
+	if !isPath(opts.Config) {
+		return errors.New("service render: config must be an absolute path")
 	}
 	return nil
 }

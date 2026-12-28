@@ -188,6 +188,10 @@ func TestRenderRejectsBadInputs(t *testing.T) {
 		{name: "newline config", host: "macmini-andrew", opts: ServiceRenderOptions{Home: "/Users/x", Config: "/cfg\nx"}, want: "newlines"},
 		{name: "nul log", host: "macmini-andrew", opts: ServiceRenderOptions{Home: "/Users/x", Log: "/log\x00x"}, want: "NUL"},
 		{name: "quote env state dir", host: "nucbox", opts: ServiceRenderOptions{Home: "/home/x", StateDir: `/state/"x`}, want: "LAMBE_STATE_DIR"},
+		{name: "relative state dir", host: "nucbox", opts: ServiceRenderOptions{Home: "/home/x", StateDir: "state"}, want: "state dir must be an absolute path"},
+		{name: "relative binary", host: "nucbox", opts: ServiceRenderOptions{Home: "/home/x", Binary: "bin/lambe"}, want: "binary must be an absolute path"},
+		{name: "relative config launchd", host: "macmini-andrew", opts: ServiceRenderOptions{Home: "/Users/x", Config: "config.yaml"}, want: "config must be an absolute path"},
+		{name: "relative log", host: "macmini-andrew", opts: ServiceRenderOptions{Home: "/Users/x", Log: "daemon.log"}, want: "log must be an absolute path"},
 	}
 	for _, tc := range cases {
 		tc := tc
