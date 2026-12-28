@@ -35,7 +35,7 @@ affiliated with OpenAI.
 - **Stalls and crashes recover.** Lambe notices a silent agent, retries with
   backoff, and resumes from a checkpoint after a restart. After the attempt
   limit, the task goes to a human with the reason attached.
-- **Bring your own tools.** Beads or a task-store adapter for the queue, [Pi](https://github.com/badlogic/pi-mono/tree/main/packages/coding-agent),
+- **Bring your own tools.** Beads, GitHub Projects (`github-project`), or a task-store adapter for the queue, [Pi](https://github.com/badlogic/pi-mono/tree/main/packages/coding-agent),
   Codex or any [ACP](https://agentclientprotocol.com) agent for the work,
   [Rex](contrib/rex/README.md) or any terminal for watching.
 
@@ -198,7 +198,8 @@ projects:
 ## More than one machine
 
 Lambe claims work through the configured task store, so two supervisors can share a tracker
-without taking the same task.
+without taking the same task. Configure `global.peers` to aggregate multi-host
+State API feeds in `lambe global`; see [Multiple machines](docs/MULTI-MACHINE.md).
 
 ## FAQ
 
@@ -222,7 +223,8 @@ credentials. See [SECURITY.md](.github/SECURITY.md).
 
 **Is there a stable API?**
 An opt-in local state API serves JSON on loopback behind a per-start bearer
-token. The contract is in [docs/api/state-api.md](docs/api/state-api.md).
+token—including `/api/v1/status`, `/api/v1/config`, `/api/v1/claims`, and a
+built-in `/mcp` endpoint. The contract is in [docs/api/state-api.md](docs/api/state-api.md).
 Scripts that do not want the API can run `lambe status -json` (the same
 snapshot shape, read from the tracker) and `lambe state-dir -json` (where
 the state directory and descriptors are).
