@@ -98,9 +98,14 @@ jobs:
         if: env.RUN_GO == 'true'
         run: go run golang.org/x/vuln/cmd/govulncheck ./...
 
-  test:
+  test-shard:
+    name: test (${{ matrix.shard }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [cmd-1, cmd-2, tracker, daemon-and-e2e, core]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -124,10 +129,60 @@ jobs:
           mv "${RUNNER_TEMP}/bd" "$HOME/.local/bin/bd"
           "$HOME/.local/bin/bd" --version
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - name: Test (with bd integration)
+      - name: Test shard (with bd integration)
         env:
           LAMBE_TEST_BD: "1"
-        run: go test -race -timeout 15m ./...
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          case "$SHARD" in
+            cmd-1|cmd-2)
+              mod=1
+              if [ "$SHARD" = "cmd-2" ]; then mod=0; fi
+              pattern="$(go test -list '.' ./cmd/lambe | grep -E '^(Test|Example|Fuzz)' | sort | awk -v m="$mod" 'NR % 2 == m' | paste -sd '|' -)"
+              if [ -z "$pattern" ]; then
+                echo "::error::No tests selected for shard $SHARD"
+                exit 1
+              fi
+              go test -race -timeout 12m -run "^(${pattern})$" ./cmd/lambe
+              ;;
+            tracker)
+              go test -race -timeout 12m ./internal/tracker
+              ;;
+            daemon-and-e2e)
+              go test -race -timeout 12m ./internal/daemon ./test/...
+              ;;
+            core)
+              mod_path="$(go list -m)"
+              mapfile -t pkgs < <(go list ./... | grep -Ev "^${mod_path}/(cmd/lambe|internal/tracker|internal/daemon|test)(/|\$)" || true)
+              if [ "${#pkgs[@]}" -eq 0 ]; then
+                echo "::error::No packages selected for shard $SHARD"
+                exit 1
+              fi
+              go test -race -timeout 12m "${pkgs[@]}"
+              ;;
+            *)
+              echo "::error::Unknown shard: $SHARD"
+              exit 1
+              ;;
+          esac
+
+  test:
+    name: test
+    needs: [test-shard]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify all test shards passed
+        env:
+          SHARD_RESULT: ${{ needs.test-shard.result }}
+        run: |
+          if [ "$SHARD_RESULT" != "success" ]; then
+            echo "::error::test-shard finished with '$SHARD_RESULT' (expected 'success')."
+            exit 1
+          fi
+          echo "All test shards passed."
 
   rex-lua:
     runs-on: ubuntu-24.04
