@@ -29,6 +29,24 @@ hooks:
   # Runs before workspace deletion. Failures are ignored; cleanup proceeds.
   before_remove: "echo workspace removed"
 max_turns: 20
+#
+# Native review completion gate (docs/REFERENCE.md, "Review gate").
+# A review gate spawns a fresh, read-only reviewer session on a different
+# harness/model than the builder. Review instructions are read from committed
+# HEAD (`REVIEW.md` and `WORKFLOW.md` by default), never the working tree, so
+# an agent cannot weaken its own gate mid-run. After `max_cycles` failed
+# build-review loops (default 3) the issue parks in needs-human with the
+# findings surfaced through the state API.
+#
+# gates:
+#   checks:
+#     - name: review
+#       type: review
+#       reviewer: claude/opus          # codex, claude, ce-code-review, or harness/model
+#       builder: pi/vendor/model       # builder harness or harness/model; must not match reviewer
+#       edits: false                   # read-only enforcement; true is rejected
+#       max_cycles: 3                  # failed cycles before NeedsHuman
+#       contract_files: [REVIEW.md, WORKFLOW.md]  # repository-relative, read from HEAD
 ---
 
 You are an autonomous coding agent working the issue "{{ issue }}".

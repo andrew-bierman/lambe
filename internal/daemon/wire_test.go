@@ -939,3 +939,54 @@ func TestMissingStreamConversationIsReplaceable(t *testing.T) {
 		t.Fatal("a deleted claude or agy conversation would block its task forever")
 	}
 }
+
+func TestHarnessRunnerDefaultHarnessResolvesConfiguredAndWorkflow(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{
+		Harness: "pi",
+		Workflows: []config.NamedWorkflow{{
+			Name: "repo", Label: "lambe:repo", Harness: "claude",
+		}},
+	}
+	runner := newHarnessRunner("pi", cfg)
+	if got := runner.DefaultHarness(tracker.Issue{}); got.Name != "pi" {
+		t.Errorf("default harness = %+v, want configured pi", got)
+	}
+	if got := runner.DefaultHarness(tracker.Issue{Labels: []string{"lambe:repo"}}); got.Name != "claude" {
+		t.Errorf("workflow harness = %+v, want claude", got)
+	}
+	if got := newHarnessRunner("claude", nil).DefaultHarness(tracker.Issue{}); got.Name != "claude" {
+		t.Errorf("runner fallback harness = %+v, want claude", got)
+	}
+}
+
+func TestDefaultWireWiresReviewBuilderAndResolver(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	primary := config.Tracker{Name: "test", Type: "command", Path: dir, Command: []string{"./adapter"}}
+	if err := os.WriteFile(filepath.Join(dir, "adapter"), []byte("#!/bin/sh\n"), 0o700); err != nil { // #nosec G306 -- private test fixture
+		t.Fatal(err)
+	}
+	cfg := &config.Config{Harness: "pi", Trackers: []config.Tracker{primary}}
+	var asm Assembly
+	if err := DefaultWire(cfg, "", "lambe@test")(&asm); err != nil {
+		t.Fatal(err)
+	}
+	gates, ok := asm.Gates.(*gate.Runner)
+	if !ok {
+		t.Fatalf("gates = %T, want *gate.Runner", asm.Gates)
+	}
+	if gates.ReviewBuilder == nil {
+		t.Fatal("DefaultWire left ReviewBuilder nil")
+	}
+	if got := gates.ReviewBuilder(symphony.GateRequest{Issue: tracker.Issue{}}); got.Name != "pi" {
+		t.Errorf("ReviewBuilder default = %+v, want configured pi", got)
+	}
+	resolver, ok := asm.Runner.(symphony.AgentHarnessResolver)
+	if !ok {
+		t.Fatalf("runner %T does not implement symphony.AgentHarnessResolver", asm.Runner)
+	}
+	if got := resolver.DefaultHarness(tracker.Issue{}); got.Name != "pi" {
+		t.Errorf("DefaultHarness = %+v, want configured pi", got)
+	}
+}

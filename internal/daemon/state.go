@@ -228,12 +228,22 @@ func (a *StateSourceAdapter) Snapshot() httpstate.Snapshot {
 		rep, at := a.reports.Load()
 		snap.NeedsHumanAsOf = at
 		for _, nh := range rep.NeedsHuman {
-			snap.NeedsHuman = append(snap.NeedsHuman, httpstate.NeedsHuman{
+			item := httpstate.NeedsHuman{
 				Issue:  nh.Issue,
 				Reason: nh.Reason,
 				Detail: nh.LastGateOutput,
 				Since:  nh.Since,
-			})
+			}
+			for _, f := range nh.Findings {
+				item.Findings = append(item.Findings, httpstate.ReviewFinding{
+					Severity:   f.Severity,
+					File:       f.File,
+					Line:       f.Line,
+					Message:    f.Message,
+					Suggestion: f.Suggestion,
+				})
+			}
+			snap.NeedsHuman = append(snap.NeedsHuman, item)
 		}
 	}
 	// Recent gate rejections derive from the projection's own records:

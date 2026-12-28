@@ -18,6 +18,8 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/andrew-bierman/lambe/internal/symphony"
 )
 
 // Kind is the typed gate implementation selector. It is parsed from the
@@ -30,6 +32,7 @@ const (
 	KindShell        // run a command in the workspace
 	KindGhRun        // GitHub Actions run status
 	KindGhPr         // GitHub pull-request merge status
+	KindReview       // HEAD-pinned cross-model read-only review session
 )
 
 // ParseKind converts a formula [gate] type string into a Kind.
@@ -41,8 +44,10 @@ func ParseKind(s string) (Kind, error) {
 		return KindGhRun, nil
 	case "gh:pr":
 		return KindGhPr, nil
+	case "review":
+		return KindReview, nil
 	default:
-		return KindInvalid, fmt.Errorf("unknown gate type %q (want shell, gh:run, or gh:pr)", s)
+		return KindInvalid, fmt.Errorf("unknown gate type %q (want shell, gh:run, gh:pr, or review)", s)
 	}
 }
 
@@ -55,6 +60,8 @@ func (k Kind) String() string {
 		return "gh:run"
 	case KindGhPr:
 		return "gh:pr"
+	case KindReview:
+		return "review"
 	default:
 		return "invalid"
 	}
@@ -77,6 +84,22 @@ type Config struct {
 	Ref string
 	// PR is the gh:pr gate's pull-request number, url, or branch.
 	PR string
+	// Reviewer is the review gate's reviewer harness and optional model. It
+	// must differ from Builder so the reviewer is not grading its own work.
+	Reviewer symphony.HarnessChoice `json:",omitzero"`
+	// Builder identifies the builder harness/model for self-review rejection.
+	// An empty Builder leaves the check to the runner, which knows the
+	// attempt's harness at evaluation time.
+	Builder symphony.HarnessChoice `json:",omitzero"`
+	// Edits is the review gate's read-only enforcement flag. Review gates
+	// only accept false; true is rejected at parse time.
+	Edits bool `json:",omitzero"`
+	// MaxCycles caps failed build-review loops before NeedsHuman. Zero means
+	// DefaultReviewMaxCycles (3) for a manually built Config.
+	MaxCycles int `json:",omitzero"`
+	// ContractFiles are repository-relative paths read from committed HEAD
+	// for the review instructions. Empty means DefaultReviewContractFiles.
+	ContractFiles []string `json:",omitzero"`
 }
 
 // Validate checks that the config carries the parameters its kind needs.
@@ -102,6 +125,8 @@ func (c Config) Validate() error {
 		if c.PR == "" {
 			return fmt.Errorf("gate type gh:pr: pr is required")
 		}
+	case KindReview:
+		return validateReview(c)
 	default:
 		return fmt.Errorf("gate type is required")
 	}
@@ -170,6 +195,16 @@ type gateTOML struct {
 		Ref     string `toml:"ref"`
 		RunID   string `toml:"run_id"`
 		PR      string `toml:"pr"`
+
+		Reviewer        any `toml:"reviewer"`
+		ReviewerHarness any `toml:"reviewer_harness"`
+		ReviewerModel   any `toml:"reviewer_model"`
+		Builder         any `toml:"builder"`
+		BuilderHarness  any `toml:"builder_harness"`
+		BuilderModel    any `toml:"builder_model"`
+		Edits           any `toml:"edits"`
+		MaxCycles       any `toml:"max_cycles"`
+		ContractFiles   any `toml:"contract_files"`
 	} `toml:"gate"`
 }
 
@@ -200,6 +235,24 @@ func ParseSpecFile(path string) (Spec, error) {
 	cfg.Ref = spec.Gate.Ref
 	if cfg.Ref == "" {
 		cfg.Ref = spec.Gate.RunID
+	}
+	if kind == KindReview {
+		review, err := ParseReviewGate(map[string]any{
+			"reviewer":         spec.Gate.Reviewer,
+			"reviewer_harness": spec.Gate.ReviewerHarness,
+			"reviewer_model":   spec.Gate.ReviewerModel,
+			"builder":          spec.Gate.Builder,
+			"builder_harness":  spec.Gate.BuilderHarness,
+			"builder_model":    spec.Gate.BuilderModel,
+			"edits":            spec.Gate.Edits,
+			"max_cycles":       spec.Gate.MaxCycles,
+			"contract_files":   spec.Gate.ContractFiles,
+		})
+		if err != nil {
+			return Spec{}, fmt.Errorf("formula %s: %w", path, err)
+		}
+		review.Command = cfg.Command
+		cfg = review
 	}
 	if err := cfg.Validate(); err != nil {
 		return Spec{}, fmt.Errorf("formula %s: %w", path, err)

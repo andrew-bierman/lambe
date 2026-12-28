@@ -332,6 +332,17 @@ The full supervised state. Fixture:
 | `reason` | string | always | Why a human is needed: the escalation's recorded reason, or the last gate output summary when no recorded reason exists. Never a placeholder. |
 | `detail` | string | optional | Human-readable explanation. |
 | `since` | string | optional | When the item was raised, RFC 3339; absent when the record carries no time. |
+| `findings` | list | optional | Structured review-gate findings (`ReviewFindingDTO`) stored for the task when a review cycle cap parked it; absent (omitted) for non-review escalations. Additive. |
+
+`ReviewFindingDTO`:
+
+| Field | Type | Presence | Meaning |
+| --- | --- | --- | --- |
+| `severity` | string | optional | Reviewer-supplied severity label. |
+| `file` | string | optional | Repository-relative path the finding concerns. |
+| `line` | number | optional | 1-based line in `file`; absent when not line-specific. |
+| `message` | string | optional | Actionable problem statement. |
+| `suggestion` | string | optional | Reviewer's proposed fix. |
 
 `GateRejectionDTO`:
 

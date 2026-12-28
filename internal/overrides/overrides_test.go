@@ -139,7 +139,7 @@ global:
 		t.Errorf("hooks = %q", s.Hooks)
 	}
 	if len(s.GateChecks) != 2 || s.GateChecks[0].Config.Command != `test -n "$LAMBE_ISSUE_ID"` ||
-		s.GateChecks[1].Config != (gate.Config{Kind: gate.KindGhPr, PR: "12"}) || *s.GateCheckTimeout != 4*time.Minute {
+		!reflect.DeepEqual(s.GateChecks[1].Config, gate.Config{Kind: gate.KindGhPr, PR: "12"}) || *s.GateCheckTimeout != 4*time.Minute {
 		t.Errorf("gates = %+v", s.GateChecks)
 	}
 	if !reflect.DeepEqual(s.Env, map[string]string{"API_TOKEN": "s3cret", "DEBUG": "1"}) {
