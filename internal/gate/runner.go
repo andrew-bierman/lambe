@@ -260,6 +260,12 @@ type Runner struct {
 	// CheckTimeout bounds each external gate check, separately from tracker writeback.
 	// Non-positive values use the tracker command timeout.
 	CheckTimeout time.Duration
+	// Review executes review gate sessions; its zero value uses the local
+	// process runner.
+	Review ReviewRunner
+	// ReviewBuilder optionally supplies the attempt's builder harness/model
+	// for self-review rejection when the gate config omits builder.
+	ReviewBuilder func(symphony.GateRequest) symphony.HarnessChoice
 	// Log is the diagnostics sink.
 	Log *slog.Logger
 
@@ -423,6 +429,9 @@ func (r *Runner) evaluateSpec(ctx context.Context, cfg Config, req symphony.Gate
 	bound := cmp.Or(max(req.CheckTimeout, 0), r.CheckTimeout)
 	if bound <= 0 {
 		bound = tracker.DefaultCommandTimeout
+	}
+	if cfg.Kind == KindReview {
+		return r.evaluateReviewGate(ctx, cfg, req)
 	}
 	if cfg.Kind == KindShell {
 		out, err := r.runShell(ctx, cfg.Command, req, bound)

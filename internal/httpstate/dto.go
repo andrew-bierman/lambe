@@ -167,6 +167,25 @@ type NeedsHumanDTO struct {
 	// Since is when the item was raised, in RFC 3339 format; empty when
 	// the record does not carry a time.
 	Since string `json:"since,omitempty"`
+	// Findings are the structured review-gate findings stored for the task
+	// when review cycles parked it; absent for non-review escalations.
+	// Additive.
+	Findings []ReviewFindingDTO `json:"findings,omitempty"`
+}
+
+// ReviewFindingDTO is one structured finding from a failed review cycle.
+type ReviewFindingDTO struct {
+	// Severity is the finding's severity label when the reviewer supplied one.
+	Severity string `json:"severity,omitempty"`
+	// File is the repository-relative path the finding concerns.
+	File string `json:"file,omitempty"`
+	// Line is the 1-based line in File; absent when the finding is not
+	// line-specific.
+	Line int `json:"line,omitempty"`
+	// Message is the actionable problem statement.
+	Message string `json:"message,omitempty"`
+	// Suggestion is the reviewer's proposed fix, when supplied.
+	Suggestion string `json:"suggestion,omitempty"`
 }
 
 // GateRejectionDTO records one verified-completion gate rejection.

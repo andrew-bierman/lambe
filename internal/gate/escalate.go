@@ -35,6 +35,10 @@ const (
 	MetaGateErrors = "lambe_gate_errors"
 	// MetaGateDeferrals counts consecutive pending-condition deferrals.
 	MetaGateDeferrals = "lambe_gate_deferrals"
+	// MetaReviewCycles counts consecutive failed review-gate cycles for one
+	// issue. The review gate escalates to needs-human when the count reaches
+	// its max_cycles cap, and a passing review resets it.
+	MetaReviewCycles = "lambe_review_cycles"
 )
 
 // Escalator owns the attempt cap and the two consecutive-occurrence
@@ -82,6 +86,40 @@ func (e *Escalator) RecordGateError(ctx context.Context, issue string) (bool, er
 // reports whether the deferral threshold was reached.
 func (e *Escalator) RecordDeferral(ctx context.Context, issue string) (bool, error) {
 	return e.record(ctx, issue, MetaGateDeferrals, e.deferralThreshold())
+}
+
+// RecordReviewCycle increments the consecutive failed review-cycle counter
+// and returns the new count. It persists through the same KV metadata as the
+// gate-escalation counters so the review gate's anti-spin cap survives
+// restarts.
+func (e *Escalator) RecordReviewCycle(ctx context.Context, issue string) (int, error) {
+	if e.KV == nil {
+		return 0, nil
+	}
+	raw, err := e.KV.Get(ctx, issue, MetaReviewCycles)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	if raw != "" {
+		if parsed, perr := strconv.Atoi(raw); perr == nil {
+			n = parsed
+		}
+	}
+	n++
+	if err := e.KV.Put(ctx, issue, MetaReviewCycles, strconv.Itoa(n)); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+// ResetReviewCycles zeroes the failed review-cycle counter after a passing
+// review, starting the next build-review loop from cycle one.
+func (e *Escalator) ResetReviewCycles(ctx context.Context, issue string) error {
+	if e.KV == nil {
+		return nil
+	}
+	return e.KV.Put(ctx, issue, MetaReviewCycles, "0")
 }
 
 // ResetCounters zeroes both counters after a decided gate.

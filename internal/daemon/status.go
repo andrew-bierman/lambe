@@ -47,6 +47,9 @@ type NeedsHumanItem struct {
 	Issue          string
 	Reason         string
 	LastGateOutput string
+	// Findings carries structured review-gate findings stored for the task
+	// when a review cycle cap parked it; nil for other escalations.
+	Findings []gate.Finding
 	// Since is the issue's last update time — the closest thing the parked
 	// record carries to when it entered needs-human. Zero when the tracker
 	// did not report one.
@@ -178,6 +181,7 @@ func buildReport(ctx context.Context, tr tracker.Tracker, labels []string) (Repo
 			Issue:          issue.ID,
 			Reason:         needsHumanReason(issue, output),
 			LastGateOutput: summarizeGateOutput(output),
+			Findings:       gate.ParseReviewFindings(issue.Metadata[gate.MetaReviewFindings]),
 			Since:          issue.UpdatedAt,
 		})
 	}

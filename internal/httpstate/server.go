@@ -60,6 +60,23 @@ type NeedsHuman struct {
 	Detail string
 	// Since is when the item was raised; zero when unknown.
 	Since time.Time
+	// Findings are structured review-gate findings stored for the task.
+	// Nil for non-review escalations.
+	Findings []ReviewFinding
+}
+
+// ReviewFinding is one structured finding from a failed review cycle.
+type ReviewFinding struct {
+	// Severity is the finding's severity label when supplied.
+	Severity string
+	// File is the repository-relative path the finding concerns.
+	File string
+	// Line is the 1-based line in File; zero when not line-specific.
+	Line int
+	// Message is the actionable problem statement.
+	Message string
+	// Suggestion is the reviewer's proposed fix, when supplied.
+	Suggestion string
 }
 
 // GateRejection records one verified-completion gate rejection. Gate and At
@@ -477,12 +494,22 @@ func NewSnapshotResponse(snap Snapshot, id Daemon, now time.Time) SnapshotRespon
 		})
 	}
 	for _, nh := range snap.NeedsHuman {
-		resp.NeedsHuman = append(resp.NeedsHuman, NeedsHumanDTO{
+		dto := NeedsHumanDTO{
 			Issue:  nh.Issue,
 			Reason: nh.Reason,
 			Detail: nh.Detail,
 			Since:  formatTime(nh.Since),
-		})
+		}
+		for _, f := range nh.Findings {
+			dto.Findings = append(dto.Findings, ReviewFindingDTO{
+				Severity:   f.Severity,
+				File:       f.File,
+				Line:       f.Line,
+				Message:    f.Message,
+				Suggestion: f.Suggestion,
+			})
+		}
+		resp.NeedsHuman = append(resp.NeedsHuman, dto)
 	}
 	for _, gr := range snap.GateRejections {
 		resp.GateRejections = append(resp.GateRejections, GateRejectionDTO{
