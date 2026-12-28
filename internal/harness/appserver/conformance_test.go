@@ -671,3 +671,81 @@ func TestSymphony175Telemetry(t *testing.T) {
 		t.Errorf("primary window = %+v, want %+v", *got.Primary, want)
 	}
 }
+
+func TestRateLimitsBufferedWithPreReadyTurnUpdatesPreserveOrder(t *testing.T) {
+	t.Parallel()
+	d, err := New(Options{Argv: []string{"true"}, Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		d.mu.Lock()
+		d.client = nil
+		d.mu.Unlock()
+		_ = d.Close(context.Background())
+	})
+	c := &client{stop: make(chan struct{}), limitResets: map[string]time.Time{}}
+	active := &turn{result: make(chan harness.Outcome, 1), tools: map[string]struct{}{}}
+	d.mu.Lock()
+	d.client = c
+	d.stats.SessionID = "thread-1"
+	d.active = active
+	d.mu.Unlock()
+
+	usage1 := frame{
+		Method: "thread/tokenUsage/updated",
+		Params: json.RawMessage(`{"threadId":"thread-1","turnId":"turn-1","tokenUsage":{"total":{"inputTokens":100,"outputTokens":20,"totalTokens":120}}}`),
+	}
+	usage2 := frame{
+		Method: "thread/tokenUsage/updated",
+		Params: json.RawMessage(`{"threadId":"thread-1","turnId":"turn-1","tokenUsage":{"total":{"inputTokens":250,"outputTokens":50,"totalTokens":300}}}`),
+	}
+	limits := frame{
+		Method: "account/rateLimits/updated",
+		Params: json.RawMessage(`{"rateLimits":{"limitId":"codex","primary":{"usedPercent":55,"windowDurationMins":300,"resetsAt":1900000000}}}`),
+	}
+
+	// Arrive while turn/start is still establishing turn readiness (!t.ready).
+	for _, msg := range []frame{usage1, usage2, limits} {
+		if err := d.onMessage(c, msg); err != nil {
+			t.Fatalf("onMessage(%s): %v", msg.Method, err)
+		}
+	}
+	if n := len(d.Events()); n != 0 {
+		t.Fatalf("buffered pre-ready notifications emitted %d events early; rateLimits must not jump ahead of queued tokenUsage", n)
+	}
+
+	// Replay queued notifications after turn/start sets ready=true.
+	d.mu.Lock()
+	active.id, active.ready = "turn-1", true
+	queued := active.queued
+	active.queued = nil
+	d.mu.Unlock()
+	for _, msg := range queued {
+		if err := d.onUpdate(c, msg); err != nil {
+			t.Fatalf("onUpdate(%s): %v", msg.Method, err)
+		}
+	}
+
+	events := drainEvents(d)
+	if len(events) != 3 {
+		t.Fatalf("events = %d (%#v), want 3 in FIFO order", len(events), events)
+	}
+	u1, ok1 := events[0].(harness.TokenUsageEvent)
+	u2, ok2 := events[1].(harness.TokenUsageEvent)
+	rl, ok3 := events[2].(harness.RateLimitsEvent)
+	if !ok1 || !ok2 || !ok3 || u1.Stats.TotalTokens != 120 || u2.Stats.TotalTokens != 300 || rl.Snapshot.Primary == nil || rl.Snapshot.Primary.UsedPercent != 55 {
+		t.Fatalf("replayed event order = %#v, want tokenUsage(120) -> tokenUsage(300) -> rateLimits(55)", events)
+	}
+
+	// Out-of-turn rate limit updates (no active turn) still emit immediately.
+	d.mu.Lock()
+	d.active = nil
+	d.mu.Unlock()
+	if err := d.onMessage(c, limits); err != nil {
+		t.Fatalf("out-of-turn onMessage: %v", err)
+	}
+	if extra := drainEvents(d); len(extra) != 1 {
+		t.Fatalf("out-of-turn events = %d, want 1", len(extra))
+	}
+}

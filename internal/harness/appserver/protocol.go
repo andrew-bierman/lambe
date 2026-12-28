@@ -152,12 +152,6 @@ func (d *Driver) onMessage(c *client, msg frame) error {
 	if len(msg.ID) > 0 {
 		return d.serverRequest(c, msg)
 	}
-	if msg.Method == "account/rateLimits/updated" {
-		if err := d.observeLimits(c, msg.Params); err != nil {
-			return fmt.Errorf("decode %s: %w", msg.Method, err)
-		}
-		return nil
-	}
 	return d.queueUpdate(c, msg)
 }
 
@@ -166,8 +160,17 @@ func (d *Driver) onMessage(c *client, msg frame) error {
 func (d *Driver) queueUpdate(c *client, msg frame) error {
 	d.mu.Lock()
 	t := d.active
-	if d.client != c || t == nil || t.finished {
+	if d.client != c {
 		d.mu.Unlock()
+		return nil
+	}
+	if t == nil || t.finished {
+		d.mu.Unlock()
+		if msg.Method == "account/rateLimits/updated" {
+			if err := d.observeLimits(c, msg.Params); err != nil {
+				return fmt.Errorf("decode %s: %w", msg.Method, err)
+			}
+		}
 		return nil
 	}
 	if !t.ready {
@@ -185,6 +188,12 @@ func (d *Driver) queueUpdate(c *client, msg frame) error {
 }
 
 func (d *Driver) onUpdate(c *client, msg frame) error {
+	if msg.Method == "account/rateLimits/updated" {
+		if err := d.observeLimits(c, msg.Params); err != nil {
+			return fmt.Errorf("decode %s: %w", msg.Method, err)
+		}
+		return nil
+	}
 	var n update
 	if len(msg.Params) > 0 {
 		if err := json.Unmarshal(msg.Params, &n); err != nil {
