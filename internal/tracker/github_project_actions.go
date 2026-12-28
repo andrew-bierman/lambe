@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,9 +42,6 @@ func (p *GitHubProject) Claim(ctx context.Context, id string) (Issue, error) {
 		return Issue{}, fmt.Errorf("claim %s: issue is closed: %w", id, ErrLostRace)
 	}
 	if owner := strings.TrimSpace(item.Meta[ghMetaOwner]); owner != "" {
-		if !actorMatches(owner, p.cfg.Actor) {
-			return Issue{}, fmt.Errorf("claim %s: already claimed by %s: %w", id, owner, ErrLostRace)
-		}
 		return Issue{}, fmt.Errorf("claim %s: already claimed by %s: %w", id, owner, ErrLostRace)
 	}
 	if !p.dispatchable(*item) {
@@ -57,6 +53,7 @@ func (p *GitHubProject) Claim(ctx context.Context, id string) (Issue, error) {
 	meta["lambe_claimed_at"] = now
 	delete(meta, ghMetaWakeAt)
 	delete(meta, ghMetaDeferReason)
+	delete(meta, ghMetaNeedsHuman)
 	clearAttemptWakes(meta)
 	item.Meta = meta
 	if err := p.applyItemChanges(ctx, item, itemChange{
@@ -351,7 +348,7 @@ func (p *GitHubProject) Comment(ctx context.Context, issue, body string) error {
 	if err := p.commentIssue(ctx, *item, body); err != nil {
 		return err
 	}
-	prURL := githubPRURLPattern.FindString(body)
+	prURL := extractGitHubURL(body, "pull")
 	if prURL == "" {
 		return nil
 	}
@@ -383,6 +380,11 @@ func (p *GitHubProject) Close(ctx context.Context, issue, assignee, reason strin
 			return fmt.Errorf("close %s: assignee is %q, want %q: %w", issue, owner, assignee, ErrLostRace)
 		}
 	}
+	if err := p.closeIssue(ctx, *item); err != nil {
+		return err
+	}
+	item.Closed = true
+	item.State = "CLOSED"
 	meta := cloneMeta(item.Meta)
 	meta["lambe_done_at"] = timeNow().Format(time.RFC3339)
 	item.Meta = meta
@@ -394,11 +396,6 @@ func (p *GitHubProject) Close(ctx context.Context, issue, assignee, reason strin
 	}); err != nil {
 		return err
 	}
-	if err := p.closeIssue(ctx, *item); err != nil {
-		return err
-	}
-	item.Closed = true
-	item.State = "CLOSED"
 	if strings.TrimSpace(reason) != "" {
 		if err := p.commentIssue(ctx, *item, reason); err != nil {
 			return fmt.Errorf("close %s: %w: %w", issue, ErrCloseComment, err)
@@ -407,7 +404,8 @@ func (p *GitHubProject) Close(ctx context.Context, issue, assignee, reason strin
 	return nil
 }
 
-// NeedsHuman parks the issue for human attention with the gate findings.
+// NeedsHuman parks the issue for human attention with the gate findings and
+// clears ownership so a reopened task can be dispatched again.
 func (p *GitHubProject) NeedsHuman(ctx context.Context, issue, reason, output string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -422,11 +420,16 @@ func (p *GitHubProject) NeedsHuman(ctx context.Context, issue, reason, output st
 	if owner != "" && !actorMatches(owner, p.cfg.Actor) {
 		return fmt.Errorf("needs-human %s: owned by %s: %w", issue, owner, ErrNotOwner)
 	}
+	boundedReason := boundGitHubText(reason, ghErrorStderrCap)
+	boundedOutput := boundGitHubText(output, ghNeedsHumanOutCap)
 	meta := cloneMeta(item.Meta)
-	meta[ghMetaNeedsHuman] = reason
-	if output != "" {
-		meta[ghMetaLastGateOutput] = output
+	meta[ghMetaNeedsHuman] = boundedReason
+	if boundedOutput != "" {
+		meta[ghMetaLastGateOutput] = boundedOutput
 	}
+	delete(meta, ghMetaOwner)
+	delete(meta, ghMetaHeartbeatAt)
+	delete(meta, "lambe_claimed_at")
 	item.Meta = meta
 	if err := p.applyItemChanges(ctx, item, itemChange{
 		metaChanged:  true,
@@ -436,9 +439,9 @@ func (p *GitHubProject) NeedsHuman(ctx context.Context, issue, reason, output st
 	}); err != nil {
 		return err
 	}
-	body := fmt.Sprintf("lambe gate escalated this issue to needs-human: %s", reason)
-	if strings.TrimSpace(output) != "" {
-		body += "\n\nLast gate output:\n" + output
+	body := fmt.Sprintf("lambe gate escalated this issue to needs-human: %s", boundedReason)
+	if strings.TrimSpace(boundedOutput) != "" {
+		body += "\n\nLast gate output:\n" + boundedOutput
 	}
 	_ = p.commentIssue(ctx, *item, body)
 	return nil
@@ -610,7 +613,3 @@ func encodeAttemptRecords(meta map[string]string, records map[int]attemptRecord)
 	}
 	meta[ghMetaAttempts] = string(data)
 }
-
-var githubIssueURLPattern = regexp.MustCompile(`https?://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/[0-9]+`)
-
-func regexpIssueURL() *regexp.Regexp { return githubIssueURLPattern }

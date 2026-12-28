@@ -164,10 +164,15 @@ func (p *GitHubProject) logicalStatus(item projectItem) Status {
 	if raw == normalizeGitHubStatus(p.cfg.StatusDone) {
 		return StatusClosed
 	}
-	if hasFold(item.Labels, ghLabelNeedsHuman) || strings.TrimSpace(item.Meta[ghMetaNeedsHuman]) != "" {
+	if hasFold(item.Labels, ghLabelNeedsHuman) {
 		return StatusNeedsHuman
 	}
 	if normalizeGitHubStatus(p.cfg.StatusNeedsHuman) == raw || raw == "needs-human" {
+		return StatusNeedsHuman
+	}
+	if strings.TrimSpace(item.Meta[ghMetaNeedsHuman]) != "" &&
+		raw != normalizeGitHubStatus(p.cfg.StatusTodo) &&
+		raw != "ready" && raw != "open" {
 		return StatusNeedsHuman
 	}
 	if wakeRaw := strings.TrimSpace(item.Meta[ghMetaWakeAt]); wakeRaw != "" {
@@ -200,7 +205,8 @@ func (p *GitHubProject) dispatchable(item projectItem) bool {
 	if strings.TrimSpace(item.Meta[ghMetaOwner]) != "" || len(item.Assignees) > 0 {
 		return false
 	}
-	if hasFold(item.Labels, ghLabelNeedsHuman) || hasFold(item.Labels, ghLabelAttempt) {
+	if hasFold(item.Labels, ghLabelNeedsHuman) || hasFold(item.Labels, ghLabelAttempt) ||
+		hasFold(item.Labels, ghLabelTombstoned) || item.Meta[ghMetaTombstone] == "1" {
 		return false
 	}
 	raw := normalizeGitHubStatus(p.stateName(item))
@@ -215,10 +221,7 @@ func (p *GitHubProject) issueFromItem(item projectItem) Issue {
 	if labels == nil {
 		labels = []string{}
 	}
-	meta := make(map[string]string, len(item.Meta)+1)
-	for k, v := range item.Meta {
-		meta[k] = v
-	}
+	meta := cloneMeta(item.Meta)
 	meta["labels"] = strings.Join(labels, ",")
 	assignee := strings.TrimSpace(item.Meta[ghMetaOwner])
 	if assignee == "" && len(item.Assignees) > 0 {

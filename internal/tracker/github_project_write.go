@@ -226,11 +226,8 @@ func (p *GitHubProject) createIssue(ctx context.Context, repo, title, body strin
 	if strings.HasPrefix(raw, "{") && json.Unmarshal([]byte(raw), &parsed) == nil && parsed.URL != "" {
 		return parsed.URL, nil
 	}
-	if m := githubPRURLPattern.FindString(raw); m != "" {
-		return m, nil
-	}
-	if m := regexpIssueURL().FindString(raw); m != "" {
-		return m, nil
+	if u := extractGitHubURL(raw, ""); u != "" {
+		return u, nil
 	}
 	return "", fmt.Errorf("create issue: cannot parse URL from gh output %q", raw)
 }

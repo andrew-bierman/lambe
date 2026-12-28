@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os/exec"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -58,6 +58,7 @@ const (
 	ghMaxPages           = 200
 	ghCommandOutputCap   = 16 << 20
 	ghErrorStderrCap     = 4096
+	ghNeedsHumanOutCap   = 16 << 10
 )
 
 // ErrCloseComment reports that the terminal status move succeeded but the
@@ -205,12 +206,34 @@ func resolveGHBinary(explicit string) (string, error) {
 	return path, nil
 }
 
+type cappedBuffer struct {
+	buf      bytes.Buffer
+	limit    int
+	exceeded bool
+}
+
+func (c *cappedBuffer) Write(p []byte) (int, error) {
+	if c.buf.Len() < c.limit {
+		remain := c.limit - c.buf.Len()
+		if len(p) > remain {
+			_, _ = c.buf.Write(p[:remain])
+			c.exceeded = true
+		} else {
+			_, _ = c.buf.Write(p)
+		}
+	} else if len(p) > 0 {
+		c.exceeded = true
+	}
+	return len(p), nil
+}
+
 func (p *GitHubProject) runGH(ctx context.Context, args ...string) ([]byte, error) {
 	// #nosec G204 -- the gh binary is resolved by NewGitHubProject and argv is fixed flags.
 	cmd := exec.CommandContext(ctx, p.bin, args...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := &cappedBuffer{limit: ghCommandOutputCap}
+	stderr := &cappedBuffer{limit: ghErrorStderrCap * 2}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
@@ -219,12 +242,12 @@ func (p *GitHubProject) runGH(ctx context.Context, args ...string) ([]byte, erro
 		if len(args) > 0 {
 			arg = args[0]
 		}
-		return nil, &ghError{Arg: arg, Stderr: stderr.String(), Err: err}
+		return nil, &ghError{Arg: arg, Stderr: stderr.buf.String(), Err: err}
 	}
-	if stdout.Len() > ghCommandOutputCap {
+	if stdout.exceeded {
 		return nil, fmt.Errorf("gh %s: response exceeds %d bytes", strings.Join(args[:min(2, len(args))], " "), ghCommandOutputCap)
 	}
-	return stdout.Bytes(), nil
+	return stdout.buf.Bytes(), nil
 }
 
 type ghGraphQLResponse struct {
@@ -519,20 +542,91 @@ func (p *GitHubProject) itemFromNode(node ghItemNode, meta projectMeta) (project
 	return item, true
 }
 
-var githubPRURLPattern = regexp.MustCompile(`https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+`)
+func isValidGitHubSegment(seg string) bool {
+	if seg == "" || seg == "." || seg == ".." {
+		return false
+	}
+	for i := 0; i < len(seg); i++ {
+		c := seg[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// parseGitHubURL parses a strict GitHub issue or pull-request URL using
+// net/url and exact host validation. kindFilter may be "issues", "pull", or
+// "" to accept either.
+func parseGitHubURL(raw, kindFilter string) (repo string, num int, canonical string, ok bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", 0, "", false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil {
+		return "", 0, "", false
+	}
+	if u.Scheme != "https" && u.Scheme != "http" {
+		return "", 0, "", false
+	}
+	if !strings.EqualFold(u.Host, "github.com") {
+		return "", 0, "", false
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(parts) != 4 {
+		return "", 0, "", false
+	}
+	owner, name, kind, rawNum := parts[0], parts[1], parts[2], parts[3]
+	if !isValidGitHubSegment(owner) || !isValidGitHubSegment(name) {
+		return "", 0, "", false
+	}
+	if kind != "issues" && kind != "pull" {
+		return "", 0, "", false
+	}
+	if kindFilter != "" && kind != kindFilter {
+		return "", 0, "", false
+	}
+	n, err := strconv.Atoi(rawNum)
+	if err != nil || n < 1 {
+		return "", 0, "", false
+	}
+	repo = owner + "/" + name
+	canonical = fmt.Sprintf("https://github.com/%s/%s/%d", repo, kind, n)
+	return repo, n, canonical, true
+}
 
 func parseGitHubIssueURL(raw string) (string, int) {
-	raw = strings.TrimSpace(raw)
-	pattern := regexp.MustCompile(`https?://github\.com/([^/\s]+)/([^/\s]+)/(?:issues|pull)/([0-9]+)`)
-	m := pattern.FindStringSubmatch(raw)
-	if len(m) != 4 {
+	repo, num, _, ok := parseGitHubURL(raw, "")
+	if !ok {
 		return "", 0
 	}
-	num, err := strconv.Atoi(m[3])
-	if err != nil {
-		return "", 0
+	return repo, num
+}
+
+func extractGitHubURL(text, kindFilter string) string {
+	for _, field := range strings.Fields(text) {
+		trimmed := strings.Trim(field, "()[]<>\"'.,;:!")
+		if _, _, canonical, ok := parseGitHubURL(trimmed, kindFilter); ok {
+			return canonical
+		}
 	}
-	return m[1] + "/" + m[2], num
+	return ""
+}
+
+func boundGitHubText(s string, maxBytes int) string {
+	s = strings.ReplaceAll(s, "\x00", "")
+	s = strings.ToValidUTF8(s, "")
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	const suffix = "\n...(truncated)"
+	cut := max(maxBytes-len(suffix), 0)
+	for cut > 0 && cut < len(s) && (s[cut]&0xc0) == 0x80 {
+		cut--
+	}
+	return s[:cut] + suffix
 }
 
 func parseGitHubTime(raw string) time.Time {

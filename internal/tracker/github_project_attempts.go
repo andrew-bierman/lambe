@@ -236,6 +236,9 @@ func (p *GitHubProject) AddWorkflowLabelWithReceipt(ctx context.Context, id, lab
 	if owner := strings.TrimSpace(item.Meta[ghMetaOwner]); owner != "" {
 		return fmt.Errorf("add workflow label %s: issue is claimed by %s: %w", id, owner, ErrLostRace)
 	}
+	if !p.dispatchable(*item) {
+		return fmt.Errorf("add workflow label %s: issue is not open and unassigned: %w", id, ErrLostRace)
+	}
 	receiptKey := ""
 	if receipt != "" {
 		receiptKey = "lambe.enqueue." + receipt

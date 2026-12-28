@@ -414,6 +414,12 @@ func TestGitHubProjectMetadataPRAndGateWriteback(t *testing.T) {
 	if ready, err := p.Dispatchable(ctx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusReady}}); err != nil || len(ready) != 0 {
 		t.Errorf("needs-human issue dispatchable: %v, %v", dispIDs(ready), err)
 	}
+	if got, err := p.Get(ctx, fakeIssue206, "lambe_owner"); err != nil || got != "" {
+		t.Errorf("owner after NeedsHuman = %q, %v; want cleared", got, err)
+	}
+	if err := p.AddWorkflowLabelWithReceipt(ctx, fakeIssue206, "extra", "needs-human-receipt"); !errors.Is(err, tracker.ErrLostRace) {
+		t.Errorf("AddWorkflowLabelWithReceipt on needs-human = %v, want ErrLostRace", err)
+	}
 	if err := p.Tombstone(ctx, fakeIssue206); err != nil {
 		t.Fatalf("Tombstone: %v", err)
 	}
@@ -424,7 +430,7 @@ func TestGitHubProjectMetadataPRAndGateWriteback(t *testing.T) {
 		t.Errorf("tombstone label missing")
 	}
 
-	if err := p.Close(ctx, fakeIssue206, "lambe@host-a", "gate passed; closing"); err != nil {
+	if err := p.Close(ctx, fakeIssue206, "", "gate passed; closing"); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 	state = readFakeState(t, statePath)
@@ -675,4 +681,72 @@ func defaultConfigInitFails(ctx context.Context, t *testing.T, wrapper string) e
 	// the fake returns the owner/project regardless of number, so the real
 	// assertion here is that the default tracker can be constructed and read.
 	return p.Init(ctx)
+}
+
+func TestGitHubProjectNeedsHumanReopenAndBoundedOutput(t *testing.T) {
+	t.Parallel()
+	statePath := fakeGHStateFile(t, fakeGHState{Items: []fakeGHItem{
+		{Repo: fakeLambeRepo, Number: 206, Title: "Reopenable", Body: "Task body.\n", Labels: []string{"backend"}, Status: "Todo"},
+		{Repo: fakeLambeRepo, Number: 208, Title: "Assigned", Body: "Taken by human.\n", Labels: []string{"backend"}, Assignees: []string{"alice"}, Status: "Todo"},
+	}})
+	wrapper := writeFakeGHWrapper(t, statePath)
+	p := newFakeGitHubProject(t, wrapper, "lambe@host-a")
+	ctx := t.Context()
+
+	// Assigned issues are not open+unassigned and must reject enqueue labels.
+	if err := p.AddWorkflowLabelWithReceipt(ctx, fakeLambeRepo+"#208", "extra", "assigned-receipt"); !errors.Is(err, tracker.ErrLostRace) {
+		t.Errorf("enqueue on assigned issue = %v, want ErrLostRace", err)
+	}
+
+	if _, err := p.Claim(ctx, fakeIssue206); err != nil {
+		t.Fatalf("Claim: %v", err)
+	}
+	hugeOutput := "line\x00" + strings.Repeat("x", 40_000)
+	if err := p.NeedsHuman(ctx, fakeIssue206, "review cap", hugeOutput); err != nil {
+		t.Fatalf("NeedsHuman huge output: %v", err)
+	}
+	gotOut, err := p.Get(ctx, fakeIssue206, "lambe_last_gate_output")
+	if err != nil {
+		t.Fatalf("Get last gate output: %v", err)
+	}
+	if strings.ContainsRune(gotOut, 0) || len(gotOut) > 16<<10 {
+		t.Errorf("bounded output invalid: len=%d hasNul=%v", len(gotOut), strings.ContainsRune(gotOut, 0))
+	}
+	if owner, err := p.Get(ctx, fakeIssue206, "lambe_owner"); err != nil || owner != "" {
+		t.Errorf("owner after NeedsHuman = %q, %v; want empty", owner, err)
+	}
+
+	// Simulate a human reopening the issue on Project #5: remove lambe:needs-human
+	// label and move Status back to Todo.
+	state := readFakeState(t, statePath)
+	for i := range state.Items {
+		if state.Items[i].Repo == fakeLambeRepo && state.Items[i].Number == 206 {
+			state.Items[i].Status = "Todo"
+			filtered := state.Items[i].Labels[:0]
+			for _, l := range state.Items[i].Labels {
+				if l != "lambe:needs-human" {
+					filtered = append(filtered, l)
+				}
+			}
+			state.Items[i].Labels = filtered
+		}
+	}
+	if err := saveFakeState(statePath, &state); err != nil {
+		t.Fatalf("saveFakeState: %v", err)
+	}
+
+	if st, err := p.IssueStatus(ctx, fakeIssue206); err != nil || st != tracker.StatusOpen {
+		t.Fatalf("reopened IssueStatus = %q, %v; want open", st, err)
+	}
+	ready, err := p.Dispatchable(ctx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusReady}})
+	if err != nil || len(ready) != 1 || ready[0].ID != fakeIssue206 {
+		t.Fatalf("reopened Dispatchable = %v, %v", dispIDs(ready), err)
+	}
+	claimed, err := p.Claim(ctx, fakeIssue206)
+	if err != nil || claimed.Assignee != "lambe@host-a" {
+		t.Fatalf("Claim after reopen = %+v, %v", claimed, err)
+	}
+	if reason, err := p.Get(ctx, fakeIssue206, "lambe_needs_human_reason"); err != nil || reason != "" {
+		t.Errorf("stale needs_human_reason after reopen claim = %q, %v", reason, err)
+	}
 }
