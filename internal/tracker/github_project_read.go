@@ -475,9 +475,15 @@ func (p *GitHubProject) FetchIssuesByIDs(ctx context.Context, ids []string) ([]S
 }
 
 func symphonyIssueFromIssue(issue Issue) SymphonyIssue {
-	labels := issue.Labels
-	if labels == nil {
-		labels = []string{}
+	labels := make([]string, 0, len(issue.Labels))
+	seen := make(map[string]bool, len(issue.Labels))
+	for _, raw := range issue.Labels {
+		label := strings.ToLower(strings.TrimSpace(raw))
+		if label == "" || seen[label] {
+			continue
+		}
+		seen[label] = true
+		labels = append(labels, label)
 	}
 	s := SymphonyIssue{
 		ID:           issue.ID,
