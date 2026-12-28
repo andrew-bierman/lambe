@@ -84,10 +84,11 @@ type GitHubProjectConfig struct {
 // GitHubProject is a tracker.Tracker backed by GitHub Issues and Projects v2.
 // All reads and writes go through the gh CLI; no local database is used.
 type GitHubProject struct {
-	cfg  GitHubProjectConfig
-	bin  string
-	mu   sync.Mutex
-	meta projectMeta
+	cfg      GitHubProjectConfig
+	bin      string
+	mu       sync.Mutex
+	meta     projectMeta
+	writeGen uint64
 }
 
 type projectMeta struct {
@@ -395,22 +396,42 @@ const ghProjectQuery = `query($owner: String!, $number: Int!, $statusField: Stri
   }
 }`
 
-func (p *GitHubProject) readItemsLocked(ctx context.Context) ([]projectItem, error) {
+func (p *GitHubProject) invalidateSnapshotLocked() {
+	p.writeGen++
+}
+
+func (p *GitHubProject) readItemsFreshLocked(ctx context.Context) ([]projectItem, error) {
 	items, meta, err := p.readGraphQL(ctx)
 	if err == nil {
 		p.meta = meta
+		if snap := snapshotFromContext(ctx); snap != nil {
+			snap.set(p, p.writeGen, items, meta)
+		}
 		return items, nil
 	}
 	gqlErr := err
 	items, meta, fallbackErr := p.readItemListFallback(ctx)
 	if fallbackErr == nil {
 		p.meta = meta
+		if snap := snapshotFromContext(ctx); snap != nil {
+			snap.set(p, p.writeGen, items, meta)
+		}
 		return items, nil
 	}
 	return nil, fmt.Errorf("github project read failed: %w", errors.Join(
 		fmt.Errorf("graphql: %w", gqlErr),
 		fmt.Errorf("item-list: %w", fallbackErr),
 	))
+}
+
+func (p *GitHubProject) readItemsCachedLocked(ctx context.Context) ([]projectItem, error) {
+	if snap := snapshotFromContext(ctx); snap != nil {
+		if items, meta, ok := snap.get(p, p.writeGen); ok {
+			p.meta = meta
+			return items, nil
+		}
+	}
+	return p.readItemsFreshLocked(ctx)
 }
 
 func (p *GitHubProject) readGraphQL(ctx context.Context) ([]projectItem, projectMeta, error) {

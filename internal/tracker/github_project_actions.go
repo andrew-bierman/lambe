@@ -11,11 +11,26 @@ import (
 	"time"
 )
 
-func (p *GitHubProject) loadItemLocked(ctx context.Context, id string) (*projectItem, error) {
+func (p *GitHubProject) loadItemFreshLocked(ctx context.Context, id string) (*projectItem, error) {
 	if err := p.validateTaskID(id); err != nil {
 		return nil, err
 	}
-	items, err := p.readItemsLocked(ctx)
+	items, err := p.readItemsFreshLocked(ctx)
+	if err != nil {
+		return nil, err
+	}
+	item := p.findItem(items, id)
+	if item == nil {
+		return nil, fmt.Errorf("github project tracker: issue %s not found", id)
+	}
+	return item, nil
+}
+
+func (p *GitHubProject) loadItemCachedLocked(ctx context.Context, id string) (*projectItem, error) {
+	if err := p.validateTaskID(id); err != nil {
+		return nil, err
+	}
+	items, err := p.readItemsCachedLocked(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -34,7 +49,7 @@ func actorMatches(owner, actor string) bool {
 func (p *GitHubProject) Claim(ctx context.Context, id string) (Issue, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	item, err := p.loadItemLocked(ctx, id)
+	item, err := p.loadItemFreshLocked(ctx, id)
 	if err != nil {
 		return Issue{}, err
 	}
@@ -84,7 +99,7 @@ func (p *GitHubProject) claimedIssue(item projectItem) Issue {
 func (p *GitHubProject) Release(ctx context.Context, id string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	item, err := p.loadItemLocked(ctx, id)
+	item, err := p.loadItemFreshLocked(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -117,7 +132,7 @@ func (p *GitHubProject) Release(ctx context.Context, id string) error {
 func (p *GitHubProject) Heartbeat(ctx context.Context, id string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	item, err := p.loadItemLocked(ctx, id)
+	item, err := p.loadItemFreshLocked(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -138,7 +153,7 @@ func (p *GitHubProject) Heartbeat(ctx context.Context, id string) error {
 func (p *GitHubProject) Reclaim(ctx context.Context, olderThan time.Duration, ids []string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	items, err := p.readItemsLocked(ctx)
+	items, err := p.readItemsFreshLocked(ctx)
 	if err != nil {
 		return err
 	}
@@ -196,7 +211,7 @@ func (p *GitHubProject) Reclaim(ctx context.Context, olderThan time.Duration, id
 func (p *GitHubProject) Defer(ctx context.Context, id string, until time.Time, reason string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	item, err := p.loadItemLocked(ctx, id)
+	item, err := p.loadItemFreshLocked(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -244,7 +259,7 @@ func (p *GitHubProject) EnsureIssue(ctx context.Context, key string, spec IssueS
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	items, err := p.readItemsLocked(ctx)
+	items, err := p.readItemsFreshLocked(ctx)
 	if err != nil {
 		return Issue{}, err
 	}
@@ -325,7 +340,7 @@ func (p *GitHubProject) CreateTask(ctx context.Context, title string, labels []s
 		CreatedAt: timeNow(),
 		UpdatedAt: timeNow(),
 	}
-	if items, readErr := p.readItemsLocked(ctx); readErr == nil {
+	if items, readErr := p.readItemsFreshLocked(ctx); readErr == nil {
 		if existing := p.findItem(items, fmt.Sprintf("%s#%d", repo, num)); existing != nil {
 			item = *existing
 		}
@@ -341,7 +356,7 @@ func (p *GitHubProject) CreateTask(ctx context.Context, title string, labels []s
 func (p *GitHubProject) Comment(ctx context.Context, issue, body string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	item, err := p.loadItemLocked(ctx, issue)
+	item, err := p.loadItemFreshLocked(ctx, issue)
 	if err != nil {
 		return err
 	}
@@ -367,7 +382,7 @@ func (p *GitHubProject) Comment(ctx context.Context, issue, body string) error {
 func (p *GitHubProject) Close(ctx context.Context, issue, assignee, reason string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	item, err := p.loadItemLocked(ctx, issue)
+	item, err := p.loadItemFreshLocked(ctx, issue)
 	if err != nil {
 		return err
 	}
@@ -409,7 +424,7 @@ func (p *GitHubProject) Close(ctx context.Context, issue, assignee, reason strin
 func (p *GitHubProject) NeedsHuman(ctx context.Context, issue, reason, output string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	item, err := p.loadItemLocked(ctx, issue)
+	item, err := p.loadItemFreshLocked(ctx, issue)
 	if err != nil {
 		return err
 	}
@@ -451,7 +466,7 @@ func (p *GitHubProject) NeedsHuman(ctx context.Context, issue, reason, output st
 func (p *GitHubProject) Tombstone(ctx context.Context, issue string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	item, err := p.loadItemLocked(ctx, issue)
+	item, err := p.loadItemFreshLocked(ctx, issue)
 	if err != nil {
 		return err
 	}
@@ -468,7 +483,7 @@ func (p *GitHubProject) Tombstone(ctx context.Context, issue string) error {
 func (p *GitHubProject) IsTombstoned(ctx context.Context, issue string) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	item, err := p.loadItemLocked(ctx, issue)
+	item, err := p.loadItemCachedLocked(ctx, issue)
 	if err != nil {
 		return false, err
 	}
@@ -479,7 +494,7 @@ func (p *GitHubProject) IsTombstoned(ctx context.Context, issue string) (bool, e
 func (p *GitHubProject) IssueStatus(ctx context.Context, issue string) (Status, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	item, err := p.loadItemLocked(ctx, issue)
+	item, err := p.loadItemCachedLocked(ctx, issue)
 	if err != nil {
 		return StatusUnknown, err
 	}
@@ -490,7 +505,7 @@ func (p *GitHubProject) IssueStatus(ctx context.Context, issue string) (Status, 
 func (p *GitHubProject) Get(ctx context.Context, issue, key string) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	item, err := p.loadItemLocked(ctx, issue)
+	item, err := p.loadItemCachedLocked(ctx, issue)
 	if err != nil {
 		return "", err
 	}
@@ -501,7 +516,7 @@ func (p *GitHubProject) Get(ctx context.Context, issue, key string) (string, err
 func (p *GitHubProject) Put(ctx context.Context, issue, key, value string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	item, err := p.loadItemLocked(ctx, issue)
+	item, err := p.loadItemFreshLocked(ctx, issue)
 	if err != nil {
 		return err
 	}

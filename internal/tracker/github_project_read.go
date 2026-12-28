@@ -277,7 +277,7 @@ func (p *GitHubProject) Capabilities(context.Context) (Capabilities, error) {
 func (p *GitHubProject) Init(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	_, err := p.readItemsLocked(ctx)
+	_, err := p.readItemsFreshLocked(ctx)
 	return err
 }
 
@@ -291,7 +291,7 @@ func (p *GitHubProject) Dispatchable(ctx context.Context, q DispatchQuery) ([]Is
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	items, err := p.readItemsLocked(ctx)
+	items, err := p.readItemsCachedLocked(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -402,7 +402,7 @@ func (p *GitHubProject) matchesStatuses(item projectItem, statuses []Status) boo
 func (p *GitHubProject) Readiness(ctx context.Context, labels, anyLabels []string) ([]ReadinessRow, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	items, err := p.readItemsLocked(ctx)
+	items, err := p.readItemsCachedLocked(ctx)
 	if err != nil {
 		return nil, err
 	}

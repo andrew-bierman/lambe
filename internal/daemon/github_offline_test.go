@@ -13,6 +13,7 @@ import (
 	"github.com/andrew-bierman/lambe/internal/daemon"
 	"github.com/andrew-bierman/lambe/internal/httpstate"
 	"github.com/andrew-bierman/lambe/internal/ops"
+	"github.com/andrew-bierman/lambe/internal/tracker"
 )
 
 // writeOfflineFakeGH installs a gh CLI that fails GraphQL and serves a fixed
@@ -50,7 +51,9 @@ func writeOfflineFakeGH(t *testing.T) string {
 	if err := os.WriteFile(itemsPath, encoded, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	logPath := filepath.Join(dir, "gh-calls.log")
 	script := fmt.Sprintf(`#!/bin/sh
+echo "$1 $2" >> '%s'
 case "$1 $2" in
   "api graphql") echo "no graphql in offline test" >&2; exit 1 ;;
   "project item-list") cat '%s' ;;
@@ -58,7 +61,7 @@ case "$1 $2" in
   "project item-edit"|"project item-add"|"issue edit"|"issue comment"|"issue close"|"issue create") exit 0 ;;
   *) echo "unexpected fake gh: $*" >&2; exit 2 ;;
 esac
-`, itemsPath)
+`, logPath, itemsPath)
 	gh := filepath.Join(dir, "gh")
 	if err := os.WriteFile(gh, []byte(script), 0o700); err != nil { // #nosec G306 -- private test fixture executable
 		t.Fatal(err)
@@ -132,5 +135,68 @@ func TestGitHubProjectOfflineStatusClaimsReleaseAndEnqueue(t *testing.T) {
 	}
 	if !out.Response.Applied || !out.Response.WouldAddLabel || out.Plan.Workflow.Label != "route:docs" {
 		t.Errorf("enqueue outcome = %+v (plan %+v)", out.Response, out.Plan)
+	}
+}
+
+func countLogLines(t *testing.T, path, want string) int {
+	t.Helper()
+	b, err := os.ReadFile(path) // #nosec G304 -- temp test log file
+	if err != nil {
+		t.Fatalf("read gh call log: %v", err)
+	}
+	n := 0
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		if strings.TrimSpace(line) == want {
+			n++
+		}
+	}
+	return n
+}
+
+func TestGitHubProjectStatusAndBuildReportSingleBoardRead(t *testing.T) {
+	dir := writeOfflineFakeGH(t)
+	logPath := filepath.Join(dir, "gh-calls.log")
+	t.Setenv("HOME", t.TempDir())
+	repoDir := t.TempDir()
+	cfg := &config.Config{
+		Trackers: []config.Tracker{{
+			Name: "hq", Type: "github-project", Path: repoDir,
+			Owner: "andrew-bierman", ProjectNumber: 5, Repo: "andrew-bierman/lambe",
+			StatusField: "Status", StatusTodo: "Todo", StatusInProgress: "In progress",
+			StatusInReview: "In review", StatusNeedsHuman: "Needs Human", StatusDone: "Done",
+		}},
+	}
+
+	// daemon.Status runs ListAttempts + 3 Dispatchable filters + orphan check,
+	// all of which must share one board read via tracker.WithReadSnapshot.
+	var status strings.Builder
+	if err := daemon.Status(&status, cfg, "host"); err != nil {
+		t.Fatalf("daemon.Status: %v", err)
+	}
+	if !strings.Contains(status.String(), "andrew-bierman/lambe#207") {
+		t.Fatalf("status output missing active claim:\n%s", status.String())
+	}
+	if got := countLogLines(t, logPath, "project item-list"); got != 1 {
+		t.Fatalf("daemon.Status item-list board reads = %d, want 1", got)
+	}
+
+	// daemon.BuildReport runs ListAttempts + 3 Dispatchable filters + QueueReadiness,
+	// and must also perform exactly one board read.
+	tr, err := tracker.NewGitHubProject(tracker.GitHubProjectConfig{
+		Owner: "andrew-bierman", ProjectNumber: 5, Repo: "andrew-bierman/lambe",
+		Actor: "lambe@host",
+	})
+	if err != nil {
+		t.Fatalf("NewGitHubProject: %v", err)
+	}
+	rep, err := daemon.BuildReport(context.Background(), tr, nil, nil)
+	if err != nil {
+		t.Fatalf("daemon.BuildReport: %v", err)
+	}
+	if len(rep.Active) != 1 || len(rep.Queue) != 1 {
+		t.Fatalf("BuildReport active=%d queue=%d, want 1/1", len(rep.Active), len(rep.Queue))
+	}
+	if got := countLogLines(t, logPath, "project item-list"); got != 2 {
+		t.Fatalf("cumulative item-list board reads after Status+BuildReport = %d, want 2 (1 each)", got)
 	}
 }

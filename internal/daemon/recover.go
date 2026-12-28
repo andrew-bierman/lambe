@@ -205,6 +205,7 @@ type TrackerOrphans struct {
 
 // Orphans implements OrphanSource.
 func (t TrackerOrphans) Orphans(ctx context.Context) ([]Orphan, error) {
+	ctx = tracker.WithReadSnapshot(ctx)
 	log := t.Log
 	if log == nil {
 		log = slog.Default()
