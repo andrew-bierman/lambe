@@ -68,6 +68,9 @@ type Options struct {
 	// Overrides supplies the run-setting layers above WORKFLOW.md; nil means
 	// none. It is re-read before every cycle.
 	Overrides *overrides.Set
+	// QuotaCollector overrides the host read-only cswap/ccusage telemetry
+	// collector served by GET /api/v1/quota; nil uses the default cached collector.
+	QuotaCollector *HostQuotaCollector
 	// mux is set when a Mux drives this daemon as one of its stores. The Mux
 	// then owns signals, tick scheduling, the state listener, and the shared
 	// limits; everything else stays private to the store.
@@ -155,6 +158,8 @@ type Daemon struct {
 	// tickCount counts completed non-immediate cycles and drives the
 	// report-cache refresh cadence.
 	tickCount atomic.Int64
+	// quota serves read-only cached host cswap + optional offline ccusage spend.
+	quota *HostQuotaCollector
 	// unpushed records that the last hub push failed, so the next cycle
 	// pushes again even if it writes nothing. cycleMu guards it.
 	unpushed bool
@@ -226,6 +231,7 @@ func (d *Daemon) stateSourceAdapter() *StateSourceAdapter {
 	src.releaseClaimFn = d.releaseClaim
 	src.spawnRunFn = d.spawnRunHTTP
 	src.cancelRunFn = d.cancelRunHTTP
+	src.quotaFn = d.quotaSummary
 	src.Identify(d.opts.Machine, d.opts.Version, d.opts.ConfigPath)
 	src.SetActor(d.opts.Actor)
 	src.SetStallAfter(func() time.Duration { return d.config().Supervisor.StallAfter })
@@ -263,10 +269,21 @@ func New(opts Options) (*Daemon, error) {
 		return nil, err
 	}
 
+	quota := opts.QuotaCollector
+	if quota == nil {
+		quota = NewHostQuotaCollector(HostQuotaOptions{})
+	}
 	runCtx, cancel := context.WithCancel(context.Background())
-	d := &Daemon{opts: opts, asm: asm, log: log, runCtx: runCtx, cancel: cancel}
+	d := &Daemon{opts: opts, asm: asm, log: log, runCtx: runCtx, cancel: cancel, quota: quota}
 	d.cfg.Store(opts.Config)
 	return d, nil
+}
+
+func (d *Daemon) quotaSummary(ctx context.Context, req httpstate.QuotaRequest) (httpstate.QuotaSummary, error) {
+	if d.quota == nil {
+		return httpstate.QuotaSummary{}, httpstate.ErrQuotaUnavailable
+	}
+	return d.quota.Read(ctx, req)
 }
 
 // assemble runs the Wire hook and fills every seam it left unset.
