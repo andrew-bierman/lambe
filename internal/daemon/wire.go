@@ -103,6 +103,13 @@ func DefaultWire(cfg *config.Config, bdBin, actor string) func(*Assembly) error 
 		}
 		gates := gate.NewRunner(primary.FormulasDir(), hub, esc, actor, log)
 		gates.CheckTimeout = gateCheckTimeout(cfg)
+		gates.ReviewBuilder = func(req symphony.GateRequest) symphony.HarnessChoice {
+			name := cfg.HarnessFor(req.Issue.Labels)
+			if name == "" {
+				name = "pi"
+			}
+			return symphony.HarnessChoice{Name: name}
+		}
 		asm.Gates = gates
 
 		name := "pi"
@@ -876,6 +883,15 @@ func (r *harnessRunner) harnessFor(req symphony.TurnRequest) (string, *config.Co
 		one.Supervisor.ProbeWindow = cmp.Or(run.ProbeWindow, one.Supervisor.ProbeWindow)
 	}
 	return name, &one
+}
+
+// DefaultHarness implements symphony.AgentHarnessResolver: when a workflow
+// pins no failover chain, the daemon still runs its configured harness (or
+// the issue label's named workflow harness), so review gates can prove the
+// reviewer differs from the actual builder.
+func (r *harnessRunner) DefaultHarness(issue tracker.Issue) symphony.HarnessChoice {
+	name, _ := r.configuredHarness(symphony.TurnRequest{Issue: issue})
+	return symphony.HarnessChoice{Name: name}
 }
 
 // configuredHarness is a named workflow's harness when the issue carries that

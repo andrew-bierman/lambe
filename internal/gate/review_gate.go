@@ -247,9 +247,9 @@ func splitReviewCommand(raw string) ([]string, error) {
 // verdict shape. Review failures are red verdicts; reviewer configuration,
 // self-review, contract and structured-output errors are infrastructure
 // errors so they never consume a review cycle.
-func (r *Runner) evaluateReviewGate(ctx context.Context, cfg Config, req symphony.GateRequest) (symphony.GateVerdict, string, bool, error) {
+func (r *Runner) evaluateReviewGate(ctx context.Context, cfg Config, req symphony.GateRequest) (symphony.GateVerdict, string, bool, bool, error) {
 	if req.Host != symphony.LocalHost {
-		return symphony.GateErr, "review gates run on the worker host", true, nil
+		return symphony.GateErr, "review gates run on the worker host", true, false, nil
 	}
 	builder := cfg.Builder
 	switch {
@@ -278,16 +278,16 @@ func (r *Runner) evaluateReviewGate(ctx context.Context, cfg Config, req symphon
 		Output:       req.Output,
 	})
 	if err != nil {
-		return symphony.GateErr, "review: " + err.Error(), true, nil
+		return symphony.GateErr, "review: " + err.Error(), true, false, nil
 	}
 	if outcome.Passed() {
 		out := strings.TrimSpace(outcome.Result.Summary)
 		if out == "" {
 			out = "review passed"
 		}
-		return symphony.GateGreen, out, false, nil
+		return symphony.GateGreen, out, false, false, nil
 	}
-	return symphony.GateRed, outcome.Result.FindingsText(), false, nil
+	return symphony.GateRed, outcome.Result.FindingsText(), false, outcome.Escalated, nil
 }
 
 // EncodeReviewFindings renders structured findings as the JSON stored in

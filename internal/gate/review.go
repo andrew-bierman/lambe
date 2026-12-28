@@ -268,9 +268,8 @@ func validateReview(c Config) error {
 	if !IsKnownReviewer(c.Reviewer.Name) {
 		return fmt.Errorf("review gate: unknown reviewer harness %q (want one of %s)", c.Reviewer.Name, strings.Join(knownReviewerHarnesses, ", "))
 	}
-	if c.Builder.Name != "" &&
-		strings.EqualFold(c.Reviewer.Name, c.Builder.Name) &&
-		strings.EqualFold(c.Reviewer.Model, c.Builder.Model) {
+	if c.Builder.Name != "" && strings.EqualFold(c.Reviewer.Name, c.Builder.Name) &&
+		(c.Reviewer.Model == "" || c.Builder.Model == "" || strings.EqualFold(c.Reviewer.Model, c.Builder.Model)) {
 		return fmt.Errorf("review gate: reviewer %q matches builder %q: self-review is not allowed", c.Reviewer, c.Builder)
 	}
 	if c.Edits {

@@ -542,6 +542,7 @@ func (p *stagePass) judge(ctx context.Context, stage Stage, log *slog.Logger) st
 	if builder.Name == "" && builder.Model == "" {
 		builder = s.failover.Active
 	}
+	builder = gateBuilderFor(l.Runner, s.issue, builder)
 	req := GateRequest{
 		Issue: s.issue, Attempt: s.attempt, Host: s.host, Workspace: p.workspace, Revision: s.wf.Revision,
 		GateSpec: stage.GateSpec, Output: p.get(id).Output, Builder: builder, Stage: id, CheckTimeout: stage.GateCheckTimeout,

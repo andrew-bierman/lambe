@@ -386,9 +386,9 @@ func (r *Runner) Evaluate(ctx context.Context, req symphony.GateRequest) (sympho
 
 	verdict := symphony.GateGreen
 	var output, errOutput string
-	var infra, anyRed bool
+	var infra, anyRed, reviewEscalated bool
 	for _, spec := range specs {
-		v, out, isInfra, err := r.evaluateSpec(ctx, spec.Config, req)
+		v, out, isInfra, parked, err := r.evaluateSpec(ctx, spec.Config, req)
 		if errors.Is(err, remote.ErrUnreachable) {
 			return symphony.GateOutcome{Verdict: symphony.GateErr, Output: out}, fmt.Errorf("gate on host %s: %w", req.Host, err)
 		}
@@ -405,6 +405,7 @@ func (r *Runner) Evaluate(ctx context.Context, req symphony.GateRequest) (sympho
 		}
 		if v == symphony.GateRed {
 			anyRed = true
+			reviewEscalated = reviewEscalated || parked
 			if output == "" {
 				output = out
 			}
@@ -414,7 +415,7 @@ func (r *Runner) Evaluate(ctx context.Context, req symphony.GateRequest) (sympho
 		return r.settleErr(ctx, req, errOutput, infra)
 	}
 	if anyRed {
-		return r.settleRed(ctx, req, output)
+		return r.settleRed(ctx, req, output, reviewEscalated)
 	}
 	if req.Stage != "" {
 		return symphony.GateOutcome{Verdict: symphony.GateGreen, Output: output}, nil
@@ -422,11 +423,12 @@ func (r *Runner) Evaluate(ctx context.Context, req symphony.GateRequest) (sympho
 	return r.settleGreen(ctx, req, output)
 }
 
-// evaluateSpec runs one gate config and returns its verdict, output, and
-// whether a GateErr verdict was an infra failure (as opposed to a pending
-// external condition). The error is the shell command's, when it could not
-// be judged.
-func (r *Runner) evaluateSpec(ctx context.Context, cfg Config, req symphony.GateRequest) (symphony.GateVerdict, string, bool, error) {
+// evaluateSpec runs one gate config and returns its verdict, output, whether
+// a GateErr verdict was an infra failure (as opposed to a pending external
+// condition), and whether a red verdict already parked the issue in
+// needs-human (the review cycle cap). The error is the shell command's, when
+// it could not be judged.
+func (r *Runner) evaluateSpec(ctx context.Context, cfg Config, req symphony.GateRequest) (symphony.GateVerdict, string, bool, bool, error) {
 	bound := cmp.Or(max(req.CheckTimeout, 0), r.CheckTimeout)
 	if bound <= 0 {
 		bound = tracker.DefaultCommandTimeout
@@ -437,18 +439,18 @@ func (r *Runner) evaluateSpec(ctx context.Context, cfg Config, req symphony.Gate
 	if cfg.Kind == KindShell {
 		out, err := r.runShell(ctx, cfg.Command, req, bound)
 		if err == nil {
-			return symphony.GateGreen, trimSpace(out), false, nil
+			return symphony.GateGreen, trimSpace(out), false, false, nil
 		}
 		var exit *ExitFailure
 		if errors.As(err, &exit) {
-			return symphony.GateRed, boundOutput(trimSpace(exit.Output)), false, nil
+			return symphony.GateRed, boundOutput(trimSpace(exit.Output)), false, false, nil
 		}
-		return symphony.GateErr, err.Error(), true, err
+		return symphony.GateErr, err.Error(), true, false, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 	verdict, out, infra := r.evaluateGH(ctx, req.Workspace, cfg)
-	return verdict, out, infra, nil
+	return verdict, out, infra, false, nil
 }
 
 // runShell runs a shell gate where the workspace is.
@@ -574,7 +576,7 @@ func (r *Runner) settleGreen(ctx context.Context, req symphony.GateRequest, outp
 // the next attempt's reconstructed context explains it, and escalates to
 // needs-human at the attempt cap. The red verdict itself consumes the
 // attempt budget in the caller.
-func (r *Runner) settleRed(ctx context.Context, req symphony.GateRequest, output string) (symphony.GateOutcome, error) {
+func (r *Runner) settleRed(ctx context.Context, req symphony.GateRequest, output string, reviewEscalated bool) (symphony.GateOutcome, error) {
 	id := req.Issue.ID
 	if err := r.Esc.ResetCounters(ctx, id); err != nil {
 		r.Log.Warn("counter reset failed", "issue", id, "error", err)
@@ -584,7 +586,7 @@ func (r *Runner) settleRed(ctx context.Context, req symphony.GateRequest, output
 	if req.AttemptCap > 0 {
 		attemptCap, reached = req.AttemptCap, req.Attempt >= req.AttemptCap
 	}
-	if reached {
+	if reached && !reviewEscalated {
 		r.Log.Error("attempt cap reached, escalating to needs-human", "issue", id, "attempt", req.Attempt)
 		if err := r.Hub.NeedsHuman(ctx, id, fmt.Sprintf("attempt cap %d reached with the gate still red%s", attemptCap, atStage(req)), output); err != nil {
 			r.Log.Error("needs-human transition failed", "issue", id, "error", err)

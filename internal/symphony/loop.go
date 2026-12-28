@@ -53,6 +53,16 @@ type CompletionFinalizer interface {
 	FinalizeCompletion(ctx context.Context, issueID string) error
 }
 
+// AgentHarnessResolver is an optional AgentRunner seam for runners that
+// resolve an issue's harness outside the workflow failover chain, such as a
+// daemon's configured default harness. The loop uses it to populate
+// GateRequest.Builder when no failover choice is active.
+type AgentHarnessResolver interface {
+	// DefaultHarness reports the harness the runner would use for issue when
+	// the turn request names none.
+	DefaultHarness(issue tracker.Issue) HarnessChoice
+}
+
 // TurnRequest is one turn of an attempt.
 type TurnRequest struct {
 	// RecordThread saves the backend conversation and originating harness before prompting.
@@ -1672,6 +1682,22 @@ func (w *worker) enqueue(s *session, kind RetryKind, delay time.Duration, reason
 // closeRunnerSession releases the runner's per-session resources (agent
 // processes) when the runner implements the optional SessionCloser seam.
 // It is a no-op for runners that hold nothing per session.
+// gateBuilderFor resolves the harness/model that produced an attempt's output
+// for GateRequest.Builder. A workflow's active failover choice wins; when no
+// chain is pinned, the runner's configured default (if it exposes one) is the
+// builder identity review gates must prove are distinct from the reviewer.
+func gateBuilderFor(runner AgentRunner, issue tracker.Issue, active HarnessChoice) HarnessChoice {
+	if active.Name != "" || active.Model != "" {
+		return active
+	}
+	if resolver, ok := runner.(AgentHarnessResolver); ok {
+		if choice := resolver.DefaultHarness(issue); choice.Name != "" || choice.Model != "" {
+			return choice
+		}
+	}
+	return active
+}
+
 // evaluateGate judges a settled attempt's output and routes the verdict:
 // green terminates, red retries with the gate output as guidance, and a
 // gate error schedules a gate-only re-evaluation on the SAME settled
@@ -1695,7 +1721,7 @@ func (w *worker) evaluateGate(ctx context.Context, s *session, output string, lo
 		Revision:  s.wf.Revision,
 		GateSpec:  s.wf.GateSpec,
 		Output:    output,
-		Builder:   s.failover.Active,
+		Builder:   gateBuilderFor(l.Runner, s.issue, s.failover.Active),
 		LastTry:   s.gateErrors+1 >= gateEscalationThreshold,
 	}
 	if run := s.wf.Run; run != nil {

@@ -348,9 +348,12 @@ gates:
 Inline tables (`reviewer: {harness: claude, model: opus}`) and split keys
 (`reviewer_harness`, `reviewer_model`, `builder_harness`, `builder_model`) are
 also accepted. `builder` may be omitted when the runner supplies the attempt's
-harness; when both are set and the reviewer matches the builder, parsing fails
-as self-review. Reviewer harnesses without built-in read-only command
-resolution (`codex`, `claude`, `ce-code-review`) are rejected at parse time.
+harness: the loop passes the active failover choice or the runner's configured
+default harness, and a custom runner can implement `symphony.AgentHarnessResolver`
+or set `gate.Runner.ReviewBuilder`. When both are set and the reviewer matches
+the builder, parsing fails as self-review. Reviewer harnesses without built-in
+read-only command resolution (`codex`, `claude`, `ce-code-review`) are rejected
+at parse time.
 
 The reviewer executes a separate session against the HEAD-pinned copies of
 `contract_files` (repository-relative paths; defaults `REVIEW.md` and

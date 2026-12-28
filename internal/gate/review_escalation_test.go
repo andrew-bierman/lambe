@@ -481,3 +481,52 @@ func TestReviewGateThroughRunnerUsesRequestBuilderWithoutConfigBuilder(t *testin
 		t.Errorf("MetaReviewCycles = %q, want 3", raw)
 	}
 }
+
+func TestReviewGateEscalationSkipsDuplicateAttemptCapNeedsHuman(t *testing.T) {
+	repo := reviewEscalationRepo(t)
+	hub, kv := newFakeHub(), newMemKV()
+	execFn, calls := reviewingExec(t, []string{reviewFailJSON})
+	r := newTestRunner(t, t.TempDir(), hub, kv, nil, nil)
+	r.Review = gate.ReviewRunner{Exec: execFn}
+
+	cfg := reviewGateConfig()
+	cfg.MaxCycles = 2
+	specData, err := json.Marshal([]gate.Spec{{
+		Name: "review", Path: "/formulas/review.formula.toml", Revision: "rev-1", Config: cfg,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := symphony.GateRequest{
+		Issue:      testIssue(),
+		Attempt:    1,
+		Workspace:  repo,
+		Output:     "builder claims done",
+		GateSpec:   specData,
+		AttemptCap: 2,
+	}
+	ctx := context.Background()
+	for cycle := 1; cycle <= 2; cycle++ {
+		req.Attempt = cycle
+		outcome, err := r.Evaluate(ctx, req)
+		if err != nil {
+			t.Fatalf("attempt %d: %v", cycle, err)
+		}
+		if outcome.Verdict != symphony.GateRed {
+			t.Fatalf("attempt %d verdict = %d, want red", cycle, outcome.Verdict)
+		}
+	}
+	if len(*calls) != 2 {
+		t.Errorf("reviewer invocations = %d, want 2", len(*calls))
+	}
+	if len(hub.needHuman) != 1 {
+		t.Fatalf("needs-human calls = %+v, want exactly 1", hub.needHuman)
+	}
+	if !strings.Contains(hub.needHuman[0].reason, "review failed 2 consecutive cycles") ||
+		strings.Contains(hub.needHuman[0].reason, "attempt cap") {
+		t.Errorf("needs-human reason = %q, want only the review-cycle escalation", hub.needHuman[0].reason)
+	}
+	if raw, _ := kv.Get(ctx, testIssue().ID, gate.MetaReviewCycles); raw != "2" {
+		t.Errorf("MetaReviewCycles = %q, want 2", raw)
+	}
+}

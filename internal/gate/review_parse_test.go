@@ -149,6 +149,8 @@ func TestParseReviewGateValidation(t *testing.T) {
 		{"unsupported reviewer harness", "type = \"review\"\nreviewer = \"pi\"", "unknown reviewer harness"},
 		{"self review", "type = \"review\"\nreviewer = \"claude/opus\"\nbuilder = \"claude/opus\"", "self-review is not allowed"},
 		{"self review implicit model", "type = \"review\"\nreviewer = \"claude\"\nbuilder = \"claude\"", "self-review is not allowed"},
+		{"self review builder model missing", "type = \"review\"\nreviewer = \"claude/opus\"\nbuilder = \"claude\"", "self-review is not allowed"},
+		{"self review reviewer model missing", "type = \"review\"\nreviewer = \"claude\"\nbuilder = \"claude/opus\"", "self-review is not allowed"},
 		{"edits true", "type = \"review\"\nreviewer = \"claude\"\nedits = true", "edits must be false"},
 		{"invalid edits type", "type = \"review\"\nreviewer = \"claude\"\nedits = \"no\"", "edits must be false"},
 		{"max cycles zero", "type = \"review\"\nreviewer = \"claude\"\nmax_cycles = 0", "max_cycles must be >= 1"},
@@ -168,6 +170,23 @@ func TestParseReviewGateValidation(t *testing.T) {
 				t.Fatalf("ParseSpecFile error = %v, want substring %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestParseReviewGateAllowsSameHarnessDifferentModels(t *testing.T) {
+	cfg, err := gate.ParseReviewGate(map[string]any{
+		"reviewer": "claude/opus",
+		"builder":  "claude/sonnet",
+	})
+	if err != nil {
+		t.Fatalf("ParseReviewGate: %v", err)
+	}
+	if cfg.Reviewer != (symphony.HarnessChoice{Name: "claude", Model: "opus"}) ||
+		cfg.Builder != (symphony.HarnessChoice{Name: "claude", Model: "sonnet"}) {
+		t.Errorf("identities = reviewer %+v builder %+v", cfg.Reviewer, cfg.Builder)
+	}
+	if err := gate.CheckCrossModel(cfg.Reviewer.Name, cfg.Reviewer.Model, cfg.Builder.Name, cfg.Builder.Model); err != nil {
+		t.Errorf("CheckCrossModel rejected a parser-accepted identity: %v", err)
 	}
 }
 
