@@ -22,19 +22,14 @@ const reviewPassJSON = `{"verdict":"pass","summary":"looks good"}`
 // reviewGitEnv strips inherited repository-selection variables so fixture
 // repositories are never redirected into the operator's or harness's checkout.
 func reviewGitEnv() []string {
-	blocked := map[string]bool{
-		"GIT_DIR": true, "GIT_WORK_TREE": true, "GIT_INDEX_FILE": true,
-		"GIT_COMMON_DIR": true, "GIT_OBJECT_DIRECTORY": true,
-		"GIT_ALTERNATE_OBJECT_DIRECTORIES": true, "GIT_PREFIX": true,
-	}
-	out := make([]string, 0, len(os.Environ()))
+	out := make([]string, 0, len(os.Environ())+2)
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
-		if !blocked[key] {
+		if !strings.HasPrefix(key, "GIT_") {
 			out = append(out, entry)
 		}
 	}
-	return out
+	return append(out, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
 }
 
 func reviewTestGit(t *testing.T, dir string, args ...string) {
@@ -60,7 +55,7 @@ func reviewEscalationRepo(t *testing.T) string {
 		}
 	}
 	reviewTestGit(t, dir, "add", "-A")
-	reviewTestGit(t, dir, "-c", "user.name=Lambe Test", "-c", "user.email=lambe-test@example.com", "commit", "-q", "-m", "fixture: contracts")
+	reviewTestGit(t, dir, "-c", "user.name=Lambe Test", "-c", "user.email=lambe-test@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "fixture: contracts")
 	return dir
 }
 
@@ -75,7 +70,7 @@ func reviewGateConfig() gate.Config {
 func reviewingExec(t *testing.T, responses []string) (gate.ReviewExecFunc, *[]gate.ReviewExecResult) {
 	t.Helper()
 	var calls []gate.ReviewExecResult
-	fn := func(ctx context.Context, dir string, env []string, stdin string, argv []string) gate.ReviewExecResult {
+	fn := func(ctx context.Context, _ string, env []string, stdin string, argv []string) gate.ReviewExecResult {
 		if err := ctx.Err(); err != nil {
 			return gate.ReviewExecResult{Err: err}
 		}
@@ -257,7 +252,7 @@ func TestReviewGateUsesConfiguredReviewerCommand(t *testing.T) {
 	cfg := reviewGateConfig()
 	cfg.Command = `my-reviewer --flag "arg with spaces" 'single quoted'`
 	var gotArgv []string
-	execFn := func(ctx context.Context, _ string, _ []string, _ string, argv []string) gate.ReviewExecResult {
+	execFn := func(_ context.Context, _ string, _ []string, _ string, argv []string) gate.ReviewExecResult {
 		gotArgv = append([]string(nil), argv...)
 		return gate.ReviewExecResult{Stdout: reviewPassJSON}
 	}

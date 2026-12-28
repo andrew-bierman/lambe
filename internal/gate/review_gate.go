@@ -249,7 +249,7 @@ func splitReviewCommand(raw string) ([]string, error) {
 // verdict shape. Review failures are red verdicts; reviewer configuration,
 // self-review, contract and structured-output errors are infrastructure
 // errors so they never consume a review cycle.
-func (r *Runner) evaluateReviewGate(ctx context.Context, cfg Config, req symphony.GateRequest) (symphony.GateVerdict, string, bool, bool, error) {
+func (r *Runner) evaluateReviewGate(ctx context.Context, cfg Config, req symphony.GateRequest, timeout time.Duration) (symphony.GateVerdict, string, bool, bool, error) {
 	if req.Host != symphony.LocalHost {
 		return symphony.GateErr, "review gates run on the worker host", true, false, nil
 	}
@@ -278,6 +278,7 @@ func (r *Runner) evaluateReviewGate(ctx context.Context, cfg Config, req symphon
 		Builder:      builder.Name,
 		BuilderModel: builder.Model,
 		Output:       req.Output,
+		Timeout:      timeout,
 	})
 	if err != nil {
 		return symphony.GateErr, "review: " + err.Error(), true, false, nil

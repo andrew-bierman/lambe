@@ -429,12 +429,13 @@ func (r *Runner) Evaluate(ctx context.Context, req symphony.GateRequest) (sympho
 // needs-human (the review cycle cap). The error is the shell command's, when
 // it could not be judged.
 func (r *Runner) evaluateSpec(ctx context.Context, cfg Config, req symphony.GateRequest) (symphony.GateVerdict, string, bool, bool, error) {
-	bound := cmp.Or(max(req.CheckTimeout, 0), r.CheckTimeout)
+	reviewBound := cmp.Or(max(req.CheckTimeout, 0), max(r.CheckTimeout, 0))
+	bound := reviewBound
 	if bound <= 0 {
 		bound = tracker.DefaultCommandTimeout
 	}
 	if cfg.Kind == KindReview {
-		return r.evaluateReviewGate(ctx, cfg, req)
+		return r.evaluateReviewGate(ctx, cfg, req, reviewBound)
 	}
 	if cfg.Kind == KindShell {
 		out, err := r.runShell(ctx, cfg.Command, req, bound)

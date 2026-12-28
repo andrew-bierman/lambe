@@ -146,7 +146,7 @@ func parseReviewHarness(values map[string]any, role string) (symphony.HarnessCho
 	if err != nil {
 		return symphony.HarnessChoice{}, err
 	}
-	return normalizeHarnessChoice(role, harness, model), nil
+	return normalizeHarnessChoice(harness, model), nil
 }
 
 // parseHarnessChoice accepts "claude/opus", "pi/vendor/model", or a mapping
@@ -155,7 +155,7 @@ func parseHarnessChoice(role string, raw any) (symphony.HarnessChoice, error) {
 	switch value := raw.(type) {
 	case string:
 		harness, model := splitHarness(value)
-		return normalizeHarnessChoice(role, harness, model), nil
+		return normalizeHarnessChoice(harness, model), nil
 	case map[string]any:
 		var harness, model string
 		for key, v := range value {
@@ -179,7 +179,7 @@ func parseHarnessChoice(role string, raw any) (symphony.HarnessChoice, error) {
 				return symphony.HarnessChoice{}, fmt.Errorf("review gate: unknown key %q in %s (valid: harness, model)", key, role)
 			}
 		}
-		return normalizeHarnessChoice(role, harness, model), nil
+		return normalizeHarnessChoice(harness, model), nil
 	default:
 		return symphony.HarnessChoice{}, fmt.Errorf("review gate: %s must be a harness string or {harness, model} table", role)
 	}
@@ -193,7 +193,7 @@ func splitHarness(text string) (string, string) {
 	return strings.TrimSpace(harness), strings.TrimSpace(model)
 }
 
-func normalizeHarnessChoice(role, harness, model string) symphony.HarnessChoice {
+func normalizeHarnessChoice(harness, model string) symphony.HarnessChoice {
 	harness = strings.ToLower(strings.TrimSpace(harness))
 	model = strings.TrimSpace(model)
 	if harness == "" {

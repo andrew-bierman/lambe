@@ -114,7 +114,7 @@ type ContractFile struct {
 	Content string `json:"content"`
 }
 
-// ContractCommit reports the HEAD commit contract files were loaded from.
+// ContractSet reports the HEAD commit contract files were loaded from.
 type ContractSet struct {
 	// Commit is the full SHA of HEAD when the contracts were loaded.
 	Commit string
@@ -172,7 +172,7 @@ func LoadHeadContracts(ctx context.Context, repoDir string, paths []string) (Con
 			continue
 		}
 		seen[path] = true
-		content, err := gitShowHeadFile(ctx, repoDir, path)
+		content, err := gitShowHeadFile(ctx, repoDir, commit, path)
 		if err != nil {
 			return ContractSet{}, err
 		}
@@ -244,11 +244,11 @@ func gitHeadCommit(ctx context.Context, repoDir string) (string, error) {
 	return strings.TrimSpace(stdout.String()), nil
 }
 
-// gitShowHeadFile reads one path from committed HEAD with `git show
-// HEAD:<path>`. stderr is kept out of the returned content.
-func gitShowHeadFile(ctx context.Context, repoDir, path string) (string, error) {
+// gitShowHeadFile reads one path from the resolved HEAD commit with
+// `git show <commit>:<path>`. stderr is kept out of the returned content.
+func gitShowHeadFile(ctx context.Context, repoDir, commit, path string) (string, error) {
 	var stdout, stderr bytes.Buffer
-	err := runProcessEnv(ctx, repoDir, sanitizedGitRepoEnv(os.Environ()), &stdout, &stderr, []string{"git", "show", "HEAD:" + path})
+	err := runProcessEnv(ctx, repoDir, sanitizedGitRepoEnv(os.Environ()), &stdout, &stderr, []string{"git", "show", commit + ":" + path})
 	if err != nil {
 		detail := strings.TrimSpace(stderr.String())
 		if detail != "" {
@@ -293,7 +293,7 @@ func ParseReviewResult(output string) (ReviewResult, error) {
 	if lastErr == nil {
 		lastErr = errors.New("no structured verdict")
 	}
-	return ReviewResult{}, fmt.Errorf("%w: %v", ErrReviewOutput, lastErr)
+	return ReviewResult{}, fmt.Errorf("%w: %w", ErrReviewOutput, lastErr)
 }
 
 // parseReviewJSON decodes one JSON object candidate into a ReviewResult.

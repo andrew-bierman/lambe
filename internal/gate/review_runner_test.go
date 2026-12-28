@@ -64,7 +64,7 @@ func reviewRepo(t *testing.T, files map[string]string) string {
 	runGit(t, dir, "init", "-q")
 	for name, content := range files {
 		path := filepath.Join(dir, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
@@ -77,6 +77,7 @@ func reviewRepo(t *testing.T, files map[string]string) string {
 }
 
 func committedReviewRepo(t *testing.T) string {
+	t.Helper()
 	return reviewRepo(t, map[string]string{
 		"REVIEW.md":   "REVIEW CONTRACT: check correctness and tests.\n",
 		"WORKFLOW.md": "WORKFLOW CONTRACT: build then review before done.\n",
@@ -105,7 +106,7 @@ func buildFakeReviewer(t *testing.T) string {
 	if runtime.GOOS == "windows" {
 		bin += ".exe"
 	}
-	cmd := exec.Command("go", "build", "-o", bin, "./testdata/fakereviewer")
+	cmd := exec.Command("go", "build", "-o", bin, "./testdata/fakereviewer") // #nosec G204 -- compiles private test fixture binary into user cache dir
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("build fake reviewer: %v\n%s", err, out)
@@ -648,7 +649,7 @@ func TestReviewRunnerWithFakeReviewerBinary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	scanner := bufio.NewScanner(file)
 	var records []fakeReviewerRecord
 	for scanner.Scan() {
