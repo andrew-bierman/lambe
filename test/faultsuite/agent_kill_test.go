@@ -19,6 +19,7 @@ import (
 // in the tracker, a restart resumes the same session id, and pinned-id
 // idempotency keeps the re-create a no-op — no duplicate side effects.
 func TestFault_AgentKillMidTurn(t *testing.T) {
+	t.Parallel()
 	const actor = "lambe@faults-agentkill"
 	ctx := context.Background()
 	env := newTracker(t, actor)

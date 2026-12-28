@@ -17,6 +17,7 @@ import (
 // one runner invocation happens, and the loser stands down (its claim gets
 // ErrLostRace, or the claimed issue has already left the ready front).
 func TestFault_DuplicateTick(t *testing.T) {
+	t.Parallel()
 	const (
 		actorA = "lambe@faults-tick-a"
 		actorB = "lambe@faults-tick-b"

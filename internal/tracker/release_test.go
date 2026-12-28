@@ -9,6 +9,7 @@ import (
 // deletes an issue while Lambe works on it. bd refuses to unclaim it, and the
 // loop retries any release error other than ErrNotOwner forever.
 func TestBDReleaseAfterTheIssueWasParked(t *testing.T) {
+	t.Parallel()
 	l := newLocal(t, "lambe@test")
 	for name, change := range map[string][]string{
 		"blocked":  {"update", "", "--status", "blocked"},

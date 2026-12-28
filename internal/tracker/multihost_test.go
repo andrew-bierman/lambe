@@ -109,6 +109,7 @@ func testPeerRecoversExpiredLease(t *testing.T, srv *testdolt.Server) {
 // TestMultiHost shares one isolated Dolt server across its subtests; each
 // subtest gets its own pair of host workspaces (server start is the slow part).
 func TestMultiHost(t *testing.T) {
+	t.Parallel()
 	srv := testdolt.Start(t)
 	t.Run("ContestedClaimHasOneWinner", func(t *testing.T) { testContestedClaimHasOneWinner(t, srv) })
 	t.Run("HealthyLeaseSurvivesPeerReclaim", func(t *testing.T) { testHealthyLeaseSurvivesPeerReclaim(t, srv) })

@@ -21,6 +21,7 @@ import (
 // (LAMBE_FAULT_DAEMON_BIN); see TestFault_DaemonKill9_AssembledDaemon and
 // README.md.
 func TestFault_DaemonKillMidReconcile(t *testing.T) {
+	t.Parallel()
 	const actor = "lambe@faults-daemonkill"
 	ctx := context.Background()
 	env := newTracker(t, actor)
@@ -133,6 +134,7 @@ func TestFault_DaemonKillMidReconcile(t *testing.T) {
 // optionally pointing at the tracker directory to parity-check); otherwise
 // it skips. See README.md for the contract.
 func TestFault_DaemonKill9_AssembledDaemon(t *testing.T) {
+	t.Parallel()
 	bin := daemonBinHook(t)
 	ctx := context.Background()
 

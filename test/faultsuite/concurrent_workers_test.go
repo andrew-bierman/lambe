@@ -12,6 +12,7 @@ import (
 )
 
 func TestFault_ConcurrentWorkersWithLiveTrackerPolling(t *testing.T) {
+	t.Parallel()
 	const actor = "lambe@faults-concurrent"
 	env := newTracker(t, actor)
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)

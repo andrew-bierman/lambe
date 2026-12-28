@@ -9,6 +9,7 @@ import (
 // no-progress-streak requirement. The pseudo-error "progress" feeds
 // [LimitClassifier.Progress] instead of an error observation.
 func TestLimitClassifierTable(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name         string
 		observations []string
@@ -91,6 +92,7 @@ func TestLimitClassifierTable(t *testing.T) {
 // TestLimitClassifierReset verifies Reset clears stale evidence between
 // turns.
 func TestLimitClassifierReset(t *testing.T) {
+	t.Parallel()
 	c := NewLimitClassifier(time.Hour)
 	c.ObserveError("rate limit")
 	c.ObserveError("rate limit")

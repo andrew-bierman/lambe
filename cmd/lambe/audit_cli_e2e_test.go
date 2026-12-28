@@ -76,6 +76,7 @@ func (c *auditCLI) write(t *testing.T, path, body string, mode os.FileMode) stri
 // the output pipe when the wrapper is killed at its deadline. doctor used to
 // wait for that program however long it ran.
 func TestAuditCLIDoctorSurvivesHungWrappers(t *testing.T) {
+	t.Parallel()
 	c := newAuditCLI(t)
 	running := c.write(t, "running", "", 0o600)
 	// Runs before TempDir cleanup, so no wrapper outlives the test for long.
@@ -104,6 +105,7 @@ func TestAuditCLIDoctorSurvivesHungWrappers(t *testing.T) {
 // The installed unit must name the same files the installing shell used, for
 // paths systemd would otherwise expand and for a relative state directory.
 func TestAuditCLIServiceUnitKeepsOddPaths(t *testing.T) {
+	t.Parallel()
 	c := newAuditCLI(t)
 	odd := filepath.Join(c.home, "we ird $HOME 100%h")
 	binary, err := os.ReadFile(c.bin)
@@ -147,6 +149,7 @@ func TestAuditCLIServiceUnitKeepsOddPaths(t *testing.T) {
 // init.lua is often a link into a dotfiles repository, and the Rex server
 // loads the shim from its own working directory.
 func TestAuditCLISetupRexLinkedInitAndRelativeDir(t *testing.T) {
+	t.Parallel()
 	c := newAuditCLI(t)
 	c.env = []string{"PATH=/usr/bin:/bin"} // no rex: init.lua is written unverified
 	initLua := c.write(t, "dotfiles/init.lua", "-- mine\n", 0o600)
@@ -187,6 +190,7 @@ func TestAuditCLISetupRexLinkedInitAndRelativeDir(t *testing.T) {
 // A script reading stdout gets JSON or nothing; errors go to stderr with the
 // documented exit code.
 func TestAuditCLIErrorsKeepStdoutClean(t *testing.T) {
+	t.Parallel()
 	c := newAuditCLI(t)
 	bad := c.write(t, "bad.yaml", "supervisor:\n  tick_seconds: soon\n", 0o600)
 	for _, tc := range []struct {
@@ -218,6 +222,7 @@ func TestAuditCLIErrorsKeepStdoutClean(t *testing.T) {
 
 // A failed install leaves the working binary and no debris behind.
 func TestAuditCLIInstallScriptFailuresKeepTheOldBinary(t *testing.T) {
+	t.Parallel()
 	for _, tool := range []string{"curl", "tar"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s is not installed", tool)

@@ -67,6 +67,7 @@ func (s *spawnDepthTracker) ListByMetadata(context.Context, string, string) ([]t
 // prompt-injection recursion. The daemon's control stack, not the client,
 // holds the authority and must refuse the spawn instead of registering it.
 func TestFault_SpawnDepthGuardHoldsInTheDaemon(t *testing.T) {
+	t.Parallel()
 	tr := &spawnDepthTracker{issues: map[string]tracker.Issue{}}
 	ctl := &daemon.ControlAdapter{Registry: daemon.NewRunRegistry(nil, nil), Tracker: tr}
 

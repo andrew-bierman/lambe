@@ -24,6 +24,7 @@ func TestBrSQLiteAdapterSuite(t *testing.T) {
 }
 
 func TestCommandBrSQLiteEndToEnd(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not installed")
 	}

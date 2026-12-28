@@ -105,7 +105,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [cmd-1, cmd-2, tracker, daemon-and-e2e, core]
+        shard: [cmd-1, cmd-2, cmd-3, cmd-4, tracker-1, tracker-2, daemon-1, daemon-2, e2e, core]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -136,21 +136,38 @@ jobs:
         run: |
           set -euo pipefail
           case "$SHARD" in
-            cmd-1|cmd-2)
-              mod=1
-              if [ "$SHARD" = "cmd-2" ]; then mod=0; fi
-              pattern="$(go test -list '.' ./cmd/lambe | grep -E '^(Test|Example|Fuzz)' | sort | awk -v m="$mod" 'NR % 2 == m' | paste -sd '|' -)"
+            cmd-1|cmd-2|cmd-3|cmd-4)
+              idx="${SHARD#cmd-}"
+              mod=$(( idx % 4 ))
+              pattern="$(go test -list '.' ./cmd/lambe | grep -E '^(Test|Example|Fuzz)' | sort | awk -v m="$mod" 'NR % 4 == m' | paste -sd '|' -)"
               if [ -z "$pattern" ]; then
                 echo "::error::No tests selected for shard $SHARD"
                 exit 1
               fi
               go test -race -timeout 12m -run "^(${pattern})$" ./cmd/lambe
               ;;
-            tracker)
-              go test -race -timeout 12m ./internal/tracker
+            tracker-1|tracker-2)
+              idx="${SHARD#tracker-}"
+              mod=$(( idx % 2 ))
+              pattern="$(go test -list '.' ./internal/tracker | grep -E '^(Test|Example|Fuzz)' | sort | awk -v m="$mod" 'NR % 2 == m' | paste -sd '|' -)"
+              if [ -z "$pattern" ]; then
+                echo "::error::No tests selected for shard $SHARD"
+                exit 1
+              fi
+              go test -race -timeout 12m -run "^(${pattern})$" ./internal/tracker
               ;;
-            daemon-and-e2e)
-              go test -race -timeout 12m ./internal/daemon ./test/...
+            daemon-1|daemon-2)
+              idx="${SHARD#daemon-}"
+              mod=$(( idx % 2 ))
+              pattern="$(go test -list '.' ./internal/daemon | grep -E '^(Test|Example|Fuzz)' | sort | awk -v m="$mod" 'NR % 2 == m' | paste -sd '|' -)"
+              if [ -z "$pattern" ]; then
+                echo "::error::No tests selected for shard $SHARD"
+                exit 1
+              fi
+              go test -race -timeout 12m -run "^(${pattern})$" ./internal/daemon
+              ;;
+            e2e)
+              go test -race -timeout 12m ./test/...
               ;;
             core)
               mod_path="$(go list -m)"

@@ -14,6 +14,7 @@ import (
 // TestExitBeforePromptAnswerIsReported pins that an agent that dies on the
 // prompt itself is reported like one that dies later, with its exit status.
 func TestExitBeforePromptAnswerIsReported(t *testing.T) {
+	t.Parallel()
 	d, _ := startedDriver(t, scriptPromptExit, nil)
 	out, err := d.Run(t.Context(), "go")
 	if out.Kind != harness.OutcomeProcessExited || out.ExitClean || !out.Retryable {
@@ -27,6 +28,7 @@ func TestExitBeforePromptAnswerIsReported(t *testing.T) {
 // TestCancelBeforePromptAnswerStopsTheAgent pins that a run cancelled while its
 // prompt is unanswered stops the agent, which would otherwise work on it alone.
 func TestCancelBeforePromptAnswerStopsTheAgent(t *testing.T) {
+	t.Parallel()
 	persist := &persistCapture{}
 	d, _ := startedDriver(t, scriptDeaf, func(o *pi.Options) {
 		o.CallTimeout = time.Minute

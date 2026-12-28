@@ -31,6 +31,7 @@ func newHTTPFixture(t *testing.T, handler http.HandlerFunc) (*HTTPTransport, *at
 // TestHTTPTransportUnsupportedOps pins that every not-yet-wired operation
 // reports ErrUnsupported and never touches the network.
 func TestHTTPTransportUnsupportedOps(t *testing.T) {
+	t.Parallel()
 	tr, hits := newHTTPFixture(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
@@ -64,6 +65,7 @@ func TestHTTPTransportUnsupportedOps(t *testing.T) {
 }
 
 func TestHTTPTransportEvents(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		status   int
@@ -116,6 +118,7 @@ func TestHTTPTransportEvents(t *testing.T) {
 }
 
 func TestHTTPTransportVersion(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		status  int
@@ -150,6 +153,7 @@ func TestHTTPTransportVersion(t *testing.T) {
 }
 
 func TestHTTPTransportTransportFailures(t *testing.T) {
+	t.Parallel()
 	t.Run("connection refused", func(t *testing.T) {
 		srv := httptest.NewServer(http.NotFoundHandler())
 		url := srv.URL
@@ -195,6 +199,7 @@ func TestHTTPTransportTransportFailures(t *testing.T) {
 }
 
 func TestNewHTTPTransportRejectsBadURLs(t *testing.T) {
+	t.Parallel()
 	for _, u := range []string{"", "ftp://x", "127.0.0.1:8398", "http://%zz"} {
 		if _, err := NewHTTPTransport(u); err == nil {
 			t.Errorf("NewHTTPTransport(%q) accepted", u)

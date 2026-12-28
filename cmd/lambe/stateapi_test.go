@@ -53,6 +53,7 @@ type stateAPIDescriptor struct {
 }
 
 func TestRunBinaryServesAuthenticatedStateAPI(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("-short skips the assembled-binary state surface test")
 	}

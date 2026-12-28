@@ -136,6 +136,7 @@ func waitGroupGone(t *testing.T, pgid int, within time.Duration) {
 // TestHappyPathSettledWithStats covers prompt → events → agent_settled →
 // settled outcome with per-turn stats recorded through the sink.
 func TestHappyPathSettledWithStats(t *testing.T) {
+	t.Parallel()
 	sink := &recordingSink{}
 	persist := &persistCapture{}
 	opts, _ := testEnv(t, scriptHappy, func(o *pi.Options) {
@@ -189,6 +190,7 @@ func TestHappyPathSettledWithStats(t *testing.T) {
 // agent_end followed by an automatic retry must NOT complete the turn;
 // only agent_settled does.
 func TestAgentEndIsNotCompletion(t *testing.T) {
+	t.Parallel()
 	opts, _ := testEnv(t, scriptRetried, nil)
 	d := pi.New(opts)
 	getEvents := drainEvents(d)
@@ -232,6 +234,7 @@ func TestAgentEndIsNotCompletion(t *testing.T) {
 // guard: when the agent reports isStreaming, Prompt must send a steer
 // command, never a bare prompt.
 func TestPromptDuringStreamingUsesSteer(t *testing.T) {
+	t.Parallel()
 	opts, logPath := testEnv(t, scriptStreaming, nil)
 	d := pi.New(opts)
 	defer func() { _ = d.Close(t.Context()) }()
@@ -259,6 +262,7 @@ func TestPromptDuringStreamingUsesSteer(t *testing.T) {
 // session id continues that session: the id reaches the child's argv and
 // get_session_stats reports it back.
 func TestResumeWithPersistedSessionID(t *testing.T) {
+	t.Parallel()
 	const sessionID = "lambe-resume-42"
 	opts, logPath := testEnv(t, scriptHappy, func(o *pi.Options) {
 		o.SessionID = sessionID
@@ -299,6 +303,7 @@ func TestResumeWithPersistedSessionID(t *testing.T) {
 // a child that acks then goes silent gets a steer probe first, then the
 // kill ladder, and the outcome is a retryable watchdog kill.
 func TestSilentChildSteerProbeThenLadder(t *testing.T) {
+	t.Parallel()
 	persist := &persistCapture{}
 	opts, logPath := testEnv(t, scriptSilentAck, func(o *pi.Options) {
 		o.SilenceAfter = 150 * time.Millisecond
@@ -334,6 +339,7 @@ func TestSilentChildSteerProbeThenLadder(t *testing.T) {
 // nothing for longer than the silence window plus the probe window is not
 // killed: the run settles normally.
 func TestQuietToolCallIsNotAStall(t *testing.T) {
+	t.Parallel()
 	opts, logPath := testEnv(t, scriptQuietTool, func(o *pi.Options) {
 		o.SilenceAfter = 150 * time.Millisecond
 		o.ProbeWindow = 200 * time.Millisecond
@@ -359,6 +365,7 @@ func TestQuietToolCallIsNotAStall(t *testing.T) {
 // TestQuietToolCallStillBoundedByMaxRun pins that the tool exemption does not
 // make a wedged tool immortal: the per-turn deadline still kills it.
 func TestQuietToolCallStillBoundedByMaxRun(t *testing.T) {
+	t.Parallel()
 	opts, _ := testEnv(t, scriptQuietTool, func(o *pi.Options) {
 		o.SilenceAfter = 100 * time.Millisecond
 		o.MaxRun = 500 * time.Millisecond
@@ -378,6 +385,7 @@ func TestQuietToolCallStillBoundedByMaxRun(t *testing.T) {
 // probe with endless chatter and never settles must be killed at MaxRun, not
 // run forever.
 func TestMaxRunSurvivesSteerProbe(t *testing.T) {
+	t.Parallel()
 	opts, _ := testEnv(t, scriptProbeThenChatter, func(o *pi.Options) {
 		o.SilenceAfter = 150 * time.Millisecond
 		o.ProbeWindow = 200 * time.Millisecond
@@ -400,6 +408,7 @@ func TestMaxRunSurvivesSteerProbe(t *testing.T) {
 // stream of rate-limit error events yields a LimitSuspected outcome with a
 // wake-at time that does not consume an attempt.
 func TestLimitErrorStreamSuspected(t *testing.T) {
+	t.Parallel()
 	sink := &recordingSink{}
 	persist := &persistCapture{}
 	opts, _ := testEnv(t, scriptLimit, func(o *pi.Options) {
@@ -452,6 +461,7 @@ func TestLimitErrorStreamSuspected(t *testing.T) {
 // holds the stdout pipe: the direct child's clean exit is still a success
 // after the bounded wait, and the ladder clears the group.
 func TestGrandchildHoldsPipeCleanExit(t *testing.T) {
+	t.Parallel()
 	persist := &persistCapture{}
 	opts, _ := testEnv(t, scriptGrandkid, func(o *pi.Options) {
 		o.WaitDelay = 400 * time.Millisecond
@@ -478,6 +488,7 @@ func TestGrandchildHoldsPipeCleanExit(t *testing.T) {
 // ladder kills the process while the prompt call is still in flight: the
 // watchdog-kill outcome must win over the resulting transport error.
 func TestWatchdogKillDuringPromptSubmission(t *testing.T) {
+	t.Parallel()
 	opts, _ := testEnv(t, scriptSlowAck, func(o *pi.Options) {
 		o.SilenceAfter = 100 * time.Millisecond
 		o.ProbeWindow = 100 * time.Millisecond
@@ -499,6 +510,7 @@ func TestWatchdogKillDuringPromptSubmission(t *testing.T) {
 // on ctx cancellation, and the kill ladder — run on a background context —
 // still takes down the child process group after the run context is dead.
 func TestRunCancelStillKillsGroup(t *testing.T) {
+	t.Parallel()
 	persist := &persistCapture{}
 	opts, _ := testEnv(t, scriptSilentAck, func(o *pi.Options) {
 		o.SilenceAfter = 30 * time.Second // only the cancel path may kill
@@ -533,6 +545,7 @@ func TestRunCancelStillKillsGroup(t *testing.T) {
 // written immediately before process exit must still produce a settled
 // outcome inside the flush window, not an unsettled process-exited one.
 func TestSettleRacingExitStillObserved(t *testing.T) {
+	t.Parallel()
 	opts, _ := testEnv(t, scriptSettleExit, nil)
 	d := pi.New(opts)
 	defer func() { _ = d.Close(t.Context()) }()
@@ -549,6 +562,7 @@ func TestSettleRacingExitStillObserved(t *testing.T) {
 // TestLivePi spawns the real pi binary in a temp directory. It is skipped
 // unless LAMBE_TEST_PI=1 is set.
 func TestLivePi(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("LAMBE_TEST_PI") != "1" {
 		t.Skip("set LAMBE_TEST_PI=1 to run the live pi test")
 	}
@@ -576,6 +590,7 @@ func TestLivePi(t *testing.T) {
 }
 
 func TestPersistenceFailurePreventsPiStart(t *testing.T) {
+	t.Parallel()
 	failure := errors.New("checkpoint unavailable")
 	pid := 0
 	opts, _ := testEnv(t, scriptHappy, func(o *pi.Options) { o.Persist = func(pgid int, _ string) error { pid = pgid; return failure } })

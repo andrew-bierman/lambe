@@ -18,6 +18,7 @@ import (
 )
 
 func TestGlobalKeepsQueuesSeparateAcrossInstances(t *testing.T) {
+	t.Parallel()
 	const secret = "fixture-only-bearer"
 	dirs := []string{t.TempDir(), t.TempDir()}
 	for i, name := range []string{"alpha", "bravo"} {
@@ -69,6 +70,7 @@ func TestGlobalKeepsQueuesSeparateAcrossInstances(t *testing.T) {
 }
 
 func TestGlobalCombinesLiveRunsAndQueueReadiness(t *testing.T) {
+	t.Parallel()
 	const (
 		withAPI   = "lambe-aaaaaaaaaaaa"
 		without   = "lambe"

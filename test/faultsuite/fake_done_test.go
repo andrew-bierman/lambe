@@ -24,6 +24,7 @@ const gateFailCommand = `echo "tests failed: build error in pkg/foo (gate run $(
 // the attempt cap of 8, at which point the issue moves to needs-human and
 // stops dispatching, with the workspace retained for inspection.
 func TestFault_FakeDone(t *testing.T) {
+	t.Parallel()
 	const actor = "lambe@faults-fakedone"
 	ctx := context.Background()
 	env := newTracker(t, actor)

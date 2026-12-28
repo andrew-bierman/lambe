@@ -8,6 +8,7 @@ import (
 // TestRecordDecode covers response/event record decoding, including the
 // fields the driver branches on.
 func TestRecordDecode(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		line      string
@@ -60,6 +61,7 @@ func TestRecordDecode(t *testing.T) {
 
 // TestRecordSettledAborted checks the aborted flag round-trips.
 func TestRecordSettledAborted(t *testing.T) {
+	t.Parallel()
 	var rec Record
 	if err := json.Unmarshal([]byte(`{"type":"agent_settled","aborted":true}`), &rec); err != nil {
 		t.Fatalf("decode: %v", err)
@@ -71,6 +73,7 @@ func TestRecordSettledAborted(t *testing.T) {
 
 // TestWireMessageText covers text extraction from both content shapes.
 func TestWireMessageText(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		content string
@@ -94,6 +97,7 @@ func TestWireMessageText(t *testing.T) {
 // TestCommandWireShape verifies commands serialize flat with the
 // correlation id, matching the protocol's examples.
 func TestCommandWireShape(t *testing.T) {
+	t.Parallel()
 	b, err := Command{Type: CmdPrompt, Message: "hello", StreamingBehavior: StreamingSteer}.withID("req-1")
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -116,6 +120,7 @@ func TestCommandWireShape(t *testing.T) {
 // TestStatsResponseDecode covers the get_session_stats payload including
 // the optional contextUsage shape.
 func TestStatsResponseDecode(t *testing.T) {
+	t.Parallel()
 	line := `{"sessionId":"s1","tokens":{"input":10,"output":5,"cacheRead":1,"cacheWrite":2,"total":18},"cost":0.5,` +
 		`"contextUsage":{"tokens":100,"contextWindow":200,"percent":50}}`
 	var s StatsResponse

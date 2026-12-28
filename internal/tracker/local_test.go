@@ -105,6 +105,7 @@ func mkIssue(t *testing.T, l *Local, title string) string {
 }
 
 func TestBDTwoReadDispatchReturnsDispatchable(t *testing.T) {
+	t.Parallel()
 	l := newLocal(t, "lambe@race-a")
 	a := mkIssue(t, l, "alpha")
 	b := mkIssue(t, l, "beta")
@@ -136,6 +137,7 @@ func TestBDTwoReadDispatchReturnsDispatchable(t *testing.T) {
 }
 
 func TestBDEmptyQuerySkipsBdEntirely(t *testing.T) {
+	t.Parallel()
 	l := newLocal(t, "lambe@empty")
 	issues, err := l.Dispatchable(t.Context(), DispatchQuery{})
 	if err != nil {
@@ -147,6 +149,7 @@ func TestBDEmptyQuerySkipsBdEntirely(t *testing.T) {
 }
 
 func TestBDClaimRaceLoserStandsDown(t *testing.T) {
+	t.Parallel()
 	winner := newLocal(t, "lambe@race-a")
 	loser, err := NewLocal(winner.shell.Bin, winner.shell.Dir, "lambe@race-b")
 	if err != nil {
@@ -169,6 +172,7 @@ func TestBDClaimRaceLoserStandsDown(t *testing.T) {
 }
 
 func TestBDGuardedWriteExitThirteenIsLostRace(t *testing.T) {
+	t.Parallel()
 	l := newLocal(t, "lambe@guard")
 	id := mkIssue(t, l, "guarded")
 	if _, err := l.Claim(t.Context(), id); err != nil {
@@ -192,6 +196,7 @@ func TestBDGuardedWriteExitThirteenIsLostRace(t *testing.T) {
 }
 
 func TestBDHeartbeatAfterLossIsStopSignal(t *testing.T) {
+	t.Parallel()
 	l := newLocal(t, "lambe@hb")
 	id := mkIssue(t, l, "heartbeat")
 	if _, err := l.Claim(t.Context(), id); err != nil {
@@ -208,6 +213,7 @@ func TestBDHeartbeatAfterLossIsStopSignal(t *testing.T) {
 }
 
 func TestBDReclaimIsScopedAndHarmless(t *testing.T) {
+	t.Parallel()
 	l := newLocal(t, "lambe@reap")
 	id := mkIssue(t, l, "reclaimed")
 	if _, err := l.Claim(t.Context(), id); err != nil {
@@ -223,6 +229,7 @@ func TestBDReclaimIsScopedAndHarmless(t *testing.T) {
 }
 
 func TestBDDeferUntilPastReentersReady(t *testing.T) {
+	t.Parallel()
 	l := newLocal(t, "lambe@wake")
 	id := mkIssue(t, l, "snoozed")
 
@@ -248,6 +255,7 @@ func TestBDDeferUntilPastReentersReady(t *testing.T) {
 }
 
 func TestBDPinnedDuplicateCreateIsNoOp(t *testing.T) {
+	t.Parallel()
 	l := newLocal(t, "lambe@pin")
 	spec := IssueSpec{Title: "pinned", Priority: 1, Metadata: map[string]string{"k": "v"}}
 	first, err := l.EnsureIssue(t.Context(), "pin-key", spec)
@@ -318,6 +326,7 @@ func TestBDAttemptFlowCallsAndVisibility(t *testing.T) {
 }
 
 func TestBDAttemptRecordsRoundTrip(t *testing.T) {
+	t.Parallel()
 	l := newLocal(t, "lambe@att")
 	wake := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
 	if err := l.PutAttempt(t.Context(), Attempt{SessionID: "ses-1", Number: 1, PGID: 4242}); err != nil {
@@ -353,6 +362,7 @@ func TestBDAttemptRecordsRoundTrip(t *testing.T) {
 }
 
 func TestBDEventsConsumeCheckpointAndRebaseline(t *testing.T) {
+	t.Parallel()
 	l := newLocal(t, "lambe@ev")
 
 	var sawSeq int64
@@ -402,6 +412,7 @@ func TestBDEventsConsumeCheckpointAndRebaseline(t *testing.T) {
 }
 
 func TestBDCapabilitiesFromInstalledVersion(t *testing.T) {
+	t.Parallel()
 	l := newLocal(t, "lambe@caps")
 	ver, err := l.shell.Version(t.Context())
 	if err != nil {
@@ -416,6 +427,7 @@ func TestBDCapabilitiesFromInstalledVersion(t *testing.T) {
 }
 
 func TestBDRecordRunWritesWisp(t *testing.T) {
+	t.Parallel()
 	l := newLocal(t, "lambe@wisp")
 	issue, err := l.RecordRun(t.Context(), RunRecord{Title: "session ses-9 turn 3", Kind: "run", At: time.Now()})
 	if err != nil {
@@ -510,6 +522,7 @@ func mkBenchIssue(b *testing.B, l *Local) string {
 }
 
 func TestLocalReadinessIncludesBlocker(t *testing.T) {
+	t.Parallel()
 	l := newLocal(t, "lambe@readiness")
 	parent := mkIssue(t, l, "Prepare input")
 	child := mkIssue(t, l, "Process input")

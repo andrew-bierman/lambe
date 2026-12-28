@@ -214,6 +214,7 @@ func liveRun(id string, quietFor time.Duration) daemon.LiveRun {
 }
 
 func TestDoctorLiveDaemonStallDetection(t *testing.T) {
+	t.Parallel()
 	f := newDoctorFixture(t, "") // silence_timeout defaults to 10m
 	identity, err := proc.ProcessIdentity(os.Getpid())
 	must(t, err)
@@ -437,6 +438,7 @@ func TestDoctorWarnsOnNodeIDAgainstSharedServer(t *testing.T) {
 }
 
 func TestDoctorFlagsStaleLoopTickOnLiveDaemon(t *testing.T) {
+	t.Parallel()
 	f := newDoctorFixture(t, "") // tick 10s, silence 10m => cycle bound 5m
 	identity, err := proc.ProcessIdentity(os.Getpid())
 	must(t, err)
@@ -467,6 +469,7 @@ func TestDoctorFlagsStaleLoopTickOnLiveDaemon(t *testing.T) {
 }
 
 func TestDoctorProgressUsesConfiguredStallAfter(t *testing.T) {
+	t.Parallel()
 	f := newDoctorFixture(t, "supervisor:\n  stall_after: 1m\n")
 	identity, err := proc.ProcessIdentity(os.Getpid())
 	must(t, err)
@@ -478,6 +481,7 @@ func TestDoctorProgressUsesConfiguredStallAfter(t *testing.T) {
 }
 
 func TestDoctorIgnoresFinishedRuns(t *testing.T) {
+	t.Parallel()
 	f := newDoctorFixture(t, "")
 	identity, err := proc.ProcessIdentity(os.Getpid())
 	must(t, err)
@@ -504,6 +508,7 @@ func TestDoctorStateAPIPortInUse(t *testing.T) {
 }
 
 func TestCheckBDLatency(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, ".beads"), 0o750); err != nil {
 		t.Fatal(err)
@@ -555,6 +560,7 @@ func TestCheckBDLatency(t *testing.T) {
 // TestCheckBDLatencySkipsServerMode: a hub already on a Dolt server must not
 // be told to move to one.
 func TestCheckBDLatencySkipsServerMode(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, ".beads"), 0o750); err != nil {
 		t.Fatal(err)

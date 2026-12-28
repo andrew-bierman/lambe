@@ -27,6 +27,7 @@ import (
 //     (see the policy models in suite_test.go) and reaches needs-human
 //     after five consecutive deferrals with no completed attempt.
 func TestFault_LimitLockout(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	// The tracker fixture is built before the supervised turn: the
 	// outcome's wake-at starts counting at the turn, and the fixture

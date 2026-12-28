@@ -82,6 +82,7 @@ func (f *fakeTransport) Batch(_ context.Context, _ []BatchOp) (Result, error) {
 }
 
 func TestDispatchableEmptyQueryMakesNoCall(t *testing.T) {
+	t.Parallel()
 	ft := &fakeTransport{}
 	b := NewBeads(ft, "lambe@test")
 	issues, err := b.Dispatchable(t.Context(), DispatchQuery{})
@@ -97,6 +98,7 @@ func TestDispatchableEmptyQueryMakesNoCall(t *testing.T) {
 }
 
 func TestDispatchableByStatusesAndByIDsAreDistinctReads(t *testing.T) {
+	t.Parallel()
 	ft := &fakeTransport{}
 	b := NewBeads(ft, "lambe@test")
 	if _, err := b.Dispatchable(t.Context(), DispatchQuery{Statuses: []Status{"open", "ready"}}); err != nil {
@@ -117,6 +119,7 @@ func TestDispatchableByStatusesAndByIDsAreDistinctReads(t *testing.T) {
 }
 
 func TestClassifyExitMapsTypedOutcomes(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		code int
 		want error
@@ -141,6 +144,7 @@ func TestClassifyExitMapsTypedOutcomes(t *testing.T) {
 }
 
 func TestExitThirteenFromGuardedWriteIsLostRace(t *testing.T) {
+	t.Parallel()
 	b := NewBeads(&guardTransport{}, "lambe@test")
 	_, err := b.Claim(t.Context(), "x-1")
 	if !errors.Is(err, ErrLostRace) {
@@ -156,6 +160,7 @@ func (g *guardTransport) Update(_ context.Context, _ UpdateRequest) (Result, err
 }
 
 func TestHeartbeatFailureAfterLossIsStopSignal(t *testing.T) {
+	t.Parallel()
 	b := NewBeads(&lostHeartbeatTransport{}, "lambe@test")
 	err := b.Heartbeat(t.Context(), "x-1")
 	if !errors.Is(err, ErrNotOwner) {
@@ -175,6 +180,7 @@ func (l *lostHeartbeatTransport) Heartbeat(_ context.Context, _ string) (Result,
 }
 
 func TestEventsTruncationCarriesRebaselineWindow(t *testing.T) {
+	t.Parallel()
 	b := NewBeads(&truncatedTransport{}, "lambe@test")
 	_, err := b.Events(t.Context(), 0)
 	var trunc *TruncatedError
@@ -209,6 +215,7 @@ func (tr *truncatedTransport) Events(_ context.Context, since int64) (Result, er
 }
 
 func TestParseBdVersion(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		in  string
 		maj int
@@ -229,6 +236,7 @@ func TestParseBdVersion(t *testing.T) {
 }
 
 func TestCapabilitiesByVersion(t *testing.T) {
+	t.Parallel()
 	b := NewBeads(&fakeTransport{}, "lambe@test")
 	caps, err := b.Capabilities(t.Context())
 	if err != nil {
@@ -240,6 +248,7 @@ func TestCapabilitiesByVersion(t *testing.T) {
 }
 
 func TestHTTPTransportConstructor(t *testing.T) {
+	t.Parallel()
 	if _, err := NewHTTPTransport("http://127.0.0.1:8398"); err != nil {
 		t.Errorf("valid base url rejected: %v", err)
 	}
