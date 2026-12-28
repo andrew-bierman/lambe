@@ -323,6 +323,8 @@ const recoveryChunk = 25
 // bd call pays an engine start, so 80 claims cost a handful of calls instead
 // of 80-160. Ids not reached before ctx ends are absent.
 func (l *Loop) inspectAll(ctx context.Context, ids []string) map[string]lookup {
+	ctx, releaseSnapshot := tracker.WithReadSnapshotScope(ctx)
+	defer releaseSnapshot()
 	workers := l.RecoveryConcurrency
 	if workers <= 0 {
 		workers = defaultRecoveryConcurrency

@@ -904,10 +904,12 @@ func (d *Daemon) cycle(ctx context.Context, prefix string, immediate bool) {
 			"category", ErrorCategory(err), "error", err)
 	}
 	cancel()
+	cycleCtx, releaseSnapshot := tracker.WithReadSnapshotScope(ctx)
+	defer releaseSnapshot()
 	if d.loop != nil {
 		d.applyLabels()
 		d.opts.Overrides.Refresh()
-		err := d.loop.Tick(ctx)
+		err := d.loop.Tick(cycleCtx)
 		if err != nil {
 			d.log.Warn(prefix+": tick failed, continuing",
 				"category", ErrorCategory(err), "error", err)
@@ -916,7 +918,7 @@ func (d *Daemon) cycle(ctx context.Context, prefix string, immediate bool) {
 			d.outcome.Store(&tickOutcome{Activity: loop.Activity(), err: err})
 		}
 	}
-	wctx, wcancel := context.WithTimeout(ctx, d.cycleBound())
+	wctx, wcancel := context.WithTimeout(cycleCtx, d.cycleBound())
 	defer wcancel()
 	ctx = wctx
 	hasWrites := immediate

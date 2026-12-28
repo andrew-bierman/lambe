@@ -882,3 +882,72 @@ func TestGitHubProjectReadSnapshotReuseAndInvalidation(t *testing.T) {
 		t.Fatalf("fallback item-list calls under WithReadSnapshot = %d, want 1", got)
 	}
 }
+
+func TestGitHubProjectReadSnapshotScopeReleaseAndWithoutSnapshot(t *testing.T) {
+	t.Parallel()
+	statePath := fakeGHStateFile(t, fakeGHState{Items: []fakeGHItem{
+		{Repo: fakeLambeRepo, Number: 206, Title: "Ready task", Body: "Body.\n", Labels: []string{"backend"}, Status: "Todo"},
+	}})
+	wrapper := writeFakeGHWrapper(t, statePath)
+	p := newFakeGitHubProject(t, wrapper, "lambe@host-a")
+	baseCtx := t.Context()
+
+	outerCtx, releaseOuter := tracker.WithReadSnapshotScope(baseCtx)
+	innerCtx, releaseInner := tracker.WithReadSnapshotScope(outerCtx)
+	if innerCtx != outerCtx {
+		t.Fatal("nested WithReadSnapshotScope did not reuse active outer scope")
+	}
+
+	if _, err := p.Dispatchable(outerCtx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusReady}}); err != nil {
+		t.Fatalf("outer warm: %v", err)
+	}
+	// Releasing a nested scope is a no-op; the outer scope remains active.
+	releaseInner()
+	if _, err := p.ListAttempts(outerCtx); err != nil {
+		t.Fatalf("outer after inner release: %v", err)
+	}
+	if got := countFakeCalls(t, statePath, "api graphql"); got != 1 {
+		t.Fatalf("graphql calls after inner release = %d, want 1", got)
+	}
+
+	// WithoutReadSnapshot detaches background work from the enclosing snapshot
+	// without clearing the outer snapshot for the caller.
+	detachedCtx := tracker.WithoutReadSnapshot(outerCtx)
+	if _, err := p.Dispatchable(detachedCtx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusReady}}); err != nil {
+		t.Fatalf("detached Dispatchable: %v", err)
+	}
+	if got := countFakeCalls(t, statePath, "api graphql"); got != 2 {
+		t.Fatalf("detached read did not bypass snapshot: calls = %d, want 2", got)
+	}
+	if _, err := p.ListAttempts(outerCtx); err != nil {
+		t.Fatalf("outer after detached read: %v", err)
+	}
+	if got := countFakeCalls(t, statePath, "api graphql"); got != 2 {
+		t.Fatalf("outer snapshot broken by detached read: calls = %d, want 2", got)
+	}
+
+	// Releasing the outer scope drops cached items and prevents repopulation.
+	releaseOuter()
+	if _, err := p.Dispatchable(outerCtx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusReady}}); err != nil {
+		t.Fatalf("read after outer release 1: %v", err)
+	}
+	if _, err := p.Dispatchable(outerCtx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusReady}}); err != nil {
+		t.Fatalf("read after outer release 2: %v", err)
+	}
+	if got := countFakeCalls(t, statePath, "api graphql"); got != 4 {
+		t.Fatalf("released snapshot must not cache subsequent reads: calls = %d, want 4", got)
+	}
+
+	// Wrapping a released context starts a fresh scope.
+	freshCtx, releaseFresh := tracker.WithReadSnapshotScope(outerCtx)
+	defer releaseFresh()
+	if _, err := p.Dispatchable(freshCtx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusReady}}); err != nil {
+		t.Fatalf("fresh scope read 1: %v", err)
+	}
+	if _, err := p.ListAttempts(freshCtx); err != nil {
+		t.Fatalf("fresh scope read 2: %v", err)
+	}
+	if got := countFakeCalls(t, statePath, "api graphql"); got != 5 {
+		t.Fatalf("fresh scope over released context did not reuse read: calls = %d, want 5", got)
+	}
+}
