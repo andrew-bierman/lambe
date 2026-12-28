@@ -214,7 +214,7 @@ var listItemKeys = map[string][]string{
 	"harnesses":    {"name", "driver", "command", "env"},
 	"hosts":        {"name", "transport", "target", "capabilities", "state_dirs", "lambe", "worker", "workspace_root", "max_concurrent", "max_load", "env"},
 	"global.peers": {"name", "url", "token"},
-	"trackers":     {"name", "type", "path", "command", "formula_dir", "workflow_path"},
+	"trackers":     {"name", "type", "path", "command", "formula_dir", "workflow_path", "owner", "project_number", "project", "repo", "status_field", "status_todo", "status_in_progress", "status_in_review", "status_needs_human", "status_done"},
 	"workflows":    {"name", "label", "path", "gate_dir", "harness"},
 }
 

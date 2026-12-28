@@ -1,0 +1,709 @@
+package tracker
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os/exec"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Default owner and project number for the lambe GitHub Project tracker.
+const (
+	DefaultGitHubProjectOwner  = "andrew-bierman"
+	DefaultGitHubProjectNumber = 5
+)
+
+// Default workflow status names for the GitHub Project tracker.
+const (
+	DefaultGitHubStatusTodo       = "Todo"
+	DefaultGitHubStatusInProgress = "In Progress"
+	DefaultGitHubStatusInReview   = "In Review"
+	DefaultGitHubStatusNeedsHuman = "Needs Human"
+	DefaultGitHubStatusDone       = "Done"
+)
+
+const (
+	ghMetaEnsureKey      = "lambe_ensure_key"
+	ghMetaOwner          = "lambe_owner"
+	ghMetaHeartbeatAt    = "lambe_heartbeat_at"
+	ghMetaAttempts       = "lambe_attempts"
+	ghMetaAttemptSession = "lambe_attempt_session"
+	ghMetaWakeAt         = "lambe_wake_at"
+	ghMetaDeferReason    = "lambe_defer_reason"
+	ghMetaNeedsHuman     = "lambe_needs_human_reason"
+	ghMetaLastGateOutput = "lambe_last_gate_output"
+	ghMetaTombstone      = "lambe_gate_tombstone"
+	ghMetaReviewFindings = "lambe_review_findings"
+	ghMetaPRURL          = "pr_url"
+	ghMarkerBegin        = "<!-- lambe:metadata -->"
+	ghMarkerEnd          = "<!-- /lambe:metadata -->"
+	ghLabelAttempt       = "lambe-attempt"
+	ghLabelClaimed       = "lambe:claimed"
+	ghLabelInProgress    = "lambe:in-progress"
+	ghLabelInReview      = "lambe:in-review"
+	ghLabelNeedsHuman    = "lambe:needs-human"
+	ghLabelGateFindings  = "lambe:gate-findings"
+	ghLabelPRLink        = "lambe:pr-link"
+	ghLabelDone          = "lambe:done"
+	ghLabelDeferred      = "lambe:deferred"
+	ghLabelTombstoned    = "lambe:tombstoned"
+	ghReadLimit          = 100
+	ghMaxPages           = 200
+	ghCommandOutputCap   = 16 << 20
+	ghErrorStderrCap     = 4096
+)
+
+// ErrCloseComment reports that the terminal status move succeeded but the
+// closing comment could not be recorded.
+var ErrCloseComment = errors.New("close comment failed")
+
+// GitHubProjectConfig configures a tracker backed directly by GitHub Issues
+// and a GitHub Projects v2 board.
+type GitHubProjectConfig struct {
+	Binary           string
+	Owner            string
+	ProjectNumber    int
+	Repo             string
+	StatusField      string
+	StatusTodo       string
+	StatusInProgress string
+	StatusInReview   string
+	StatusNeedsHuman string
+	StatusDone       string
+	Actor            string
+}
+
+// GitHubProject is a tracker.Tracker backed by GitHub Issues and Projects v2.
+// All reads and writes go through the gh CLI; no local database is used.
+type GitHubProject struct {
+	cfg  GitHubProjectConfig
+	bin  string
+	mu   sync.Mutex
+	meta projectMeta
+}
+
+type projectMeta struct {
+	ID         string
+	Title      string
+	FieldID    string
+	FieldName  string
+	Options    []projectOption
+	OptionsSet map[string]string
+}
+
+type projectOption struct {
+	ID   string
+	Name string
+}
+
+type projectItem struct {
+	NodeID     string
+	Repo       string
+	Number     int
+	URL        string
+	Title      string
+	RawBody    string
+	Visible    string
+	Meta       map[string]string
+	Labels     []string
+	Assignees  []string
+	StatusName string
+	Priority   string
+	State      string
+	Closed     bool
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+}
+
+type attemptRecord struct {
+	PGID            int    `json:"pgid,omitempty"`
+	ProcessIdentity string `json:"process_identity,omitempty"`
+	WakeAt          string `json:"wake_at,omitempty"`
+}
+
+type ghError struct {
+	Arg    string
+	Stderr string
+	Err    error
+}
+
+func (e *ghError) Error() string {
+	msg := strings.TrimSpace(e.Stderr)
+	if len(msg) > ghErrorStderrCap {
+		msg = msg[:ghErrorStderrCap]
+	}
+	if msg != "" {
+		return fmt.Sprintf("gh %s: %v: %s", e.Arg, e.Err, msg)
+	}
+	return fmt.Sprintf("gh %s: %v", e.Arg, e.Err)
+}
+
+func (e *ghError) Unwrap() error { return e.Err }
+
+// NewGitHubProject constructs a GitHub Issues/Projects v2 tracker. Empty
+// configuration fields take the documented defaults.
+func NewGitHubProject(cfg GitHubProjectConfig) (*GitHubProject, error) {
+	if strings.TrimSpace(cfg.Owner) == "" {
+		cfg.Owner = DefaultGitHubProjectOwner
+	}
+	if cfg.ProjectNumber == 0 {
+		cfg.ProjectNumber = DefaultGitHubProjectNumber
+	}
+	if cfg.ProjectNumber < 1 {
+		return nil, fmt.Errorf("github project tracker: project number must be positive, got %d", cfg.ProjectNumber)
+	}
+	if strings.TrimSpace(cfg.Repo) == "" {
+		cfg.Repo = cfg.Owner + "/lambe"
+	}
+	if strings.TrimSpace(cfg.StatusField) == "" {
+		cfg.StatusField = "Status"
+	}
+	if strings.TrimSpace(cfg.StatusTodo) == "" {
+		cfg.StatusTodo = DefaultGitHubStatusTodo
+	}
+	if strings.TrimSpace(cfg.StatusInProgress) == "" {
+		cfg.StatusInProgress = DefaultGitHubStatusInProgress
+	}
+	if strings.TrimSpace(cfg.StatusInReview) == "" {
+		cfg.StatusInReview = DefaultGitHubStatusInReview
+	}
+	if strings.TrimSpace(cfg.StatusNeedsHuman) == "" {
+		cfg.StatusNeedsHuman = DefaultGitHubStatusNeedsHuman
+	}
+	if strings.TrimSpace(cfg.StatusDone) == "" {
+		cfg.StatusDone = DefaultGitHubStatusDone
+	}
+	bin, err := resolveGHBinary(cfg.Binary)
+	if err != nil {
+		return nil, fmt.Errorf("github project tracker: %w", err)
+	}
+	return &GitHubProject{cfg: cfg, bin: bin}, nil
+}
+
+// Config returns the normalized configuration used by the tracker.
+func (p *GitHubProject) Config() GitHubProjectConfig { return p.cfg }
+
+func resolveGHBinary(explicit string) (string, error) {
+	if strings.TrimSpace(explicit) != "" {
+		path, err := exec.LookPath(explicit)
+		if err != nil {
+			return "", fmt.Errorf("gh binary %q: %w", explicit, err)
+		}
+		return path, nil
+	}
+	path, err := exec.LookPath("gh")
+	if err != nil {
+		return "", fmt.Errorf("gh binary: %w", err)
+	}
+	return path, nil
+}
+
+func (p *GitHubProject) runGH(ctx context.Context, args ...string) ([]byte, error) {
+	// #nosec G204 -- the gh binary is resolved by NewGitHubProject and argv is fixed flags.
+	cmd := exec.CommandContext(ctx, p.bin, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		arg := ""
+		if len(args) > 0 {
+			arg = args[0]
+		}
+		return nil, &ghError{Arg: arg, Stderr: stderr.String(), Err: err}
+	}
+	if stdout.Len() > ghCommandOutputCap {
+		return nil, fmt.Errorf("gh %s: response exceeds %d bytes", strings.Join(args[:min(2, len(args))], " "), ghCommandOutputCap)
+	}
+	return stdout.Bytes(), nil
+}
+
+type ghGraphQLResponse struct {
+	Data struct {
+		RepositoryOwner struct {
+			ProjectV2 *ghProjectNode `json:"projectV2"`
+		} `json:"repositoryOwner"`
+	} `json:"data"`
+	Errors []struct {
+		Message string `json:"message"`
+	} `json:"errors"`
+}
+
+type ghProjectNode struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	Field *struct {
+		ID      string `json:"id"`
+		Name    string `json:"name"`
+		Options []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"options"`
+	} `json:"field"`
+	Items struct {
+		PageInfo struct {
+			HasNextPage bool   `json:"hasNextPage"`
+			EndCursor   string `json:"endCursor"`
+		} `json:"pageInfo"`
+		Nodes []ghItemNode `json:"nodes"`
+	} `json:"items"`
+}
+
+type ghItemNode struct {
+	ID      string `json:"id"`
+	Content *struct {
+		Typename   string `json:"__typename"`
+		Number     int    `json:"number"`
+		Title      string `json:"title"`
+		Body       string `json:"body"`
+		State      string `json:"state"`
+		URL        string `json:"url"`
+		CreatedAt  string `json:"createdAt"`
+		UpdatedAt  string `json:"updatedAt"`
+		Repository *struct {
+			NameWithOwner string `json:"nameWithOwner"`
+		} `json:"repository"`
+		Labels struct {
+			Nodes []struct {
+				Name string `json:"name"`
+			} `json:"nodes"`
+		} `json:"labels"`
+		Assignees struct {
+			Nodes []struct {
+				Login string `json:"login"`
+			} `json:"nodes"`
+		} `json:"assignees"`
+	} `json:"content"`
+	FieldValues struct {
+		Nodes []struct {
+			Name     string `json:"name"`
+			OptionID string `json:"optionId"`
+			Field    *struct {
+				Name string `json:"name"`
+				ID   string `json:"id"`
+			} `json:"field"`
+		} `json:"nodes"`
+	} `json:"fieldValues"`
+}
+
+const ghProjectQuery = `query($owner: String!, $number: Int!, $statusField: String!, $cursor: String) {
+  repositoryOwner(login: $owner) {
+    ... on User {
+      projectV2(number: $number) {
+        id
+        title
+        field(name: $statusField) { ... on ProjectV2SingleSelectField { id name options { id name } } }
+        items(first: 100, after: $cursor) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            id
+            content {
+              __typename
+              ... on Issue {
+                number title body state url createdAt updatedAt
+                repository { nameWithOwner }
+                labels(first: 50) { nodes { name } }
+                assignees(first: 20) { nodes { login } }
+              }
+              ... on PullRequest {
+                number title body state url createdAt updatedAt
+                repository { nameWithOwner }
+                labels(first: 50) { nodes { name } }
+                assignees(first: 20) { nodes { login } }
+              }
+            }
+            fieldValues(first: 50) {
+              nodes {
+                ... on ProjectV2ItemFieldSingleSelectValue {
+                  name optionId
+                  field { ... on ProjectV2SingleSelectField { name id } }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    ... on Organization {
+      projectV2(number: $number) {
+        id
+        title
+        field(name: $statusField) { ... on ProjectV2SingleSelectField { id name options { id name } } }
+        items(first: 100, after: $cursor) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            id
+            content {
+              __typename
+              ... on Issue {
+                number title body state url createdAt updatedAt
+                repository { nameWithOwner }
+                labels(first: 50) { nodes { name } }
+                assignees(first: 20) { nodes { login } }
+              }
+              ... on PullRequest {
+                number title body state url createdAt updatedAt
+                repository { nameWithOwner }
+                labels(first: 50) { nodes { name } }
+                assignees(first: 20) { nodes { login } }
+              }
+            }
+            fieldValues(first: 50) {
+              nodes {
+                ... on ProjectV2ItemFieldSingleSelectValue {
+                  name optionId
+                  field { ... on ProjectV2SingleSelectField { name id } }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}`
+
+func (p *GitHubProject) readItemsLocked(ctx context.Context) ([]projectItem, error) {
+	items, meta, err := p.readGraphQL(ctx)
+	if err == nil {
+		p.meta = meta
+		return items, nil
+	}
+	gqlErr := err
+	items, meta, fallbackErr := p.readItemListFallback(ctx)
+	if fallbackErr == nil {
+		p.meta = meta
+		return items, nil
+	}
+	return nil, fmt.Errorf("github project read failed: %w", errors.Join(
+		fmt.Errorf("graphql: %w", gqlErr),
+		fmt.Errorf("item-list: %w", fallbackErr),
+	))
+}
+
+func (p *GitHubProject) readGraphQL(ctx context.Context) ([]projectItem, projectMeta, error) {
+	var items []projectItem
+	var meta projectMeta
+	cursor := ""
+	seen := map[string]bool{}
+	for page := 0; ; page++ {
+		if page > ghMaxPages {
+			return nil, meta, fmt.Errorf("project items exceed %d pages", ghMaxPages)
+		}
+		args := []string{
+			"api", "graphql",
+			"-f", "query=" + ghProjectQuery,
+			"-F", "owner=" + p.cfg.Owner,
+			"-F", "number=" + strconv.Itoa(p.cfg.ProjectNumber),
+			"-f", "statusField=" + p.cfg.StatusField,
+		}
+		if cursor != "" {
+			args = append(args, "-f", "cursor="+cursor)
+		}
+		out, err := p.runGH(ctx, args...)
+		if err != nil {
+			return nil, meta, err
+		}
+		var resp ghGraphQLResponse
+		if err := json.Unmarshal(out, &resp); err != nil {
+			return nil, meta, fmt.Errorf("decode graphql response: %w", err)
+		}
+		if len(resp.Errors) > 0 {
+			return nil, meta, fmt.Errorf("graphql error: %s", resp.Errors[0].Message)
+		}
+		project := resp.Data.RepositoryOwner.ProjectV2
+		if project == nil || strings.TrimSpace(project.ID) == "" {
+			return nil, meta, fmt.Errorf("project %s#%d not found or not accessible", p.cfg.Owner, p.cfg.ProjectNumber)
+		}
+		if meta.ID == "" {
+			meta = projectMeta{ID: project.ID, Title: project.Title, FieldName: p.cfg.StatusField, OptionsSet: map[string]string{}}
+			if project.Field != nil {
+				meta.FieldID = project.Field.ID
+				if project.Field.Name != "" {
+					meta.FieldName = project.Field.Name
+				}
+				for _, opt := range project.Field.Options {
+					meta.Options = append(meta.Options, projectOption{ID: opt.ID, Name: opt.Name})
+					meta.OptionsSet[normalizeGitHubStatus(opt.Name)] = opt.Name
+				}
+			}
+		}
+		for _, node := range project.Items.Nodes {
+			item, ok := p.itemFromNode(node, meta)
+			if !ok {
+				continue
+			}
+			items = append(items, item)
+		}
+		if !project.Items.PageInfo.HasNextPage || project.Items.PageInfo.EndCursor == "" || seen[project.Items.PageInfo.EndCursor] {
+			break
+		}
+		seen[project.Items.PageInfo.EndCursor] = true
+		cursor = project.Items.PageInfo.EndCursor
+	}
+	return items, meta, nil
+}
+
+func (p *GitHubProject) itemFromNode(node ghItemNode, meta projectMeta) (projectItem, bool) {
+	if node.Content == nil {
+		return projectItem{}, false
+	}
+	c := node.Content
+	repo := ""
+	if c.Repository != nil {
+		repo = c.Repository.NameWithOwner
+	}
+	if repo == "" || c.Number == 0 {
+		parsedRepo, parsedNum := parseGitHubIssueURL(c.URL)
+		if repo == "" {
+			repo = parsedRepo
+		}
+		if c.Number == 0 {
+			c.Number = parsedNum
+		}
+	}
+	if repo == "" || c.Number == 0 {
+		return projectItem{}, false
+	}
+	item := projectItem{
+		NodeID:     node.ID,
+		Repo:       repo,
+		Number:     c.Number,
+		URL:        c.URL,
+		Title:      c.Title,
+		RawBody:    c.Body,
+		StatusName: "",
+		State:      strings.ToUpper(strings.TrimSpace(c.State)),
+	}
+	item.Visible, item.Meta = splitGitHubBody(c.Body)
+	for _, l := range c.Labels.Nodes {
+		item.Labels = appendUniqueFold(item.Labels, l.Name)
+	}
+	for _, a := range c.Assignees.Nodes {
+		item.Assignees = appendUniqueFold(item.Assignees, a.Login)
+	}
+	item.CreatedAt = parseGitHubTime(c.CreatedAt)
+	item.UpdatedAt = parseGitHubTime(c.UpdatedAt)
+	statusField := normalizeGitHubStatus(p.cfg.StatusField)
+	if meta.FieldName != "" {
+		statusField = normalizeGitHubStatus(meta.FieldName)
+	}
+	for _, fv := range node.FieldValues.Nodes {
+		name := ""
+		if fv.Field != nil {
+			name = fv.Field.Name
+		}
+		norm := normalizeGitHubStatus(name)
+		if fv.Name == "" && norm == "" {
+			continue
+		}
+		switch norm {
+		case statusField, "status":
+			if fv.Name != "" {
+				item.StatusName = fv.Name
+			}
+		case "priority":
+			item.Priority = fv.Name
+		}
+	}
+	p.finalizeItem(&item)
+	return item, true
+}
+
+var githubPRURLPattern = regexp.MustCompile(`https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+`)
+
+func parseGitHubIssueURL(raw string) (string, int) {
+	raw = strings.TrimSpace(raw)
+	pattern := regexp.MustCompile(`https?://github\.com/([^/\s]+)/([^/\s]+)/(?:issues|pull)/([0-9]+)`)
+	m := pattern.FindStringSubmatch(raw)
+	if len(m) != 4 {
+		return "", 0
+	}
+	num, err := strconv.Atoi(m[3])
+	if err != nil {
+		return "", 0
+	}
+	return m[1] + "/" + m[2], num
+}
+
+func parseGitHubTime(raw string) time.Time {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+		if t, err := time.Parse(layout, raw); err == nil {
+			return t.UTC()
+		}
+	}
+	return time.Time{}
+}
+
+func normalizeGitHubStatus(s string) string {
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+func appendUniqueFold(list []string, value string) []string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return list
+	}
+	for _, existing := range list {
+		if strings.EqualFold(existing, value) {
+			return list
+		}
+	}
+	return append(list, value)
+}
+
+func removeFold(list []string, value string) []string {
+	out := list[:0]
+	for _, existing := range list {
+		if !strings.EqualFold(existing, value) {
+			out = append(out, existing)
+		}
+	}
+	return out
+}
+
+func hasFold(list []string, value string) bool {
+	for _, existing := range list {
+		if strings.EqualFold(existing, value) {
+			return true
+		}
+	}
+	return false
+}
+
+func splitGitHubBody(raw string) (string, map[string]string) {
+	meta := map[string]string{}
+	begin := strings.LastIndex(raw, ghMarkerBegin)
+	if begin < 0 {
+		return raw, meta
+	}
+	end := strings.Index(raw[begin:], ghMarkerEnd)
+	if end < 0 {
+		return raw, meta
+	}
+	end += begin
+	block := raw[begin+len(ghMarkerBegin) : end]
+	visible := strings.TrimRight(raw[:begin], "\r\n")
+	if parsed, ok := decodeMetadataBlock(block); ok {
+		return visible, parsed
+	}
+	return visible, meta
+}
+
+func decodeMetadataBlock(block string) (map[string]string, bool) {
+	meta := map[string]string{}
+	trimmed := strings.TrimSpace(block)
+	if strings.HasPrefix(trimmed, "{") {
+		if err := json.Unmarshal([]byte(trimmed), &meta); err != nil {
+			return nil, false
+		}
+		return meta, true
+	}
+	for _, line := range strings.Split(block, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, value, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		if key == "" {
+			continue
+		}
+		if unquoted, err := strconv.Unquote(value); err == nil {
+			value = unquoted
+		}
+		meta[key] = value
+	}
+	return meta, true
+}
+
+func renderGitHubBody(visible string, meta map[string]string) string {
+	visible = strings.TrimRight(visible, "\r\n")
+	if len(meta) == 0 {
+		if visible == "" {
+			return ""
+		}
+		return visible + "\n"
+	}
+	data, err := json.Marshal(meta)
+	if err != nil {
+		data = []byte("{}")
+	}
+	block := ghMarkerBegin + "\n" + string(data) + "\n" + ghMarkerEnd
+	if visible == "" {
+		return block + "\n"
+	}
+	return visible + "\n\n" + block + "\n"
+}
+
+func (p *GitHubProject) finalizeItem(item *projectItem) {
+	if item.Meta == nil {
+		item.Meta = map[string]string{}
+	}
+	if item.URL == "" && item.Repo != "" && item.Number > 0 {
+		item.URL = fmt.Sprintf("https://github.com/%s/issues/%d", item.Repo, item.Number)
+	}
+	if item.State == "" {
+		item.State = p.stateName(*item)
+	}
+	item.Closed = item.State == "CLOSED" || item.State == "MERGED" || normalizeGitHubStatus(item.StatusName) == normalizeGitHubStatus(p.cfg.StatusDone)
+	if item.State == "" || (item.State != "CLOSED" && item.State != "MERGED" && normalizeGitHubStatus(item.StatusName) == normalizeGitHubStatus(p.cfg.StatusDone)) {
+		item.State = p.cfg.StatusDone
+	}
+}
+
+func (p *GitHubProject) stateName(item projectItem) string {
+	if strings.TrimSpace(item.StatusName) != "" {
+		return item.StatusName
+	}
+	return p.cfg.StatusTodo
+}
+
+func (p *GitHubProject) trackerID(item projectItem) string {
+	return fmt.Sprintf("%s#%d", item.Repo, item.Number)
+}
+
+func (p *GitHubProject) findItem(items []projectItem, id string) *projectItem {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil
+	}
+	for i := range items {
+		item := &items[i]
+		if p.trackerID(*item) == id || item.NodeID == id || item.Meta[ghMetaEnsureKey] == id {
+			return item
+		}
+	}
+	for i := range items {
+		item := &items[i]
+		if item.Meta[ghMetaAttemptSession] == id || item.Meta["lambe_session"] == id {
+			return item
+		}
+	}
+	return nil
+}
+
+func (p *GitHubProject) validateTaskID(id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" || strings.HasPrefix(id, "-") {
+		return fmt.Errorf("invalid task ID %q", id)
+	}
+	return nil
+}
