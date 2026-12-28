@@ -58,8 +58,17 @@ func checkStores(stores []*config.Config, check func(*config.Config) []checkResu
 }
 
 // usesBeads reports whether the configuration's store is read through bd.
+// Command and GitHub Project stores are adapter-backed and need no Beads.
 func usesBeads(cfg *config.Config) bool {
-	return len(cfg.Trackers) != 0 && cfg.Trackers[0].Type != "command"
+	if len(cfg.Trackers) == 0 {
+		return false
+	}
+	switch cfg.Trackers[0].Type {
+	case "command", "github-project", "github":
+		return false
+	default:
+		return true
+	}
 }
 
 // checkStoreStates reports the stores a multiplexed daemon cannot supervise

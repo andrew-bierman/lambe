@@ -388,7 +388,8 @@ func requireLocalTracker(cfg *config.Config) error {
 		return errors.New("no trackers configured; run `lambe init` to create a config")
 	}
 	dir := cfg.Trackers[0].Path
-	if cfg.Trackers[0].Type == "command" {
+	switch cfg.Trackers[0].Type {
+	case "command", "github-project", "github":
 		return nil
 	}
 	if dir == "" {

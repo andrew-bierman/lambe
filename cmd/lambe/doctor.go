@@ -353,7 +353,9 @@ func checkTracker(ctx context.Context, cfg *config.Config) []checkResult {
 		return []checkResult{{Name: "tracker", Status: statusFail, Detail: "no trackers configured", Fix: "add a trackers entry to the config"}}
 	}
 	tr := cfg.Trackers[0]
-	if tr.Type == "command" {
+	location := tr.Path
+	switch tr.Type {
+	case "command":
 		_, actor := hostIdentity(cfg)
 		probe, cancel := context.WithTimeout(ctx, 5*time.Second)
 		err := daemon.CheckTracker(probe, tr, actor)
@@ -361,12 +363,26 @@ func checkTracker(ctx context.Context, cfg *config.Config) []checkResult {
 		if err != nil {
 			return []checkResult{{Name: "tracker", Status: statusFail, Detail: fmt.Sprintf("%s: %v", tr.Name, err), Fix: "verify the configured tracker command and its protocol capabilities"}}
 		}
-	} else if _, err := os.Stat(filepath.Join(tr.Path, ".beads")); err != nil {
-		return []checkResult{{Name: "tracker", Status: statusFail, Detail: fmt.Sprintf("%s: %v", tr.Name, err), Fix: "run `bd init` in " + tr.Path}}
-	} else if !isBeadsStore(tr.Path) {
-		return []checkResult{{Name: "tracker", Status: statusFail, Detail: fmt.Sprintf("%s: %s/.beads is not an initialized Beads store", tr.Name, tr.Path), Fix: "run `bd init` in " + tr.Path}}
+	case "github-project", "github":
+		_, actor := hostIdentity(cfg)
+		probe, cancel := context.WithTimeout(ctx, 15*time.Second)
+		store, err := daemon.OpenTracker(tr, "", actor)
+		if err == nil {
+			err = store.Init(probe)
+		}
+		cancel()
+		if err != nil {
+			return []checkResult{{Name: "tracker", Status: statusFail, Detail: fmt.Sprintf("%s: %v", tr.Name, err), Fix: "verify gh is installed and authenticated and the project owner/number and repo are correct"}}
+		}
+		location = fmt.Sprintf("%s/#%d", tr.Owner, tr.ProjectNumber)
+	default:
+		if _, err := os.Stat(filepath.Join(tr.Path, ".beads")); err != nil {
+			return []checkResult{{Name: "tracker", Status: statusFail, Detail: fmt.Sprintf("%s: %v", tr.Name, err), Fix: "run `bd init` in " + tr.Path}}
+		} else if !isBeadsStore(tr.Path) {
+			return []checkResult{{Name: "tracker", Status: statusFail, Detail: fmt.Sprintf("%s: %s/.beads is not an initialized Beads store", tr.Name, tr.Path), Fix: "run `bd init` in " + tr.Path}}
+		}
 	}
-	rs := []checkResult{{Name: "tracker", Status: statusOK, Detail: fmt.Sprintf("%s (%s) at %s", tr.Name, tr.Type, tr.Path)}}
+	rs := []checkResult{{Name: "tracker", Status: statusOK, Detail: fmt.Sprintf("%s (%s) at %s", tr.Name, tr.Type, location)}}
 	gates := checkResult{Name: "gates"}
 	if err := requireGates(cfg); err != nil {
 		gates.Status, gates.Detail = statusFail, err.Error()
