@@ -264,7 +264,8 @@ type Runner struct {
 	// process runner.
 	Review ReviewRunner
 	// ReviewBuilder optionally supplies the attempt's builder harness/model
-	// for self-review rejection when the gate config omits builder.
+	// for self-review rejection when GateRequest.Builder is empty; it is a
+	// fallback for callers that cannot populate the request directly.
 	ReviewBuilder func(symphony.GateRequest) symphony.HarnessChoice
 	// Log is the diagnostics sink.
 	Log *slog.Logger
