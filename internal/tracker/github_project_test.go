@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -748,5 +749,136 @@ func TestGitHubProjectNeedsHumanReopenAndBoundedOutput(t *testing.T) {
 	}
 	if reason, err := p.Get(ctx, fakeIssue206, "lambe_needs_human_reason"); err != nil || reason != "" {
 		t.Errorf("stale needs_human_reason after reopen claim = %q, %v", reason, err)
+	}
+}
+
+func countFakeCalls(t *testing.T, statePath, prefix string) int {
+	t.Helper()
+	n := 0
+	for _, call := range readFakeState(t, statePath).Calls {
+		if strings.HasPrefix(call, prefix) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestGitHubProjectReadSnapshotReuseAndInvalidation(t *testing.T) {
+	t.Parallel()
+	statePath := fakeGHStateFile(t, fakeGHState{Items: []fakeGHItem{
+		{Repo: fakeLambeRepo, Number: 206, Title: "Ready task", Body: "Body.\n", Labels: []string{"backend"}, Status: "Todo"},
+		{Repo: fakeLambeRepo, Number: 207, Title: "Blocked task", Body: "Blocked.\n", Labels: []string{"backend", "lambe:needs-human"}, Status: "Needs Human"},
+	}})
+	wrapper := writeFakeGHWrapper(t, statePath)
+	p := newFakeGitHubProject(t, wrapper, "lambe@host-a")
+	baseCtx := t.Context()
+
+	// Without WithReadSnapshot, every read hits gh directly (no cross-call staleness).
+	if _, err := p.Dispatchable(baseCtx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusReady}}); err != nil {
+		t.Fatalf("uncached Dispatchable 1: %v", err)
+	}
+	if _, err := p.Dispatchable(baseCtx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusNeedsHuman}}); err != nil {
+		t.Fatalf("uncached Dispatchable 2: %v", err)
+	}
+	if got := countFakeCalls(t, statePath, "api graphql"); got != 2 {
+		t.Fatalf("uncached graphql calls = %d, want 2", got)
+	}
+
+	// Inside WithReadSnapshot, Init + every read-only query (including nested
+	// WithReadSnapshot) share a single board read.
+	snapCtx := tracker.WithReadSnapshot(baseCtx)
+	nestedCtx := tracker.WithReadSnapshot(snapCtx)
+	if nestedCtx != snapCtx {
+		t.Fatal("nested WithReadSnapshot did not reuse outer snapshot context")
+	}
+	if err := p.Init(snapCtx); err != nil {
+		t.Fatalf("Init(snapCtx): %v", err)
+	}
+	if _, err := p.ListAttempts(nestedCtx); err != nil {
+		t.Fatalf("ListAttempts: %v", err)
+	}
+	ready, err := p.Dispatchable(snapCtx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusReady}})
+	if err != nil || len(ready) != 1 || ready[0].ID != fakeIssue206 {
+		t.Fatalf("Dispatchable ready = %v, %v", dispIDs(ready), err)
+	}
+	if parked, err := p.Dispatchable(nestedCtx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusNeedsHuman}}); err != nil || len(parked) != 1 {
+		t.Fatalf("Dispatchable needs_human = %v, %v", dispIDs(parked), err)
+	}
+	if rows, err := p.Readiness(snapCtx, []string{"backend"}, nil); err != nil || len(rows) != 1 {
+		t.Fatalf("Readiness = %+v, %v", rows, err)
+	}
+	if _, err := p.Attempts(snapCtx, fakeIssue206); err != nil {
+		t.Fatalf("Attempts: %v", err)
+	}
+	if st, err := p.IssueStatus(snapCtx, fakeIssue206); err != nil || st != tracker.StatusOpen {
+		t.Fatalf("IssueStatus = %q, %v; want open", st, err)
+	}
+	if _, err := p.Get(snapCtx, fakeIssue206, "lambe_owner"); err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if tomb, err := p.IsTombstoned(snapCtx, fakeIssue206); err != nil || tomb {
+		t.Fatalf("IsTombstoned = %v, %v", tomb, err)
+	}
+	if ok, err := p.HasEnqueueReceipt(snapCtx, fakeIssue206, "r1"); err != nil || ok {
+		t.Fatalf("HasEnqueueReceipt = %v, %v", ok, err)
+	}
+	if got := countFakeCalls(t, statePath, "api graphql"); got != 3 {
+		t.Fatalf("graphql calls after 10 snapshot reads = %d, want 3 (2 uncached + 1 snapshot)", got)
+	}
+
+	// A separate snapshot context populated before a write must ALSO be
+	// invalidated when a write occurs on any context.
+	otherSnapCtx := tracker.WithReadSnapshot(baseCtx)
+	if _, err := p.Dispatchable(otherSnapCtx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusReady}}); err != nil {
+		t.Fatalf("otherSnapCtx warm: %v", err)
+	}
+	callsBeforeClaim := countFakeCalls(t, statePath, "api graphql")
+	if _, err := p.Claim(snapCtx, fakeIssue206); err != nil {
+		t.Fatalf("Claim: %v", err)
+	}
+	// Claim must bypass the snapshot and read fresh before mutating.
+	if got := countFakeCalls(t, statePath, "api graphql"); got != callsBeforeClaim+1 {
+		t.Fatalf("Claim graphql calls = %d, want %d (fresh read required for CAS)", got, callsBeforeClaim+1)
+	}
+	// Both snapCtx and otherSnapCtx must immediately observe the claimed state.
+	if st, err := p.IssueStatus(snapCtx, fakeIssue206); err != nil || st != tracker.StatusInProgress {
+		t.Fatalf("snapCtx IssueStatus after Claim = %q, %v; want in_progress", st, err)
+	}
+	if st, err := p.IssueStatus(otherSnapCtx, fakeIssue206); err != nil || st != tracker.StatusInProgress {
+		t.Fatalf("otherSnapCtx IssueStatus after Claim = %q, %v; want in_progress", st, err)
+	}
+
+	// Concurrent reads and writes sharing a snapshot context must stay race-free.
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = p.Dispatchable(snapCtx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusInProgress}})
+			_, _ = p.ListAttempts(snapCtx)
+		}()
+	}
+	if err := p.Heartbeat(snapCtx, fakeIssue206); err != nil {
+		t.Fatalf("Heartbeat: %v", err)
+	}
+	wg.Wait()
+
+	// Fallback item-list path also reuses a single read inside WithReadSnapshot.
+	fbPath := fakeGHStateFile(t, fakeGHState{FailGraphQL: true, Items: []fakeGHItem{
+		{Repo: fakeLambeRepo, Number: 206, Title: "Fallback", Body: "ok", Labels: []string{"backend"}, Status: "Todo"},
+	}})
+	fb := newFakeGitHubProject(t, writeFakeGHWrapper(t, fbPath), "lambe@host-a")
+	fbCtx := tracker.WithReadSnapshot(baseCtx)
+	if _, err := fb.ListAttempts(fbCtx); err != nil {
+		t.Fatalf("fb ListAttempts: %v", err)
+	}
+	if _, err := fb.Dispatchable(fbCtx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusReady}}); err != nil {
+		t.Fatalf("fb Dispatchable: %v", err)
+	}
+	if _, err := fb.Readiness(fbCtx, []string{"backend"}, nil); err != nil {
+		t.Fatalf("fb Readiness: %v", err)
+	}
+	if got := countFakeCalls(t, fbPath, "project item-list"); got != 1 {
+		t.Fatalf("fallback item-list calls under WithReadSnapshot = %d, want 1", got)
 	}
 }

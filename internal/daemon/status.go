@@ -104,6 +104,7 @@ type Report struct {
 // way made a production-sized hub report take minutes; every section here
 // joins the same grouped set instead.
 func BuildReport(ctx context.Context, tr tracker.Tracker, labels, routeLabels []string) (Report, error) {
+	ctx = tracker.WithReadSnapshot(ctx)
 	rep, err := buildReport(ctx, tr, labels)
 	if err != nil {
 		return rep, err
@@ -120,6 +121,7 @@ func BuildReport(ctx context.Context, tr tracker.Tracker, labels, routeLabels []
 // buildReport reads every section but the queue, which `lambe status` does
 // not print and so does not pay for.
 func buildReport(ctx context.Context, tr tracker.Tracker, labels []string) (Report, error) {
+	ctx = tracker.WithReadSnapshot(ctx)
 	rep := Report{}
 
 	// A failed attempt read degrades to "no attempts known": the sections
@@ -362,6 +364,7 @@ func readReport(ctx context.Context, cfg *config.Config, machine string) (Report
 	if len(cfg.Trackers) == 0 {
 		return Report{}, errors.New("no trackers configured")
 	}
+	ctx = tracker.WithReadSnapshot(ctx)
 	t := cfg.Trackers[0]
 	local, err := OpenTracker(t, "", "lambe@"+machine)
 	if err != nil {

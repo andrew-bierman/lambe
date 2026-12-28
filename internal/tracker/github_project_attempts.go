@@ -21,7 +21,7 @@ func (p *GitHubProject) PutAttempt(ctx context.Context, a Attempt) error {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	items, err := p.readItemsLocked(ctx)
+	items, err := p.readItemsFreshLocked(ctx)
 	if err != nil {
 		return err
 	}
@@ -90,7 +90,7 @@ func (p *GitHubProject) createAttemptIssueLocked(ctx context.Context, sessionID 
 func (p *GitHubProject) Attempts(ctx context.Context, sessionID string) ([]Attempt, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	items, err := p.readItemsLocked(ctx)
+	items, err := p.readItemsCachedLocked(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -134,7 +134,7 @@ func attemptsFromMeta(sessionID string, meta map[string]string) []Attempt {
 func (p *GitHubProject) ListAttempts(ctx context.Context) ([]Attempt, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	items, err := p.readItemsLocked(ctx)
+	items, err := p.readItemsCachedLocked(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -159,7 +159,7 @@ func (p *GitHubProject) ListAttempts(ctx context.Context) ([]Attempt, error) {
 func (p *GitHubProject) ListByMetadata(ctx context.Context, key, value string) ([]Issue, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	items, err := p.readItemsLocked(ctx)
+	items, err := p.readItemsCachedLocked(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -226,7 +226,7 @@ func (p *GitHubProject) AddWorkflowLabelWithReceipt(ctx context.Context, id, lab
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	item, err := p.loadItemLocked(ctx, id)
+	item, err := p.loadItemFreshLocked(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -261,7 +261,7 @@ func (p *GitHubProject) AddWorkflowLabelWithReceipt(ctx context.Context, id, lab
 func (p *GitHubProject) HasEnqueueReceipt(ctx context.Context, id, receipt string) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	item, err := p.loadItemLocked(ctx, id)
+	item, err := p.loadItemCachedLocked(ctx, id)
 	if err != nil {
 		return false, err
 	}
