@@ -25,11 +25,35 @@ func OpenTracker(t config.Tracker, bdBin, actor string) (TaskStore, error) {
 	switch t.Type {
 	case "command":
 		return tracker.NewCommand(t.Command, t.Path, actor)
+	case "github-project", "github":
+		return newGitHubProjectTracker(t, actor)
 	case "", "hub", "repo":
 		return tracker.NewLocal(bdBin, t.Path, actor)
 	default:
 		return nil, fmt.Errorf("unknown task store type %q", t.Type)
 	}
+}
+
+// newGitHubProjectTracker builds the zero-Dolt tracker from one configured
+// entry. Both OpenTracker and DefaultWire go through it so offline commands
+// and the supervised daemon see the same project, status mapping, and actor.
+func newGitHubProjectTracker(t config.Tracker, actor string) (*tracker.GitHubProject, error) {
+	gh, err := tracker.NewGitHubProject(tracker.GitHubProjectConfig{
+		Owner:            t.Owner,
+		ProjectNumber:    t.ProjectNumber,
+		Repo:             t.Repo,
+		StatusField:      t.StatusField,
+		StatusTodo:       t.StatusTodo,
+		StatusInProgress: t.StatusInProgress,
+		StatusInReview:   t.StatusInReview,
+		StatusNeedsHuman: t.StatusNeedsHuman,
+		StatusDone:       t.StatusDone,
+		Actor:            actor,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("github project tracker: %w", err)
+	}
+	return gh, nil
 }
 
 // CheckTracker checks that the configured task store can answer a read-only probe.

@@ -85,18 +85,7 @@ func DefaultWire(cfg *config.Config, bdBin, actor string) func(*Assembly) error 
 				return save(context.Background(), sessionID, pgid)
 			}
 		case "github-project", "github":
-			gh, err := tracker.NewGitHubProject(tracker.GitHubProjectConfig{
-				Owner:            primary.Owner,
-				ProjectNumber:    primary.ProjectNumber,
-				Repo:             primary.Repo,
-				StatusField:      primary.StatusField,
-				StatusTodo:       primary.StatusTodo,
-				StatusInProgress: primary.StatusInProgress,
-				StatusInReview:   primary.StatusInReview,
-				StatusNeedsHuman: primary.StatusNeedsHuman,
-				StatusDone:       primary.StatusDone,
-				Actor:            actor,
-			})
+			gh, err := newGitHubProjectTracker(primary, actor)
 			if err != nil {
 				return fmt.Errorf("wire github project tracker: %w", err)
 			}

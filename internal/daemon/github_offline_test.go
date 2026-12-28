@@ -1,0 +1,136 @@
+package daemon_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/andrew-bierman/lambe/internal/config"
+	"github.com/andrew-bierman/lambe/internal/daemon"
+	"github.com/andrew-bierman/lambe/internal/httpstate"
+	"github.com/andrew-bierman/lambe/internal/ops"
+)
+
+// writeOfflineFakeGH installs a gh CLI that fails GraphQL and serves a fixed
+// project item list, so the GitHub tracker exercises its item-list fallback
+// without a live network or Dolt.
+func writeOfflineFakeGH(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	body := "In progress work\n\n<!-- lambe:metadata -->\n{\"lambe_owner\":\"lambe@host\"}\n<!-- /lambe:metadata -->\n"
+	items := map[string]any{"items": []map[string]any{
+		{
+			"id": "PVTI_offline_207", "status": "In progress", "title": "Active claim", "url": "https://github.com/andrew-bierman/lambe/issues/207",
+			"labels": []string{"lambe:claimed", "lambe:in-progress"}, "assignees": []string{},
+			"content": map[string]any{
+				"__typename": "Issue", "type": "Issue", "number": 207, "title": "Active claim", "body": body,
+				"state": "OPEN", "url": "https://github.com/andrew-bierman/lambe/issues/207",
+				"repository": "andrew-bierman/lambe", "createdAt": "2026-01-13T01:02:03Z", "updatedAt": "2026-01-13T01:02:03Z",
+			},
+		},
+		{
+			"id": "PVTI_offline_206", "status": "Todo", "title": "Open task", "url": "https://github.com/andrew-bierman/lambe/issues/206",
+			"labels": []string{"backend"}, "assignees": []string{},
+			"content": map[string]any{
+				"__typename": "Issue", "type": "Issue", "number": 206, "title": "Open task", "body": "Open task body",
+				"state": "OPEN", "url": "https://github.com/andrew-bierman/lambe/issues/206",
+				"repository": "andrew-bierman/lambe", "createdAt": "2026-01-13T01:02:03Z", "updatedAt": "2026-01-13T01:02:03Z",
+			},
+		},
+	}}
+	encoded, err := json.Marshal(items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	itemsPath := filepath.Join(dir, "items.json")
+	if err := os.WriteFile(itemsPath, encoded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+  "api graphql") echo "no graphql in offline test" >&2; exit 1 ;;
+  "project item-list") cat '%s' ;;
+  "project field-list") echo '{"fields":[]}' ;;
+  "project item-edit"|"project item-add"|"issue edit"|"issue comment"|"issue close"|"issue create") exit 0 ;;
+  *) echo "unexpected fake gh: $*" >&2; exit 2 ;;
+esac
+`, itemsPath)
+	gh := filepath.Join(dir, "gh")
+	if err := os.WriteFile(gh, []byte(script), 0o700); err != nil { // #nosec G306 -- private test fixture executable
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return dir
+}
+
+func TestGitHubProjectOfflineStatusClaimsReleaseAndEnqueue(t *testing.T) {
+	writeOfflineFakeGH(t)
+	t.Setenv("HOME", t.TempDir())
+	stateDir, repoDir, gateDir := t.TempDir(), t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(gateDir, "g.formula.toml"), []byte("[gate]\ntype = \"shell\"\ncommand = \"exit 0\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	workflow := filepath.Join(repoDir, "WORKFLOW.md")
+	if err := os.WriteFile(workflow, []byte("---\nagent:\n  max_concurrent_agents: 2\n---\nWork {{ issue }}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{
+		Trackers: []config.Tracker{{
+			Name: "hq", Type: "github-project", Path: repoDir,
+			Owner: "andrew-bierman", ProjectNumber: 5, Repo: "andrew-bierman/lambe",
+			StatusField: "Status", StatusTodo: "Todo", StatusInProgress: "In progress",
+			StatusInReview: "In review", StatusNeedsHuman: "Needs Human", StatusDone: "Done",
+		}},
+		Workflows: []config.NamedWorkflow{{Name: "docs", Label: "route:docs", GateDir: gateDir, Path: workflow}},
+	}
+
+	// lambe status / offline state snapshot.
+	var status strings.Builder
+	if err := daemon.Status(&status, cfg, "host"); err != nil {
+		t.Fatalf("daemon.Status: %v", err)
+	}
+	if !strings.Contains(status.String(), "andrew-bierman/lambe#207") {
+		t.Errorf("status output missing active claim:\n%s", status.String())
+	}
+
+	// Seed one recorded orphaned claim for #207.
+	dir := daemon.CheckpointDir(stateDir, cfg)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	record := `{"version":1,"phase":"legacy-blocked","issue":{"ID":"andrew-bierman/lambe#207","Assignee":"lambe@host"},"workflow":{"MaxTurns":1},"key":"andrew-bierman/lambe#207","workspace":"/nonexistent/workspace","blocked_since":"2026-11-01T00:00:00Z"}`
+	if err := os.WriteFile(filepath.Join(dir, "claim.json"), []byte(record), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := ops.New(ops.Options{
+		Config: cfg, StateDir: stateDir, Machine: "host", Actor: "lambe@host", Version: "test",
+	})
+	defer svc.Close()
+	ctx := context.Background()
+
+	claims, err := svc.Claims(ctx)
+	if err != nil {
+		t.Fatalf("svc.Claims: %v", err)
+	}
+	if len(claims.Claims) != 1 || claims.Claims[0].Issue != "andrew-bierman/lambe#207" {
+		t.Fatalf("claims = %+v, want one orphaned #207 claim", claims.Claims)
+	}
+
+	released, err := svc.ReleaseClaim(ctx, httpstate.ClaimReleaseRequest{Issue: "andrew-bierman/lambe#207", Force: true})
+	if err != nil || !released.Released {
+		t.Fatalf("svc.ReleaseClaim = %+v, %v", released, err)
+	}
+
+	out, err := svc.EnqueueLocal(ctx, "andrew-bierman/lambe#206", "docs", true)
+	if err != nil {
+		t.Fatalf("svc.EnqueueLocal: %v", err)
+	}
+	if !out.Response.Applied || !out.Response.WouldAddLabel || out.Plan.Workflow.Label != "route:docs" {
+		t.Errorf("enqueue outcome = %+v (plan %+v)", out.Response, out.Plan)
+	}
+}
