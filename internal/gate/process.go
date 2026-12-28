@@ -47,8 +47,17 @@ func exitFailure(err error, argv []string, output string) error {
 // runProcess runs argv in its own process group, which is gone when it
 // returns. It is proc.RunCommand with the caller's writers.
 func runProcess(ctx context.Context, dir string, stdout, stderr io.Writer, argv []string) error {
+	return runProcessEnv(ctx, dir, nil, stdout, stderr, argv)
+}
+
+// runProcessEnv is runProcess with an explicit environment. A nil env inherits
+// the current process environment.
+func runProcessEnv(ctx context.Context, dir string, env []string, stdout, stderr io.Writer, argv []string) error {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) // #nosec G204 -- validated operator configuration or fixed argv
 	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, stdout, stderr
+	if env != nil {
+		cmd.Env = env
+	}
 	proc.PrepareGroup(cmd)
 	cmd.WaitDelay = time.Second // a descendant holding the pipe must not outlive the command
 	cmd.Cancel = func() error { return proc.CancelGroup(cmd) }

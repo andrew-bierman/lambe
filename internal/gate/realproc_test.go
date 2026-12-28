@@ -33,13 +33,55 @@ func putGh(t *testing.T, body string) {
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
+// sanitizedGitEnv removes inherited GIT_* repository-selection variables so
+// fixture git commands operate on their temp repo, not the caller's checkout.
+func sanitizedGitEnv() []string {
+	env := os.Environ()
+	out := make([]string, 0, len(env)+2)
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(key, "GIT_") {
+			continue
+		}
+		out = append(out, entry)
+	}
+	out = append(out, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
+	return out
+}
+
+// unsetGitRepoEnv clears inherited repository-selection variables for the rest
+// of the test. Fake tools (gh) spawned by the runner inherit the process env,
+// so leaving GIT_DIR set would make their git queries read the operator's
+// checkout instead of the fixture repository.
+func unsetGitRepoEnv(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{
+		"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+		"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+		"GIT_PREFIX", "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES",
+		"GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+	} {
+		value, ok := os.LookupEnv(key)
+		if !ok {
+			continue
+		}
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatalf("unset %s: %v", key, err)
+		}
+		key, value := key, value
+		t.Cleanup(func() { _ = os.Setenv(key, value) })
+	}
+}
+
 // gitCheckout creates a repository with one commit and returns its HEAD.
 func gitCheckout(t *testing.T) (dir string, commit func() string) {
 	t.Helper()
+	unsetGitRepoEnv(t)
 	dir = t.TempDir()
 	git := func(args ...string) string {
 		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"}, args...)...) // #nosec G204 -- fixed test arguments
 		cmd.Dir = dir
+		cmd.Env = sanitizedGitEnv()
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("git %v: %v: %s", args, err, out)

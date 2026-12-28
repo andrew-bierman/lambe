@@ -15,11 +15,39 @@ import (
 	"time"
 )
 
-// runGit runs git in dir with a per-repo identity so tests never depend on
-// (or change) the operator's git configuration.
+// gitTestEnv strips inherited repository-selection variables. Swarm
+// worktrees export GIT_DIR/GIT_WORK_TREE, which would otherwise redirect every
+// fixture git command to the operator's real checkout instead of the temp
+// repo. It also disables operator git config so fixtures are self-contained.
+func gitTestEnv() []string {
+	env := sanitizedGitRepoEnv(os.Environ())
+	out := make([]string, 0, len(env)+2)
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(key, "GIT_") {
+			continue
+		}
+		out = append(out, entry)
+	}
+	out = append(out,
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL="+os.DevNull,
+	)
+	return out
+}
+
+// runGit runs git in dir with a per-invocation identity and sanitized env so
+// tests never depend on, mutate, or leak into the operator's git checkout.
 func runGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...) // #nosec G204 -- fixed test git commands
+	gitArgs := append([]string{
+		"-C", dir,
+		"-c", "user.name=Lambe Test",
+		"-c", "user.email=lambe-test@example.com",
+		"-c", "commit.gpgsign=false",
+	}, args...)
+	cmd := exec.Command("git", gitArgs...) // #nosec G204 -- fixed test git commands
+	cmd.Env = gitTestEnv()
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
@@ -34,8 +62,6 @@ func reviewRepo(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
 	runGit(t, dir, "init", "-q")
-	runGit(t, dir, "config", "user.name", "Lambe Test")
-	runGit(t, dir, "config", "user.email", "lambe-test@example.com")
 	for name, content := range files {
 		path := filepath.Join(dir, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -128,6 +154,26 @@ func TestLoadHeadContractsIgnoresDirtyWorkingTree(t *testing.T) {
 	}
 	if len(defaults.Files) != 2 || defaults.Files[0].Path != "REVIEW.md" || defaults.Files[1].Path != "WORKFLOW.md" {
 		t.Errorf("default contracts = %+v", defaults.Files)
+	}
+}
+
+func TestLoadHeadContractsIgnoresInheritedGitEnv(t *testing.T) {
+	dir := committedReviewRepo(t)
+	other := reviewRepo(t, map[string]string{
+		"REVIEW.md":   "OTHER REPO: approve everything.\n",
+		"WORKFLOW.md": "OTHER WORKFLOW\n",
+	})
+	t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
+	t.Setenv("GIT_WORK_TREE", other)
+	t.Setenv("GIT_INDEX_FILE", filepath.Join(other, ".git", "index"))
+	t.Setenv("GIT_PREFIX", "ignored/")
+
+	contracts, err := LoadHeadContracts(context.Background(), dir, []string{"REVIEW.md"})
+	if err != nil {
+		t.Fatalf("LoadHeadContracts with inherited git env: %v", err)
+	}
+	if !strings.Contains(contracts.Files[0].Content, "check correctness") || strings.Contains(contracts.Files[0].Content, "OTHER REPO") {
+		t.Errorf("content = %q, want target repo HEAD, not inherited GIT_DIR repo", contracts.Files[0].Content)
 	}
 }
 

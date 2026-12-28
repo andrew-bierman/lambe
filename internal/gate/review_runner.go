@@ -143,11 +143,6 @@ var (
 	ErrReviewOutput = errors.New("review gate: reviewer output is not valid structured findings")
 )
 
-// defaultReviewContractFiles are the default HEAD-pinned contracts. The gate
-// parser also defaults contract_files to these; the runner defaults too so a
-// directly constructed ReviewRequest cannot silently skip contract loading.
-var defaultReviewContractFiles = []string{"REVIEW.md", "WORKFLOW.md"}
-
 // LoadHeadContracts reads each contract path from committed HEAD using
 // `git show HEAD:<path>` in repoDir. Working-tree edits, staged changes, and
 // untracked files are ignored, so an agent cannot weaken its own gate by
@@ -156,8 +151,11 @@ func LoadHeadContracts(ctx context.Context, repoDir string, paths []string) (Con
 	if strings.TrimSpace(repoDir) == "" {
 		return ContractSet{}, fmt.Errorf("load contracts: repository directory is required")
 	}
+	// The gate parser defaults contract_files to DefaultReviewContractFiles;
+	// the runner defaults too so a directly constructed ReviewRequest cannot
+	// silently skip contract loading.
 	if len(paths) == 0 {
-		paths = defaultReviewContractFiles
+		paths = DefaultReviewContractFiles
 	}
 	commit, err := gitHeadCommit(ctx, repoDir)
 	if err != nil {
@@ -201,10 +199,45 @@ func cleanContractPath(path string) (string, error) {
 	return clean, nil
 }
 
+// gitRepoSelectionEnvVars are inherited variables that redirect git away from
+// the directory passed with -C (or inject repository configuration). The
+// loader must read repoDir's committed tree even when the daemon inherited a
+// checkout's GIT_DIR, as it does inside a swarm worktree.
+var gitRepoSelectionEnvVars = map[string]bool{
+	"GIT_DIR":                          true,
+	"GIT_WORK_TREE":                    true,
+	"GIT_INDEX_FILE":                   true,
+	"GIT_COMMON_DIR":                   true,
+	"GIT_OBJECT_DIRECTORY":             true,
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES": true,
+	"GIT_PREFIX":                       true,
+	"GIT_NAMESPACE":                    true,
+	"GIT_CEILING_DIRECTORIES":          true,
+	"GIT_DISCOVERY_ACROSS_FILESYSTEM":  true,
+	"GIT_CONFIG_PARAMETERS":            true,
+	"GIT_CONFIG_COUNT":                 true,
+}
+
+// sanitizedGitRepoEnv returns env without repository-selection overrides so a
+// local git query reads repoDir rather than an inherited checkout.
+func sanitizedGitRepoEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+		if gitRepoSelectionEnvVars[key] ||
+			strings.HasPrefix(key, "GIT_CONFIG_KEY_") ||
+			strings.HasPrefix(key, "GIT_CONFIG_VALUE_") {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
 // gitHeadCommit resolves HEAD to its full SHA.
 func gitHeadCommit(ctx context.Context, repoDir string) (string, error) {
 	var stdout, stderr bytes.Buffer
-	err := runProcess(ctx, repoDir, &stdout, &stderr, []string{"git", "rev-parse", "--verify", "HEAD"})
+	err := runProcessEnv(ctx, repoDir, sanitizedGitRepoEnv(os.Environ()), &stdout, &stderr, []string{"git", "rev-parse", "--verify", "HEAD"})
 	if err != nil {
 		return "", fmt.Errorf("load contracts: resolve HEAD in %s: %w: %s", repoDir, err, strings.TrimSpace(stderr.String()))
 	}
@@ -215,7 +248,7 @@ func gitHeadCommit(ctx context.Context, repoDir string) (string, error) {
 // HEAD:<path>`. stderr is kept out of the returned content.
 func gitShowHeadFile(ctx context.Context, repoDir, path string) (string, error) {
 	var stdout, stderr bytes.Buffer
-	err := runProcess(ctx, repoDir, &stdout, &stderr, []string{"git", "show", "HEAD:" + path})
+	err := runProcessEnv(ctx, repoDir, sanitizedGitRepoEnv(os.Environ()), &stdout, &stderr, []string{"git", "show", "HEAD:" + path})
 	if err != nil {
 		detail := strings.TrimSpace(stderr.String())
 		if detail != "" {
