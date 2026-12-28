@@ -133,7 +133,7 @@ gates:
 | `hooks.after_create`, `before_run`, `after_run`, `before_remove` | Shell command, or `""` to disable |
 | `hooks.timeout_ms` | Time limit for each hook |
 | `gates.dir` | Directory of TOML gate files |
-| `gates.checks` | Non-empty list of gates: `type` (`shell`, `gh:run`, `gh:pr`), its `command`, `ref` or `pr`, and an optional `name` |
+| `gates.checks` | Non-empty list of gates: `type` (`shell`, `gh:run`, `gh:pr`, `review`), its `command`, `ref`, `pr` or review fields (`reviewer`, `builder`, `edits`, `max_cycles`, `contract_files`), and an optional `name` |
 | `gates.check_timeout` | Time limit for each gate check |
 | `env.NAME` | Variable for the agent process |
 | `supervisor.silence_timeout`, `turn_timeout`, `probe_window` | Durations such as `30m` |

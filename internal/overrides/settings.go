@@ -180,12 +180,19 @@ func gateChecks(at string, value any) ([]gate.Spec, error) {
 		return nil, fmt.Errorf("%s must be a non-empty list of gates", at)
 	}
 	specs := make([]gate.Spec, 0, len(items))
+	common := []string{"name", "type", "command", "ref", "pr"}
+	valid := append(slices.Clone(common), gate.ReviewKeys()...)
 	for i, item := range items {
 		where := fmt.Sprintf("%s[%d]", at, i)
 		text := map[string]string{}
+		review := map[string]any{}
 		err := each(where, item, func(key, where string, value any) error {
-			if !slices.Contains([]string{"name", "type", "command", "ref", "pr"}, key) {
-				return unknown(where, "name", "type", "command", "ref", "pr")
+			if gate.IsReviewKey(key) {
+				review[key] = value
+				return nil
+			}
+			if !slices.Contains(common, key) {
+				return unknown(where, valid...)
 			}
 			s, err := scalar(where, value)
 			text[key] = s
@@ -201,7 +208,20 @@ func gateChecks(at string, value any) ([]gate.Spec, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", where, err)
 		}
-		spec := gate.Spec{Name: text["name"], Config: gate.Config{Kind: kind, Command: text["command"], Ref: text["ref"], PR: text["pr"]}}
+		var cfg gate.Config
+		if kind == gate.KindReview {
+			cfg, err = gate.ParseReviewGate(review)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", where, err)
+			}
+			cfg.Command = text["command"]
+		} else {
+			if len(review) > 0 {
+				return nil, fmt.Errorf("%s: review fields are only valid for type review", where)
+			}
+			cfg = gate.Config{Kind: kind, Command: text["command"], Ref: text["ref"], PR: text["pr"]}
+		}
+		spec := gate.Spec{Name: text["name"], Config: cfg}
 		if spec.Name == "" {
 			spec.Name = "check-" + strconv.Itoa(i+1)
 		}

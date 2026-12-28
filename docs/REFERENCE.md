@@ -327,6 +327,38 @@ warning at startup, and runs the body alone.
 
 `lambe logs -json` shows the running stages in `Stage`.
 
+## Review gate
+
+A *review* gate verifies completion with a fresh, read-only reviewer session
+instead of local test output. It is defined like any other native gate, in
+`WORKFLOW.md` front matter under `gates.checks` or in a formula `[gate]` table:
+
+```yaml
+gates:
+  checks:
+    - name: review
+      type: review
+      reviewer: claude/opus      # known reviewer harness or harness/model
+      builder: pi/vendor/model   # builder harness or harness/model
+      edits: false               # read-only enforcement; true is rejected
+      max_cycles: 3              # failed build-review cycles before NeedsHuman
+      contract_files: [REVIEW.md, WORKFLOW.md]
+```
+
+Inline tables (`reviewer: {harness: claude, model: opus}`) and split keys
+(`reviewer_harness`, `reviewer_model`, `builder_harness`, `builder_model`) are
+also accepted. `builder` may be omitted when the runner supplies the attempt's
+harness; when both are set and the reviewer matches the builder, parsing fails
+as self-review. An unknown reviewer harness is also rejected.
+
+The reviewer executes a separate session against the HEAD-pinned copies of
+`contract_files` (repository-relative paths; defaults `REVIEW.md` and
+`WORKFLOW.md`), so uncommitted working-tree edits cannot weaken the gate. A
+non-clean verdict retries the build with the findings; after `max_cycles`
+failed cycles the issue moves to needs-human and its findings are readable
+through the state API. `edits` must be `false` and `max_cycles` must be at
+least 1; both are validated when the gate is parsed.
+
 ## Watching agent work
 
 Queue includes ready and blocked tasks for the configured labels.
