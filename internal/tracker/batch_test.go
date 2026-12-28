@@ -13,6 +13,7 @@ import (
 // --- Grammar generation -------------------------------------------------
 
 func TestBatchOpRender(t *testing.T) {
+	t.Parallel()
 	p := func(n int) *int { return &n }
 	cases := []struct {
 		name    string
@@ -147,6 +148,7 @@ func (f *batchRecorder) Batch(_ context.Context, ops []BatchOp) (Result, error) 
 }
 
 func TestFlushWritesSendsQueuedOpsInOneBatch(t *testing.T) {
+	t.Parallel()
 	ft := &batchRecorder{}
 	b := NewBeads(ft, "lambe@test")
 	queue := func(err error) {
@@ -196,6 +198,7 @@ func (f *failingBatchTransport) Batch(_ context.Context, _ []BatchOp) (Result, e
 }
 
 func TestFlushWritesFailureKeepsBufferForRetry(t *testing.T) {
+	t.Parallel()
 	b := NewBeads(&failingBatchTransport{}, "lambe@test")
 	if err := b.QueueClose("x-nope", "stale"); err != nil {
 		t.Fatalf("queue close: %v", err)
@@ -213,6 +216,7 @@ func TestFlushWritesFailureKeepsBufferForRetry(t *testing.T) {
 }
 
 func TestFlushWritesMapsTypedOutcomes(t *testing.T) {
+	t.Parallel()
 	// exit 14 (migration freeze) on a batch is retryable like any write.
 	b := NewBeads(&frozenBatchTransport{}, "lambe@test")
 	if err := b.QueueClose("x-1", ""); err != nil {
@@ -232,6 +236,7 @@ func (f *frozenBatchTransport) Batch(_ context.Context, _ []BatchOp) (Result, er
 }
 
 func TestQueueRejectsGrammarIllegalOps(t *testing.T) {
+	t.Parallel()
 	b := NewBeads(&batchRecorder{}, "lambe@test")
 	if err := b.QueueClose("", "why"); err == nil {
 		t.Error("QueueClose with empty id: want error")
@@ -247,6 +252,7 @@ func TestQueueRejectsGrammarIllegalOps(t *testing.T) {
 // --- bd integration -----------------------------------------------------
 
 func TestBDBatchFlushClosesAndComments(t *testing.T) {
+	t.Parallel()
 	l := newLocal(t, "lambe@batch")
 	a := mkIssue(t, l, "batch-a")
 	b := mkIssue(t, l, "batch-b")
@@ -300,6 +306,7 @@ func closedReason(t *testing.T, l *Local, id string) string {
 }
 
 func TestBDBatchFailureRollsBackAndKeepsBuffer(t *testing.T) {
+	t.Parallel()
 	l := newLocal(t, "lambe@batchfail")
 	a := mkIssue(t, l, "rollback-a")
 	if err := l.QueueClose(a, ""); err != nil {
@@ -333,6 +340,7 @@ func TestBDBatchFailureRollsBackAndKeepsBuffer(t *testing.T) {
 }
 
 func TestBDBatchEmptyFlushMakesNoContact(t *testing.T) {
+	t.Parallel()
 	l := newLocal(t, "lambe@noop")
 	if err := l.FlushWrites(t.Context()); err != nil {
 		t.Fatalf("empty flush: %v", err)

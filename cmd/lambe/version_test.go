@@ -8,6 +8,7 @@ import (
 )
 
 func TestResolveVersion(t *testing.T) {
+	t.Parallel()
 	build := func(mainVersion string, settings ...debug.BuildSetting) *debug.BuildInfo {
 		return &debug.BuildInfo{Main: debug.Module{Version: mainVersion}, Settings: settings}
 	}
@@ -45,6 +46,7 @@ func TestResolveVersion(t *testing.T) {
 }
 
 func TestRunVersionJSON(t *testing.T) {
+	t.Parallel()
 	var out bytes.Buffer
 	if err := runVersion([]string{"--json"}, &out); err != nil {
 		t.Fatal(err)

@@ -36,6 +36,7 @@ func readFile(t *testing.T, path string) string {
 }
 
 func TestSetupRexInstallLayout(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	out := installRex(t, dir)
 	plugin, err := rexcontrib.Version()
@@ -71,6 +72,7 @@ func TestSetupRexInstallLayout(t *testing.T) {
 // Editing the settings file must never make an update refuse: that was the
 // failure mode when the overrides lived inside the managed script.
 func TestSetupRexKeepsUserConfigAcrossUpdates(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	installRex(t, dir)
 	cfgPath := filepath.Join(dir, "lambe.config.lua")
@@ -85,6 +87,7 @@ func TestSetupRexKeepsUserConfigAcrossUpdates(t *testing.T) {
 }
 
 func TestSetupRex(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		args      []string
@@ -266,6 +269,7 @@ func TestSetupRex(t *testing.T) {
 }
 
 func TestRexConfigDir(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		env  map[string]string
@@ -286,6 +290,7 @@ func TestRexConfigDir(t *testing.T) {
 func itoa(n int) string { return strconv.Itoa(n) }
 
 func TestSetupRequiresRexTarget(t *testing.T) {
+	t.Parallel()
 	var usage usageError
 	if err := runSetup(nil, rexSetupEnv{}, &bytes.Buffer{}); !errors.As(err, &usage) {
 		t.Errorf("err = %v, want usage error", err)
@@ -345,6 +350,7 @@ func setupWith(t *testing.T, dir string, rx *fakeRex, args ...string) (string, e
 }
 
 func TestSetupRexInitBlock(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	initPath := filepath.Join(dir, "init.lua")
 	mustWrite(t, initPath, "rex.bind(\"cmd+d\", \"pane.split\")")
@@ -383,6 +389,7 @@ func TestSetupRexInitBlock(t *testing.T) {
 }
 
 func TestSetupRexRejectedInitIsLeftUnchanged(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	initPath := filepath.Join(dir, "init.lua")
 	mustWrite(t, initPath, "-- mine\n")
@@ -402,6 +409,7 @@ func TestSetupRexRejectedInitIsLeftUnchanged(t *testing.T) {
 }
 
 func TestSetupRexInitVariants(t *testing.T) {
+	t.Parallel()
 	t.Run("no rex CLI writes unverified and says so", func(t *testing.T) {
 		dir := t.TempDir()
 		out, err := setupWith(t, dir, nil, "--apply")
@@ -453,6 +461,7 @@ func TestSetupRexInitVariants(t *testing.T) {
 }
 
 func TestSetupRexKeys(t *testing.T) {
+	t.Parallel()
 	keymap := `{"bindings":[{"keys":["shift+cmd+l","d"],"action":"something_else"},{"keys":["cmd+d"],"action":"pane.split"}]}`
 	t.Run("conflicting keys are skipped, the rest bound", func(t *testing.T) {
 		dir := t.TempDir()
@@ -501,6 +510,7 @@ func TestSetupRexKeys(t *testing.T) {
 }
 
 func TestRexNormalizeKey(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"shift+cmd+l":        "cmd+shift+l",
 		"cmd+shift+l>o":      "cmd+shift+l>o",
@@ -514,6 +524,7 @@ func TestRexNormalizeKey(t *testing.T) {
 }
 
 func TestSetupRexJSON(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	out, err := setupWith(t, dir, &fakeRex{checkOK: true}, "--json")
 	if err != nil {

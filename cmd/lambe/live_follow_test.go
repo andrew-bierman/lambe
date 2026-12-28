@@ -52,6 +52,7 @@ func followRun(attempt int, total int64, tail string) daemon.LiveRun {
 // TestFollowReportsAStoppedDaemonOnce covers following a stopped daemon that
 // has no runs to show.
 func TestFollowReportsAStoppedDaemonOnce(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "live.json")
 	writeFollowSnapshot(t, path)
 	timer := time.AfterFunc(2500*time.Millisecond, func() { writeFollowSnapshot(t, path, followRun(1, 7, "MARKER\n")) })
@@ -68,6 +69,7 @@ func TestFollowReportsAStoppedDaemonOnce(t *testing.T) {
 // TestNewOutputAcrossRestarts covers the byte counter restarting at zero
 // between two polls, with a new attempt or a new daemon.
 func TestNewOutputAcrossRestarts(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("é", 2000)
 	for _, tc := range []struct {
 		name     string

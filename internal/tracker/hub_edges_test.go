@@ -38,6 +38,7 @@ func showIssue(t *testing.T, l *Local, id string) Issue {
 // TestBDContendersShareOneClaim races two daemons for one task, then checks
 // that every write by the loser is fenced off the winner's claim.
 func TestBDContendersShareOneClaim(t *testing.T) {
+	t.Parallel()
 	a, b := peers(t)
 	id := mkIssue(t, a, "contended")
 	errs := make([]error, 2)
@@ -72,6 +73,7 @@ func TestBDContendersShareOneClaim(t *testing.T) {
 
 // TestBDDeferIsGuarded pins which issues a defer may park.
 func TestBDDeferIsGuarded(t *testing.T) {
+	t.Parallel()
 	a, _ := peers(t)
 	until := time.Now().Add(time.Hour)
 
@@ -106,6 +108,7 @@ func TestBDDeferIsGuarded(t *testing.T) {
 // TestBDBatchCommentWithLineBreaks applies multi-line reasons through bd's
 // one-line-per-command batch grammar.
 func TestBDBatchCommentWithLineBreaks(t *testing.T) {
+	t.Parallel()
 	a, _ := peers(t)
 	first, second, bystander := mkIssue(t, a, "first"), mkIssue(t, a, "second"), mkIssue(t, a, "bystander")
 	for id, reason := range map[string]string{first: "tests pass\nlint clean", second: "done\nclose\t" + bystander} {
@@ -126,6 +129,7 @@ func TestBDBatchCommentWithLineBreaks(t *testing.T) {
 // TestBatchTokenLineBreakCannotStartACommand covers a token with no other
 // character that would force quoting.
 func TestBatchTokenLineBreakCannotStartACommand(t *testing.T) {
+	t.Parallel()
 	line, err := BatchClose("x-1", "done\r\n#ok").Render()
 	if err != nil || line != `close x-1 "done #ok"` {
 		t.Fatalf("render = %q, %v", line, err)
@@ -144,6 +148,7 @@ func (h *heartbeatError) Heartbeat(context.Context, string) (Result, error) {
 // TestHeartbeatOutageIsNotClaimLoss pins that only bd's ownership refusals
 // stop a worker; an outage must leave it running.
 func TestHeartbeatOutageIsNotClaimLoss(t *testing.T) {
+	t.Parallel()
 	for text, lost := range map[string]bool{
 		"heartbeat hq-1: issue already claimed by b":                      true,
 		"heartbeat hq-1: issue not claimable: hq-1 status open":           true,
@@ -170,6 +175,7 @@ func (r *replyTransport) Update(context.Context, UpdateRequest) (Result, error) 
 // TestClaimRejectsReplyWithoutAnIssue pins that a malformed success is an
 // error, not a claim on an issue with an empty id.
 func TestClaimRejectsReplyWithoutAnIssue(t *testing.T) {
+	t.Parallel()
 	for _, data := range []string{"null", "{}", `{"ok":true}`, "[{}]", "[]", "", `[{"id":"x-1"`} {
 		if issue, err := NewBeads(&replyTransport{data: data}, "lambe@test").Claim(t.Context(), "x-1"); err == nil {
 			t.Errorf("reply %q accepted as claim %+v", data, issue)
@@ -195,6 +201,7 @@ func (s *slowBatch) Batch(_ context.Context, ops []BatchOp) (Result, error) {
 // TestFlushKeepsWritesQueuedMeanwhile queues a write while a batch is in
 // flight; it must go out exactly once, with the next flush.
 func TestFlushKeepsWritesQueuedMeanwhile(t *testing.T) {
+	t.Parallel()
 	tr := &slowBatch{entered: make(chan struct{}), resume: make(chan struct{})}
 	b := NewBeads(tr, "lambe@test")
 	if err := b.QueueClose("x-1", ""); err != nil {
@@ -248,6 +255,7 @@ func TestCompletedCallSurvivesALingeringDescendant(t *testing.T) {
 // TestBDClaimRecoversAfterFailedCalls drives one tracker through an outage:
 // failed calls must leave no slot, buffer or prefix state behind.
 func TestBDClaimRecoversAfterFailedCalls(t *testing.T) {
+	t.Parallel()
 	a, _ := peers(t)
 	id := mkIssue(t, a, "outage")
 	if err := a.QueueClose(id, "after recovery"); err != nil {

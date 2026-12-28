@@ -12,6 +12,7 @@ import (
 )
 
 func TestCommandAdapter(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	executable := filepath.Join(dir, "adapter")
 	script := `#!/bin/sh

@@ -20,6 +20,7 @@ func failedMessage(reason string) string {
 // TestProviderErrorIsNotASettledTurn pins that a run whose last model request
 // failed is not reported as finished work, although Pi settles after it.
 func TestProviderErrorIsNotASettledTurn(t *testing.T) {
+	t.Parallel()
 	const (
 		start   = `{"type":"agent_start"}`
 		settled = `{"type":"agent_settled","aborted":false}`
@@ -74,6 +75,7 @@ func TestProviderErrorIsNotASettledTurn(t *testing.T) {
 // after a settled turn does not fail the next one: the conversation continues
 // in a new process.
 func TestAgentThatExitedBetweenTurnsIsReplaced(t *testing.T) {
+	t.Parallel()
 	var groups []int
 	var sessions []string
 	opts, _ := testEnv(t, steps([]string{`{"type":"agent_settled","aborted":false}`}), func(o *pi.Options) {
@@ -113,6 +115,7 @@ func TestAgentThatExitedBetweenTurnsIsReplaced(t *testing.T) {
 // TestGarbageOutputIsNotLiveness pins that only protocol records reset the
 // silence timer: an agent stuck printing something else is still stalled.
 func TestGarbageOutputIsNotLiveness(t *testing.T) {
+	t.Parallel()
 	opts, _ := testEnv(t, scriptGarbage, func(o *pi.Options) {
 		o.SilenceAfter = 500 * time.Millisecond
 		o.ProbeWindow = 500 * time.Millisecond
@@ -131,6 +134,7 @@ func TestGarbageOutputIsNotLiveness(t *testing.T) {
 // TestSettleBeforeExitSurvivesSlowEvents pins that a settle queued behind a
 // backlog of events is still the outcome when the process has already exited.
 func TestSettleBeforeExitSurvivesSlowEvents(t *testing.T) {
+	t.Parallel()
 	group := 0
 	opts, _ := testEnv(t, scriptBacklogExit, func(o *pi.Options) {
 		o.CallTimeout = 20 * time.Second

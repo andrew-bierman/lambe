@@ -69,6 +69,7 @@ esac
 }
 
 func TestBDGuardedMoveAndClose(t *testing.T) {
+	t.Parallel()
 	store := newLocal(t, "lambe@move")
 	ctx := t.Context()
 	created, err := store.CreateTask(ctx, "Task to move", []string{"old", "unrelated"})

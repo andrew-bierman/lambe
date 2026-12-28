@@ -18,6 +18,7 @@ import (
 // TestStartAfterCloseSpawnsNothing pins that a closed driver refuses to start:
 // the process would have no owner left to stop it.
 func TestStartAfterCloseSpawnsNothing(t *testing.T) {
+	t.Parallel()
 	spawned := 0
 	opts, _ := testEnv(t, scriptHappy, func(o *pi.Options) {
 		o.Persist = func(int, string) error { spawned++; return nil }
@@ -40,6 +41,7 @@ func TestStartAfterCloseSpawnsNothing(t *testing.T) {
 // TestConcurrentFirstCallsSpawnOnce pins that calls racing to start the
 // process share one instead of orphaning the loser's.
 func TestConcurrentFirstCallsSpawnOnce(t *testing.T) {
+	t.Parallel()
 	opts, logPath := testEnv(t, scriptHappy, func(o *pi.Options) {
 		o.CallTimeout = 20 * time.Second
 		// Hold the first spawn open long enough for the other calls to arrive.
@@ -64,6 +66,7 @@ func TestConcurrentFirstCallsSpawnOnce(t *testing.T) {
 // TestPromptDuringRetryBackoffSteers pins that the agent counts as streaming
 // until it settles: Pi refuses a plain prompt between agent_end and the retry.
 func TestPromptDuringRetryBackoffSteers(t *testing.T) {
+	t.Parallel()
 	d, logPath := startedDriver(t, steps([]string{
 		recStart, `{"type":"agent_end","willRetry":true}`, "sleep 1h",
 	}), nil)
@@ -87,6 +90,7 @@ func TestPromptDuringRetryBackoffSteers(t *testing.T) {
 // after a probe gets the full silence window, not the probe window, for its
 // next quiet spell.
 func TestAnsweredProbeRestoresSilenceWindow(t *testing.T) {
+	t.Parallel()
 	d, _ := startedDriver(t, steps([]string{
 		recStart, "await " + pi.DefaultSteerProbeMessage,
 		`{"type":"turn_start"}`, "sleep 700ms", recEnd, recSettled,
@@ -104,6 +108,7 @@ func TestAnsweredProbeRestoresSilenceWindow(t *testing.T) {
 // TestQueuedProbeIsNotAnAnswer pins the other side: Pi acknowledges and
 // queues a steer even when the agent itself is stuck.
 func TestQueuedProbeIsNotAnAnswer(t *testing.T) {
+	t.Parallel()
 	d, logPath := startedDriver(t, steps([]string{
 		recStart, "await " + pi.DefaultSteerProbeMessage, `{"type":"queue_update"}`, "sleep 1h",
 	}), func(o *pi.Options) {
@@ -123,6 +128,7 @@ func TestQueuedProbeIsNotAnAnswer(t *testing.T) {
 // TestToolStartedBeforeRunIsNotAStall pins that a tool already running when Run
 // steers into the turn counts as in flight.
 func TestToolStartedBeforeRunIsNotAStall(t *testing.T) {
+	t.Parallel()
 	d, _ := startedDriver(t, steps([]string{
 		recStart, `{"type":"tool_execution_start","toolCallId":"t1","toolName":"bash"}`,
 		`await "message":"go"`, "sleep 900ms",
@@ -149,6 +155,7 @@ func TestToolStartedBeforeRunIsNotAStall(t *testing.T) {
 // TestStatsSurviveEventBurst pins that events queued ahead of the stats
 // response do not keep the settle from reading it.
 func TestStatsSurviveEventBurst(t *testing.T) {
+	t.Parallel()
 	d, _ := startedDriver(t, scriptStatsBurst, nil)
 	drainEvents(d)
 	out := runBounded(t, d)
@@ -160,6 +167,7 @@ func TestStatsSurviveEventBurst(t *testing.T) {
 // TestAgentThatStopsReadingIsStillKilled pins that a prompt larger than the
 // stdin pipe cannot block the run or its kill ladder.
 func TestAgentThatStopsReadingIsStillKilled(t *testing.T) {
+	t.Parallel()
 	prompt := strings.Repeat("x", 1<<20)
 	t.Run("watchdog", func(t *testing.T) {
 		d, _ := startedDriver(t, scriptDeaf, func(o *pi.Options) {
@@ -203,6 +211,7 @@ func TestAgentThatStopsReadingIsStillKilled(t *testing.T) {
 // TestOutputEOFWithoutExitEndsRun pins that an agent which closes stdout but
 // keeps running is terminated instead of hanging the run.
 func TestOutputEOFWithoutExitEndsRun(t *testing.T) {
+	t.Parallel()
 	persist := &persistCapture{}
 	d, _ := startedDriver(t, steps([]string{recStart, "eof", "sleep 1h"}), func(o *pi.Options) {
 		o.WaitDelay = 200 * time.Millisecond
@@ -230,6 +239,7 @@ func TestOutputEOFWithoutExitEndsRun(t *testing.T) {
 // TestCloseDuringFloodLeaksNothing pins that Close keeps draining an agent that
 // writes faster than the buffers hold, so its reader goroutines end.
 func TestCloseDuringFloodLeaksNothing(t *testing.T) {
+	// Serial: goleak.Find inspects process-wide goroutines.
 	before := goleak.IgnoreCurrent()
 	opts, _ := testEnv(t, scriptFlood, func(o *pi.Options) { o.TerminateGrace = 200 * time.Millisecond })
 	d := pi.New(opts)
@@ -251,6 +261,7 @@ func TestCloseDuringFloodLeaksNothing(t *testing.T) {
 // TestCloseDuringRun pins, under the race detector, that Close may overlap a
 // Run at any point.
 func TestCloseDuringRun(t *testing.T) {
+	t.Parallel()
 	for _, delay := range []time.Duration{0, time.Millisecond, 5 * time.Millisecond, 20 * time.Millisecond} {
 		d, _ := startedDriver(t, scriptSilentAck, func(o *pi.Options) { o.TerminateGrace = 200 * time.Millisecond })
 		done := make(chan harness.Outcome, 1)
@@ -311,6 +322,7 @@ func TestStartAfterCancelledRunReplacesTheAgent(t *testing.T) {
 // TestResumeRecordsStatsUnderNewSession pins the fallback session id for stats
 // that name none: after Resume it is the resumed session's.
 func TestResumeRecordsStatsUnderNewSession(t *testing.T) {
+	t.Parallel()
 	sink := &recordingSink{}
 	d, _ := startedDriver(t, steps([]string{recStart, recEnd, recSettled}), func(o *pi.Options) {
 		o.SessionID = "old"

@@ -58,6 +58,7 @@ func startedDriver(t *testing.T, script string, mutate func(*pi.Options)) (*pi.D
 }
 
 func TestDriverCapabilitiesAdvertiseLimitSignal(t *testing.T) {
+	t.Parallel()
 	if !pi.New(pi.Options{}).Capabilities().LimitSignal {
 		t.Fatal("pi driver must advertise LimitSignal")
 	}
@@ -66,6 +67,7 @@ func TestDriverCapabilitiesAdvertiseLimitSignal(t *testing.T) {
 // TestDriverControlCommandsReachTheAgent pins the wire form of the three
 // control-plane calls.
 func TestDriverControlCommandsReachTheAgent(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		call func(*pi.Driver, context.Context) error
@@ -94,6 +96,7 @@ func TestDriverControlCommandsReachTheAgent(t *testing.T) {
 // TestDriverPromptDuringStreamingSteers checks the direct Prompt
 // path (not Run) also converts to steer while the agent streams.
 func TestDriverPromptDuringStreamingSteers(t *testing.T) {
+	t.Parallel()
 	d, logPath := startedDriver(t, scriptStreaming, nil)
 	if err := d.Prompt(t.Context(), "redirect"); err != nil {
 		t.Fatal(err)
@@ -107,6 +110,7 @@ func TestDriverPromptDuringStreamingSteers(t *testing.T) {
 // TestDriverRefusedCommandsReturnCommandError pins that an agent refusal
 // is a typed error carrying the agent's message, not a silent success.
 func TestDriverRefusedCommandsReturnCommandError(t *testing.T) {
+	t.Parallel()
 	d, _ := startedDriver(t, scriptRefuse, nil)
 	for name, call := range map[string]func() error{
 		"prompt": func() error { return d.Prompt(t.Context(), "x") },
@@ -129,6 +133,7 @@ func TestDriverRefusedCommandsReturnCommandError(t *testing.T) {
 // TestDriverCallHonorsCallTimeout pins that a prompt whose ack never comes
 // returns on the configured CallTimeout rather than hanging.
 func TestDriverCallHonorsCallTimeout(t *testing.T) {
+	t.Parallel()
 	d, _ := startedDriver(t, scriptSlowAck, nil) // startup runs under the default call timeout
 	d.SetCallTimeout(50 * time.Millisecond)
 	err := d.Prompt(t.Context(), "x") // slow-ack holds the response for 700ms
@@ -141,6 +146,7 @@ func TestDriverCallHonorsCallTimeout(t *testing.T) {
 // logged) and does not poison the turn: the real settle record still ends
 // the run.
 func TestRunIgnoresMalformedFrames(t *testing.T) {
+	t.Parallel()
 	logs := &lockedBuffer{}
 	opts, _ := testEnv(t, scriptMalformed, func(o *pi.Options) {
 		o.Logger = slog.New(slog.NewTextHandler(logs, nil))
@@ -173,6 +179,7 @@ func TestRunIgnoresMalformedFrames(t *testing.T) {
 // terminates the process group, closes the event channel, and neither
 // deadlocks nor panics on the racing emitter.
 func TestClientCloseWhileEmitting(t *testing.T) {
+	t.Parallel()
 	opts, _ := testEnv(t, scriptChatter, func(o *pi.Options) { o.TerminateGrace = 200 * time.Millisecond })
 	var pgid int
 	opts.Persist = func(p int, _ string) error { pgid = p; return nil }
@@ -205,6 +212,7 @@ func TestClientCloseWhileEmitting(t *testing.T) {
 // TestClientCallAfterProcessExit pins the error shape of a command sent to
 // a dead agent: an error, never a hang.
 func TestClientCallAfterProcessExit(t *testing.T) {
+	t.Parallel()
 	logPath := t.TempDir() + "/fake.log"
 	c, err := pi.StartClient(pi.ClientOptions{
 		Path: os.Args[0],
@@ -234,6 +242,7 @@ func TestClientCallAfterProcessExit(t *testing.T) {
 // TestClientLifecycleAccessors covers Pgid, CloseStdin, Wait and WaitErr on
 // a healthy child: closing stdin makes the fake exit cleanly.
 func TestClientLifecycleAccessors(t *testing.T) {
+	t.Parallel()
 	c, err := pi.StartClient(pi.ClientOptions{
 		Path: os.Args[0],
 		Env:  append(os.Environ(), fakeEnv+"="+scriptHappy),
@@ -264,6 +273,7 @@ func TestClientLifecycleAccessors(t *testing.T) {
 // A child can close stdout before stdin. Reproduce the interval deterministically
 // by keeping the command reader alive until the client shuts down.
 func TestClientNotifyAfterOutputEOF(t *testing.T) {
+	t.Parallel()
 	c, err := pi.StartClient(pi.ClientOptions{
 		Path: "sh",
 		Args: []string{"-c", "exec 1>&-; while read -r line; do :; done"},

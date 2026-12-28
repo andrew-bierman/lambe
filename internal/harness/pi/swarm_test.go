@@ -60,6 +60,7 @@ func runBounded(t *testing.T, d *pi.Driver) harness.Outcome {
 // TestExtensionDialogsAreDismissed pins that every dialog is cancelled, so the
 // tool call waiting on it returns, and that the dismissal is visible.
 func TestExtensionDialogsAreDismissed(t *testing.T) {
+	t.Parallel()
 	tests := []struct{ method, request string }{
 		{"select", `{"type":"extension_ui_request","id":"d1","method":"select","title":"Start swarm x?","options":["Start","Cancel"]}`},
 		{"confirm", `{"type":"extension_ui_request","id":"d1","method":"confirm","title":"Start swarm x?","message":"All of it."}`},
@@ -103,6 +104,7 @@ func TestExtensionDialogsAreDismissed(t *testing.T) {
 // TestFireAndForgetRequestsAreNotAnswered pins that display-only requests get
 // no response but still reach the event stream.
 func TestFireAndForgetRequestsAreNotAnswered(t *testing.T) {
+	t.Parallel()
 	opts, logPath := testEnv(t, steps([]string{
 		recStart,
 		`{"type":"extension_ui_request","id":"n1","method":"notify","message":"hello","notifyType":"info"}`,
@@ -136,6 +138,7 @@ func TestFireAndForgetRequestsAreNotAnswered(t *testing.T) {
 // over and the session idle. Each script logs SWARM-OVER right before the
 // record that may complete the turn.
 func TestSwarmHoldsSettledTurn(t *testing.T) {
+	t.Parallel()
 	const pause, over = "sleep 300ms", "log SWARM-OVER"
 	tests := []struct {
 		name  string
@@ -174,6 +177,7 @@ func TestSwarmHoldsSettledTurn(t *testing.T) {
 // TestHeldTurnStillEnds pins that holding a settle takes nothing away from the
 // other ways a run ends.
 func TestHeldTurnStillEnds(t *testing.T) {
+	t.Parallel()
 	forever := "sleep 1h"
 	limit := `{"type":"extension_error","error":"rate limit exceeded (429)"}`
 	tests := []struct {
@@ -212,6 +216,7 @@ func TestHeldTurnStillEnds(t *testing.T) {
 
 // TestHeldTurnEndsOnCancelAndClose covers the two callers' ways out.
 func TestHeldTurnEndsOnCancelAndClose(t *testing.T) {
+	t.Parallel()
 	for _, how := range []string{"cancel", "close"} {
 		t.Run(how, func(t *testing.T) {
 			d, logPath := startedDriver(t, steps(heldBy(swarmWorking, "log HELD", "sleep 1h")), func(o *pi.Options) {
@@ -259,6 +264,7 @@ func TestHeldTurnEndsOnCancelAndClose(t *testing.T) {
 // between two status updates when SilenceAfter is shorter than pi-swarm's
 // update interval.
 func TestQuietSwarmIsNotAStall(t *testing.T) {
+	t.Parallel()
 	d, logPath := startedDriver(t, steps(heldBy(swarmWorking, "sleep 900ms", "log SWARM-OVER", swarmDone)), func(o *pi.Options) {
 		o.SilenceAfter = 120 * time.Millisecond
 		o.ProbeWindow = 120 * time.Millisecond
@@ -280,6 +286,7 @@ func TestQuietSwarmIsNotAStall(t *testing.T) {
 // TestSwarmStateAcrossRuns pins what carries over to the next Run: the swarm of
 // a live process does, that of a replaced process does not.
 func TestSwarmStateAcrossRuns(t *testing.T) {
+	t.Parallel()
 	first := []string{recStart, swarmWorking, "log RUNNING", `await "type":"abort"`, recEnd, recAborted}
 	// abortFirst ends the first run and leaves its swarm going.
 	abortFirst := func(t *testing.T, d *pi.Driver, logPath string) {
@@ -337,6 +344,7 @@ func runAborting(t *testing.T, d *pi.Driver, logPath, marker string) harness.Out
 // TestExtensionAbortHoldsLiveSwarm pins that an abort lambe did not ask for is
 // held like a normal settle, and that the outcome reports the last settle.
 func TestExtensionAbortHoldsLiveSwarm(t *testing.T) {
+	t.Parallel()
 	selfAbort := []string{recStart, swarmWorking, recEnd, recAborted, "sleep 300ms"}
 	tests := []struct {
 		name        string
@@ -366,6 +374,7 @@ func TestExtensionAbortHoldsLiveSwarm(t *testing.T) {
 // TestDriverAbortEndsLiveSwarmRun pins that lambe's abort ends the run whether
 // the coordinator is working or already idle, where Pi settles no more.
 func TestDriverAbortEndsLiveSwarmRun(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		steps []string
@@ -390,6 +399,7 @@ func TestDriverAbortEndsLiveSwarmRun(t *testing.T) {
 // TestDriverAbortDoesNotLeakIntoNextRun pins that a requested abort belongs to
 // its turn: the next run holds a self-abort again.
 func TestDriverAbortDoesNotLeakIntoNextRun(t *testing.T) {
+	t.Parallel()
 	d, logPath := startedDriver(t, steps(
 		heldBy(swarmWorking, "log READY"),
 		[]string{recStart, recEnd, recAborted, "sleep 300ms", "log SWARM-OVER", swarmDone},
@@ -410,6 +420,7 @@ func TestDriverAbortDoesNotLeakIntoNextRun(t *testing.T) {
 // TestAbortedSettleWithoutSwarmEndsRun pins that nothing is held when no swarm
 // is live, whoever aborted.
 func TestAbortedSettleWithoutSwarmEndsRun(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		steps []string

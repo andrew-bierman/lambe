@@ -13,6 +13,7 @@ import (
 )
 
 func TestInitAndDoctorMissingTrackerE2E(t *testing.T) {
+	t.Parallel()
 	binDir := t.TempDir()
 	binPath := filepath.Join(binDir, "lambe")
 	build := exec.Command("go", "build", "-o", binPath, ".") // #nosec G204 -- fixed package build in test.

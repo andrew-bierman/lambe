@@ -78,6 +78,7 @@ esac
 }
 
 func TestBDRenameTaskLeavesClaimsAndOtherTaskFieldsIntact(t *testing.T) {
+	t.Parallel()
 	local := newLocal(t, "lambe@rename")
 	ctx := t.Context()
 	created, err := local.CreateTask(ctx, "Original title", []string{"keep-label"})
