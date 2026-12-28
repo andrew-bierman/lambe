@@ -501,10 +501,15 @@ func (d *Driver) Close(ctx context.Context) error {
 // then would have no owner.
 var errClosed = errors.New("pi driver is closed")
 
-// cancelled ends a run whose context is done: the kill ladder runs in the
-// background and the run fails as retryable.
+// cancelled ends a run whose context is done: it claims the process's kill,
+// runs the ladder in the background, and fails the run as retryable. The claim
+// is taken before the run hands back, so a Start that follows at once sees a
+// dying agent and replaces it instead of reusing a process the ladder has not
+// signaled yet.
 func (d *Driver) cancelled(ctx context.Context, client *Client, t *turn) (harness.Outcome, error) {
-	go d.kill(client, t, "run context cancelled") //nolint:gosec // G118: deliberate; ctx is the thing being cancelled.
+	if client.killed.CompareAndSwap(false, true) {
+		go d.runKill(client, t, "run context cancelled") //nolint:gosec // G118: deliberate; ctx is the thing being cancelled.
+	}
 	return harness.Outcome{
 		Kind:            harness.OutcomeFailed,
 		Retryable:       true,
@@ -926,7 +931,9 @@ func (d *Driver) sessionFor(stats harness.SessionStats) string {
 
 // observeError feeds the limit classifier and, on suspicion, delivers the
 // retryable LimitSuspected outcome (no attempt consumed) and kills the
-// process group.
+// process group. The kill is claimed before the outcome is delivered, for the
+// reason given on cancelled: the outcome wakes Run, and a Start that follows
+// it must not reuse the dying agent.
 func (d *Driver) observeError(client *Client, text string) {
 	if text == "" {
 		return
@@ -940,6 +947,7 @@ func (d *Driver) observeError(client *Client, text string) {
 	d.mu.Lock()
 	t := d.turn
 	d.mu.Unlock()
+	claimed := client.killed.CompareAndSwap(false, true)
 	deliver(t, harness.Outcome{
 		Kind:            harness.OutcomeLimitSuspected,
 		WakeAt:          time.Now().Add(d.classifier.WakeHorizon()),
@@ -947,7 +955,9 @@ func (d *Driver) observeError(client *Client, text string) {
 		Retryable:       true,
 		AttemptConsumed: false,
 	})
-	go d.kill(client, t, "limit suspected")
+	if claimed {
+		go d.runKill(client, t, "limit suspected") //nolint:gosec // G118: deliberate; the ladder must outlive the run that observed the limit.
+	}
 }
 
 // takeResult returns the outcome of a turn whose stream has ended, once the
@@ -1116,6 +1126,14 @@ func (d *Driver) kill(client *Client, t *turn, reason string) {
 	if !client.killed.CompareAndSwap(false, true) {
 		return
 	}
+	d.runKill(client, t, reason)
+}
+
+// runKill is the ladder half of kill, for a caller that already holds the
+// process's kill claim. A cancelled run and a suspected provider limit take
+// that claim before they hand the run back and run the ladder on another
+// goroutine, so the ladder never delays the return.
+func (d *Driver) runKill(client *Client, t *turn, reason string) {
 	d.log.Warn("killing agent process group", "reason", reason)
 	ctx, cancel := context.WithTimeout(context.Background(), DefaultCallTimeout)
 	defer cancel()

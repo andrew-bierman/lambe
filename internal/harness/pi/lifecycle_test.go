@@ -2,6 +2,8 @@ package pi_test
 
 import (
 	"context"
+	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -264,6 +266,44 @@ func TestCloseDuringRun(t *testing.T) {
 		case <-done:
 		case <-time.After(10 * time.Second):
 			t.Fatal("Run outlived Close")
+		}
+	}
+}
+
+// TestStartAfterCancelledRunReplacesTheAgent pins that a Start that follows a
+// cancelled Run at once never hands back the agent whose kill ladder was only
+// queued: the next turn gets a fresh process.
+func TestStartAfterCancelledRunReplacesTheAgent(t *testing.T) {
+	// One P keeps the queued ladder off another thread: the goroutine that
+	// hands the cancelled run back is the one that calls Start, and the ladder
+	// must not run between the two. Repeating the hand-off keeps one lucky
+	// schedule from hiding a regression.
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+
+	d, logPath := startedDriver(t, scriptSilentAck, func(o *pi.Options) {
+		o.SilenceAfter = 30 * time.Second // only the cancel path may kill
+		o.TerminateGrace = 300 * time.Millisecond
+	})
+	base := t.Context()
+	for i := range 10 {
+		ctx, cancel := context.WithCancel(base)
+		started := make(chan error, 1)
+		go func() {
+			_, _ = d.Run(ctx, "will be cancelled")
+			started <- d.Start(base)
+		}()
+		// The cancel may land before or after the prompt is acknowledged;
+		// either way the run hands back through the cancellation path.
+		waitFor(t, "the prompt to reach the agent", func() bool {
+			data, err := os.ReadFile(logPath) //nolint:gosec // G304: test-owned log path.
+			return err == nil && strings.Count(string(data), `"type":"prompt"`) > i
+		})
+		cancel()
+		if err := <-started; err != nil {
+			t.Fatalf("start after cancelled run %d: %v", i, err)
+		}
+		if got, want := strings.Count(readLog(t, logPath), "argv "), i+2; got != want {
+			t.Fatalf("after cancelled run %d: %d processes spawned, want %d", i, got, want)
 		}
 	}
 }
