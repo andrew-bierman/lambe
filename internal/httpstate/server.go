@@ -333,6 +333,7 @@ func New(source StateSource, ln net.Listener) *Server {
 	mux.HandleFunc("GET /api/v1/history", s.handleHistory)
 	mux.HandleFunc("GET /api/v1/config", s.handleConfig)
 	mux.HandleFunc("GET /api/v1/claims", s.handleClaims)
+	mux.HandleFunc("GET /api/v1/quota", s.handleQuota)
 	mux.HandleFunc("GET /api/v1/{issue}", s.handleIssue)
 	mux.HandleFunc("POST /api/v1/refresh", s.handleRefresh)
 	mux.HandleFunc("POST /api/v1/enqueue", s.handleEnqueue)
