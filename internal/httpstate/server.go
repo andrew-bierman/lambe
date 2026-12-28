@@ -501,13 +501,7 @@ func NewSnapshotResponse(snap Snapshot, id Daemon, now time.Time) SnapshotRespon
 			Since:  formatTime(nh.Since),
 		}
 		for _, f := range nh.Findings {
-			dto.Findings = append(dto.Findings, ReviewFindingDTO{
-				Severity:   f.Severity,
-				File:       f.File,
-				Line:       f.Line,
-				Message:    f.Message,
-				Suggestion: f.Suggestion,
-			})
+			dto.Findings = append(dto.Findings, ReviewFindingDTO(f))
 		}
 		resp.NeedsHuman = append(resp.NeedsHuman, dto)
 	}
