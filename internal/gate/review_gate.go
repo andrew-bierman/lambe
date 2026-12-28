@@ -104,11 +104,13 @@ func (g *ReviewGate) Evaluate(ctx context.Context, attempt ReviewAttempt) (Revie
 	}
 
 	builderName, builderModel := g.Config.Builder.Name, g.Config.Builder.Model
-	if strings.TrimSpace(attempt.Builder) != "" {
-		builderName = attempt.Builder
-	}
-	if strings.TrimSpace(attempt.BuilderModel) != "" {
-		builderModel = attempt.BuilderModel
+	if name := strings.TrimSpace(attempt.Builder); name != "" {
+		// A builder name from the attempt is a complete identity: do not
+		// inherit a model from the formula's builder, which may describe a
+		// different harness or hide an unprovable self-review.
+		builderName, builderModel = name, strings.TrimSpace(attempt.BuilderModel)
+	} else if model := strings.TrimSpace(attempt.BuilderModel); model != "" {
+		builderModel = model
 	}
 
 	command := append([]string(nil), attempt.Command...)

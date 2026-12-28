@@ -482,6 +482,45 @@ func TestReviewGateThroughRunnerUsesRequestBuilderWithoutConfigBuilder(t *testin
 	}
 }
 
+func TestReviewGateThroughRunnerDoesNotInheritConfigBuilderModel(t *testing.T) {
+	repo := reviewEscalationRepo(t)
+	hub, kv := newFakeHub(), newMemKV()
+	execFn, calls := reviewingExec(t, []string{reviewFailJSON})
+	r := newTestRunner(t, t.TempDir(), hub, kv, nil, nil)
+	r.Review = gate.ReviewRunner{Exec: execFn}
+
+	cfg := reviewGateConfig()
+	cfg.Reviewer = symphony.HarnessChoice{Name: "claude", Model: "opus"}
+	cfg.Builder = symphony.HarnessChoice{Name: "claude", Model: "sonnet"}
+	specData, err := json.Marshal([]gate.Spec{{
+		Name: "review", Path: "/formulas/review.formula.toml", Revision: "rev-1", Config: cfg,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := symphony.GateRequest{
+		Issue:     testIssue(),
+		Attempt:   1,
+		Workspace: repo,
+		Output:    "builder claims done",
+		GateSpec:  specData,
+		Builder:   symphony.HarnessChoice{Name: "claude"},
+	}
+	outcome, err := r.Evaluate(context.Background(), req)
+	if err != nil {
+		t.Fatalf("evaluate: %v", err)
+	}
+	if outcome.Verdict != symphony.GateErr || !strings.Contains(outcome.Output, "builder model is unknown (claude)") {
+		t.Fatalf("outcome = %+v, want gate error for unknown runtime builder model", outcome)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("reviewer ran %d times despite unprovable cross-model identity", len(*calls))
+	}
+	if raw, _ := kv.Get(context.Background(), testIssue().ID, gate.MetaReviewCycles); raw != "" && raw != "0" {
+		t.Errorf("MetaReviewCycles = %q, want untouched/0", raw)
+	}
+}
+
 func TestReviewGateEscalationSkipsDuplicateAttemptCapNeedsHuman(t *testing.T) {
 	repo := reviewEscalationRepo(t)
 	hub, kv := newFakeHub(), newMemKV()
