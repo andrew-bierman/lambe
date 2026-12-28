@@ -323,10 +323,20 @@ func (d *Driver) begin(ctx context.Context, text string) (*client, *turn, error)
 	defer d.consumeMu.Unlock()
 	d.mu.Lock()
 	if err != nil || d.client != c || d.active != t || reply.Turn.ID == "" || reply.Turn.ID == d.lastTurn {
+		var pendingLimits []frame
 		if d.active == t {
+			for _, msg := range t.queued {
+				if msg.Method == "account/rateLimits/updated" {
+					pendingLimits = append(pendingLimits, msg)
+				}
+			}
+			t.queued = nil
 			d.active = nil
 		}
 		d.mu.Unlock()
+		for _, msg := range pendingLimits {
+			_ = d.observeLimits(c, msg.Params)
+		}
 		if err == nil {
 			err = errors.New("app-server returned invalid turn identity")
 		}
