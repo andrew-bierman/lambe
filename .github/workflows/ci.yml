@@ -203,10 +203,11 @@ jobs:
 
   rex-lua:
     needs: changes
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
-      RUN_GO: ${{ needs.changes.outputs.go }}
+      RUN_GO: ${{ needs.changes.outputs.go != 'false' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.RUN_GO == 'true'
