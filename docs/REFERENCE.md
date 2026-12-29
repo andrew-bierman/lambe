@@ -571,6 +571,78 @@ tmux's DCS passthrough; enable it with `set -g allow-passthrough on` (tmux 3.3 o
 The palette follows the terminal background. `LAMBE_THEME=light|dark|auto` overrides it, `COLORFGBG` is honoured, and
 `NO_COLOR` disables color. When the terminal does not answer the background query, lambe waits at most 200 ms.
 
+### Operator commands
+
+These commands read or steer a supervised store. Each one asks the running
+daemon through its [local state API](#local-state-api-opt-in) first, so set
+`stateapi.enable: true` to get the live answers. Without a daemon that serves
+it, a command falls back as listed:
+
+| Command | With a live daemon | Without one |
+| --- | --- | --- |
+| `lambe queue` | The daemon's cached readiness rows. | Reads readiness from the tracker. |
+| `lambe history` | Finished and archived attempts, newest first, at most 100 issues. | Reads the last live projection file; empty when there is none. |
+| `lambe issue ID` | Phase, attempt, last gate output and output tail of one issue. | Reads the projection file, then the tracker, which knows less. |
+| `lambe refresh` | Runs one supervision cycle now. It can write to the tracker and hub. | Fails with exit code 1. |
+| `lambe runs list` | Every supervised run. | Active runs of a daemon whose projection file is current. |
+| `lambe runs status HANDLE` | State, attempt and outcome. | From the projection file or tracker. |
+| `lambe runs output HANDLE` | The last 4 KiB of agent output. | From the projection file. |
+| `lambe runs spawn ID` | Creates the task if it is missing and registers a run for it with the daemon. | Creates the task in the tracker if it is missing, and starts nothing. `--prompt` and `--workspace` are not kept for a later daemon. |
+| `lambe runs cancel HANDLE` | Stops a run whose agent process is recorded. A run that the supervisor loop owns is refused with exit code 1: change its state in the tracker instead. | Fails with exit code 1. |
+| `lambe quota` | Claude account headroom from the daemon's 30-second cache. | Runs `cswap` and, with `--spend`, `ccusage` directly. |
+
+```sh
+lambe queue                                      # what is ready, what is blocked and why
+lambe history --json | jq '.runs[0]'             # the latest finished issue
+lambe issue lambe-abc                            # one issue in detail
+lambe refresh                                    # do not wait for the next tick
+lambe runs list                                  # handles for the commands below
+lambe runs status lambe-abc
+lambe runs output lambe-abc
+lambe runs spawn --prompt "Fix the tests" lambe-abc
+lambe runs cancel lambe-abc
+lambe quota --all-peers                          # which account has headroom on which host
+```
+
+All of them take `--config FILE`, `--store NAME` and `--json`. `--store` is
+required when one daemon supervises several stores, except for `quota`. The JSON
+of `queue`, `history`, `issue`, `refresh` and `quota` is the matching
+[state API response](api/state-api.md#dto-reference); `runs` prints its own
+smaller documents. Flags go before the issue or handle.
+
+#### Account quota
+
+`lambe quota` shows how much of each Claude account's 5-hour and 7-day windows
+is used and when they reset. `*` marks the active account. The numbers belong to
+the machine, so the command needs no config, task store or daemon, only
+`cswap` on `PATH` (or `LAMBE_CSWAP_BIN`).
+
+| Flag | Meaning |
+| --- | --- |
+| `--spend` | Add 7 days of cost and tokens per harness, from an offline `ccusage` scan (`LAMBE_CCUSAGE_BIN` names another binary). |
+| `--peer SPEC` | Also ask this state API, given as a URL or `NAME=URL`; repeatable. Sends no token. |
+| `--all-peers` | Also ask every peer in the config's `global.peers`, with its token. A usage error when none is configured. |
+| `--timeout DURATION` | Longest wait for each peer; default `15s`, must be positive. |
+| `--store NAME` | Ask this store's daemon. The numbers are the same for every store of a machine. |
+| `--json` | Print a [`QuotaResponse`](api/state-api.md#quotaresponse--get-apiv1quota), or the document below with peers. |
+
+With `--peer` or `--all-peers` the JSON is one entry per host, this machine
+first. An entry has either `quota` or `error` and `error_kind`:
+
+```json
+{"schema_version":1,"hosts":[
+  {"host":"nucbox","quota":{"schema_version":1}},
+  {"host":"nzxt","error":"stateapi: unauthorized: status 401","error_kind":"unauthorized"}
+]}
+```
+
+`quota` is the full response (shortened here). `error_kind` is `offline`,
+`timeout`, `unauthorized`, `incompatible` or `failed`; treat unknown values as
+`failed`. In the table such a host is one `unavailable` row. As with
+`lambe global`, an unavailable peer does not change the exit code. A host
+without `cswap` is not an error: it answers with `cswap.available` false and a
+`note`.
+
 ### Local state API (opt-in)
 
 A daemon can serve its supervised state as JSON on loopback for apps that
@@ -590,8 +662,9 @@ bearer token, and the daemon publishes a per-instance descriptor file
 address, the token, and the daemon identity. Clients enumerate those
 descriptors; nothing needs to be parsed from configuration or logs.
 
-- Routes: `GET /api/v1/state`, `GET /api/v1/queue`, `GET /api/v1/history`,
-  `GET /api/v1/{issue}`, `POST /api/v1/refresh`.
+- Routes include `GET /api/v1/state`, `GET /api/v1/queue`,
+  `GET /api/v1/history`, `GET /api/v1/quota`, `GET /api/v1/{issue}`, and
+  `POST /api/v1/refresh`; the contract below lists them all.
 - `POST /api/v1/refresh` is an operator action, not an advisory refresh: it
   triggers a full supervision cycle and can write to the hub. Dashboards and
   other read-only clients must stay GET-only.
