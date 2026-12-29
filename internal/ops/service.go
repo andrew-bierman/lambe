@@ -31,6 +31,11 @@ import (
 // a running daemon with stateapi.enable set.
 var ErrLiveDaemonRequired = errors.New("live daemon state API required")
 
+// quotaClientTimeout bounds one live quota read. A daemon with a cold cache
+// runs cswap and then ccusage before it answers, which can take longer than
+// stateapi.DefaultTimeout.
+const quotaClientTimeout = 15 * time.Second
+
 // Options configures a unified operator [Service].
 type Options struct {
 	// Config is the narrowed configuration for one store (required for
@@ -59,6 +64,9 @@ type Options struct {
 	// ClientFactory, when non-nil, overrides live stateapi client resolution
 	// (tests). Returning stateapi.ErrNotFound triggers offline fallback.
 	ClientFactory func(context.Context) (*stateapi.Client, error)
+	// QuotaCollector reads host quota when no live daemon can; nil uses the
+	// default cached collector.
+	QuotaCollector *daemon.HostQuotaCollector
 }
 
 // EnqueueOutcome pairs the wire DTO with the resolved local plan for human CLI
@@ -105,6 +113,9 @@ func New(opts Options) *Service {
 	}
 	if opts.Version == "" {
 		opts.Version = "dev"
+	}
+	if opts.QuotaCollector == nil {
+		opts.QuotaCollector = daemon.NewHostQuotaCollector(daemon.HostQuotaOptions{})
 	}
 	var instance string
 	if opts.Config != nil {
@@ -272,6 +283,29 @@ func (s *Service) Config(ctx context.Context) (httpstate.ConfigResponse, error) 
 		daemon.ConfigSummary(s.opts.Config, s.opts.Machine, s.opts.Actor),
 		s.offlineDaemon(),
 	), nil
+}
+
+// Quota returns this host's cswap account headroom and, with includeSpend, its
+// offline ccusage spend. It prefers a live daemon, which shares one cached read
+// between clients. Quota describes the host and not a store, so any failed live
+// read falls back to asking the host directly, and no configuration is needed.
+func (s *Service) Quota(ctx context.Context, includeSpend bool) (httpstate.QuotaResponse, error) {
+	client, ok, err := s.liveClient(ctx, stateapi.WithTimeout(quotaClientTimeout))
+	if ok {
+		var resp httpstate.QuotaResponse
+		if resp, err = client.Quota(ctx, includeSpend); err == nil {
+			return resp, nil
+		}
+	}
+	if err != nil {
+		// Includes a daemon older than the route, which answers 404.
+		s.opts.Log.Debug("live quota read failed; reading the host directly", "error", err.Error())
+	}
+	q, err := s.opts.QuotaCollector.Read(ctx, httpstate.QuotaRequest{IncludeSpend: includeSpend})
+	if err != nil {
+		return httpstate.QuotaResponse{}, err
+	}
+	return httpstate.NewQuotaResponse(q, s.offlineDaemon()), nil
 }
 
 // Claims lists orphaned claims recorded on disk that remain claimed in the
@@ -668,7 +702,9 @@ func (s *Service) ensureLocalControl(ctx context.Context) (mcp.Control, error) {
 	return ctl, nil
 }
 
-func (s *Service) liveClient(ctx context.Context) (*stateapi.Client, bool, error) {
+// liveClient resolves the running daemon's client. extra options apply after
+// the defaults and are ignored when a ClientFactory supplies the client.
+func (s *Service) liveClient(ctx context.Context, extra ...stateapi.Option) (*stateapi.Client, bool, error) {
 	if s.opts.ClientFactory != nil {
 		c, err := s.opts.ClientFactory(ctx)
 		if errors.Is(err, stateapi.ErrNotFound) {
@@ -689,7 +725,8 @@ func (s *Service) liveClient(ctx context.Context) (*stateapi.Client, bool, error
 	if err != nil {
 		return nil, false, err
 	}
-	client, err := stateapi.NewClient(ep, stateapi.WithCacheTTL(0), stateapi.WithAttempts(1))
+	options := append([]stateapi.Option{stateapi.WithCacheTTL(0), stateapi.WithAttempts(1)}, extra...)
+	client, err := stateapi.NewClient(ep, options...)
 	if err != nil {
 		return nil, false, err
 	}
