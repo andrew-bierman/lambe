@@ -593,10 +593,10 @@ up to 4 seconds for `cswap` and then, with `spend`, up to 6 for `ccusage`.
 The daemon runs `cswap` at most once per 30 seconds and `ccusage` at most once
 per 10 minutes (never more often than every 5), however many clients poll. A
 multiplexed daemon keeps one such cache per store. Failed reads are cached for
-the same time, so a newly installed tool can take that long to appear. `LAMBE_CSWAP_BIN` and `LAMBE_CCUSAGE_BIN` in the daemon's
-environment name the binaries when they are not on its `PATH`. A 503
-`quota_unavailable` means that the daemon cannot serve quota at all, or that
-the request was canceled.
+the same time, so a newly installed tool can take that long to appear.
+`LAMBE_CSWAP_BIN` and `LAMBE_CCUSAGE_BIN` in the daemon's environment name the
+binaries when they are not on its `PATH`. A 503 `quota_unavailable` means that
+the daemon cannot serve quota at all, or that the request was canceled.
 
 ### `POST /api/v1/claims/release`
 
