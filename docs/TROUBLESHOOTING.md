@@ -13,6 +13,8 @@ see, and prints a `fix:` line for each problem. Add `--json` for scripts.
 | `read tracker ...: no such file or directory` | [Tracker not found](#tracker-not-found) |
 | `exec: "bd": executable file not found` | [bd missing](#bd-missing) |
 | `no completion gate configured` | [No gate](#no-completion-gate) |
+| Work is finished but its gate never passes | [Gate never passes](#gate-never-passes) |
+| `No space left on device`, or `disk` warns | [Disk filling](#disk-filling) |
 | Daemon not running / nothing is happening | [Nothing happens](#nothing-happens) |
 | A run shows `stalled` | [Stalls](#stalled-runs) |
 | An issue says needs-human | [Needs-human](#needs-human-issues) |
@@ -58,6 +60,34 @@ Homebrew formula depends on it). Services start with a minimal PATH; the unit
 nothing proves an issue is done. Add a `[gate]` table to a formula in
 `.beads/formulas/` (see the starter `keep-tests-green.formula.toml` and
 [Completion gates](../README.md#completion-gates)).
+
+## Gate never passes
+
+`gh:run`, `gh:pr` and `review` gates start a program on the daemon's machine,
+never on a worker host. If that program is missing the gate can only report an
+error, and the issue ends up in needs-human although the
+work is done. `lambe doctor` (`gate-tools` check) shows which one:
+
+- `gh` or the reviewer (`codex`, `claude`, `ce-code-review`, or the gate's
+  `command`) is not on PATH: install it on the daemon's machine.
+- It works in your shell but is not on the service unit's PATH: run
+  `lambe service install --force --path DIR` with its directory.
+- `gh` has no login: run `gh auth login` as the user the daemon runs as. If the
+  daemon gets `GH_TOKEN` from its own environment, ignore the warning.
+- `review` gates do not run on worker hosts. With `worker.local: false` they
+  can never pass.
+
+## Disk filling
+
+Workspaces and the state directory (`lambe state-dir`) grow while the daemon
+works. `lambe doctor` (`disk` check) warns below 10% or 2 GiB free and fails
+below 256 MiB. Free space on the filesystem it names, or set `workspace.root`
+to a larger disk while no work is in progress: a saved run refuses to restart
+under a different root.
+
+On macOS the service writes `~/Library/Logs/lambe/daemon.log`, which launchd
+never rotates. Truncate it with `: > ~/Library/Logs/lambe/daemon.log`, or add a
+newsyslog rule.
 
 ## Nothing happens
 

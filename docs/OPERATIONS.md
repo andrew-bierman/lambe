@@ -223,9 +223,11 @@ fails. It answers "could my agents be silently stalled right now?":
 | `tracker`, `gates` | the Beads directory exists or the adapter answers its capabilities probe, and completion gates are configured | initialize Beads or fix the adapter command, then check the formula directory |
 | `bd` | for Beads only, `bd` is on PATH and answers `--version` | install Beads |
 | `harness` | the configured agent executable and runtime are present | install it, or set `harness` |
+| `gate-tools` | shown only with `gh:run`, `gh:pr` or `review` gates: `gh` or the reviewer's CLI is on PATH on the daemon's machine and on the service unit's PATH; warns when `gh` has no login; fails for a `review` gate with `worker.local: false` | install the tool, run `gh auth login`, or reinstall the service with `--path DIR` |
 | `wake` | the optional notification command executable is present | install it or edit `wake_command` |
 | `daemon` | state lock held and live snapshot belongs to a live process; an unfinished run with a dead daemon is a `fail` | `lambe service install` / `lambe run` |
 | `identity` | the resolved machine and actor; warns on generic hostnames (`localhost`, `macbook`, ...) with a derived actor, and on a bd `node_id` set against a shared server | set `machine:` / `actor:`; unset `node_id` |
+| `disk` | free space behind the state directory and local workspaces: warns below 10% or 2 GiB, fails below 256 MiB; on macOS also warns when the service log passes 256 MiB | free space; truncate the log or add a newsyslog rule |
 | `progress` | each active run's quiet time: warns past `supervisor.stall_after`, fails past `supervisor.silence_timeout` | read `lambe logs -issue ID`; restart a wedged daemon |
 | `loop` | age of the daemon's loop heartbeat (`tick_at`) while its PID is alive; warns when a cycle is slow, fails when the loop is wedged | check the daemon log; restart the daemon |
 | `service` | launchd/systemd unit installed, running, and pointing at this config | `lambe service install [--force]` |
@@ -233,9 +235,9 @@ fails. It answers "could my agents be silently stalled right now?":
 | `stores` | with `multiplex.enable`, the stores the running daemon reports as down or failing | fix the named store; the daemon keeps retrying |
 | `rex` | Rex detected (optional) | none |
 
-With `multiplex.enable`, the workflow, tracker, gates and state API checks run
-for every store: passing stores share one line, and stores with the same
-problem share another.
+With `multiplex.enable`, the workflow, tracker, gates, gate tools and state API
+checks run for every store: passing stores share one line, and stores with the
+same problem share another.
 
 `daemon`, `progress` and `loop` read the daemon's live snapshot. `progress`
 measures the latest agent activity or phase change; `loop` measures the loop
