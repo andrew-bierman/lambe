@@ -138,6 +138,37 @@ examples:
   lambe global --host studio --timeout 20s --json
   lambe global --state-dir ~/.local/state/lambe --state-dir ~/work/queue-state
 `},
+	{"quota", "show Claude account headroom here and on other hosts", `usage:
+  lambe quota [--config FILE] [--store NAME] [--spend] [--peer SPEC ...] [--all-peers] [--timeout DURATION] [--json]
+
+Prints how much of each Claude account's 5-hour and 7-day window is used and
+when it resets, as reported by 'cswap list'. The active account is marked
+with *. --spend adds the last 7 days' cost and tokens per harness from an
+offline ccusage scan.
+
+This machine's numbers come from the running daemon's local state API when
+available, which caches them for 30s, and from cswap itself otherwise. No
+daemon, config, or task store is needed. Other hosts are read from the state
+API (/api/v1/quota) of --peer and, with --all-peers, of the config's
+global.peers, which is also where a peer's token is set. A peer that cannot be
+read is one unavailable row and the exit code stays 0.
+
+flags:
+  --config FILE       ` + configFlagHelp + `
+  --store NAME        ask the daemon of this task store (a trackers name); the numbers are the host's either way
+  --spend             also show offline ccusage spend per harness
+  --peer SPEC         also query this remote stateapi peer URL or NAME=URL (repeatable)
+  --all-peers         also query every peer in the config's global.peers list
+  --timeout DURATION  longest wait for each peer (default 15s)
+  --json              print a state API QuotaResponse JSON document, or with peers
+                      one object with schema_version and a hosts list
+
+examples:
+  lambe quota
+  lambe quota --spend
+  lambe quota --all-peers
+  lambe quota --peer nzxt=http://nzxt:8080 --json
+`},
 	{"status", "print the morning report", `usage:
   lambe status [--config FILE] [--store NAME] [--live] [--json]
 
@@ -765,7 +796,7 @@ func helpRequested(args []string) bool {
 // isCommand reports whether name is a dispatchable command.
 func isCommand(name string) bool {
 	switch name {
-	case "init", "run", "status", "queue", "history", "issue", "refresh", "runs", "global", "state-dir", "config", "claims", "doctor", "service", "setup", "mcp", "logs", "enqueue", "act", "tui", "version", "completion":
+	case "init", "run", "status", "queue", "history", "issue", "refresh", "runs", "global", "quota", "state-dir", "config", "claims", "doctor", "service", "setup", "mcp", "logs", "enqueue", "act", "tui", "version", "completion":
 		return true
 	}
 	return false
@@ -863,6 +894,8 @@ func dispatch(name string, args []string, in io.Reader, out io.Writer) error {
 		return runRuns(args, out)
 	case "global":
 		return runGlobal(args, out)
+	case "quota":
+		return runQuota(args, out)
 	case "config":
 		return runConfig(args, out)
 	case "state-dir":
