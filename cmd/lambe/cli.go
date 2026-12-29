@@ -160,8 +160,7 @@ flags:
   --peer SPEC         also query this remote stateapi peer URL or NAME=URL (repeatable)
   --all-peers         also query every peer in the config's global.peers list
   --timeout DURATION  longest wait for each peer (default 15s)
-  --json              print a state API QuotaResponse JSON document, or with peers
-                      one object with schema_version and a hosts list
+  --json              print a state API QuotaResponse as JSON; with peers, one object with schema_version and a hosts list
 
 examples:
   lambe quota
