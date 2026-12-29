@@ -92,4 +92,12 @@ func TestCommandTrackerStateNamespace(t *testing.T) {
 	if sameTrackerConfig([]config.Tracker{a}, []config.Tracker{b}) {
 		t.Fatal("changing the command should require a daemon restart")
 	}
+	watched := a
+	watched.Watch = []string{"tasks.db"}
+	if sameTrackerConfig([]config.Tracker{a}, []config.Tracker{watched}) {
+		t.Fatal("changing the watched files should require a daemon restart")
+	}
+	if InstanceLockName(&config.Config{Trackers: []config.Tracker{a}}) != InstanceLockName(&config.Config{Trackers: []config.Tracker{watched}}) {
+		t.Fatal("watched files must not change the identity of the store")
+	}
 }

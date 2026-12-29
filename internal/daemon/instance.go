@@ -63,7 +63,8 @@ func storeLockName(cfg *config.Config) string {
 func sameTrackerConfig(a, b []config.Tracker) bool {
 	return slices.EqualFunc(a, b, func(a, b config.Tracker) bool {
 		return a.Name == b.Name && a.Type == b.Type && a.Path == b.Path &&
-			a.FormulaDir == b.FormulaDir && a.WorkflowPath == b.WorkflowPath && slices.Equal(a.Command, b.Command)
+			a.FormulaDir == b.FormulaDir && a.WorkflowPath == b.WorkflowPath &&
+			slices.Equal(a.Command, b.Command) && slices.Equal(a.Watch, b.Watch)
 	})
 }
 
