@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The state API accepts a portless bracketed IPv6 `Host` such as `[::1]` when bound to `::1`, and answers 405 rather than 404 to a percent-encoded `claims/release`, `runs/spawn` or `runs/cancel` reached with the wrong method.
+- The TUI shows `due`, not `in 0s`, for a retry whose wake time has arrived.
 - `go install github.com/andrew-bierman/lambe/cmd/lambe@latest` works again. It failed for v0.12.0 to v0.16.0 because the module held a test file named `nul`, which Go does not allow.
 - GitHub releases show their release notes. They were blank.
 - Crash recovery no longer refuses to stop a leftover agent or hook process group because one of its processes was starting a program or exiting at the moment it was checked (Linux).
