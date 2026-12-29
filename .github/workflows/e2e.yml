@@ -13,17 +13,52 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      go: ${{ steps.filter.outputs.go }}
+    steps:
+      - id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          go=true
+          if [ "$EVENT" = pull_request ]; then
+            files=$(gh api "repos/${REPO}/pulls/${PR}/files" --paginate --jq '.[].filename')
+            if [ -z "$(printf '%s\n' "$files" | grep -Ev '^(docs/|[^/]+\.md$|LICENSE$|NOTICE$|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|CODEOWNERS$|dependabot\.yml$|[^/]+\.md$))' || true)" ]; then
+              go=false
+            fi
+          fi
+          echo "go=${go}" >> "$GITHUB_OUTPUT"
+          echo "run e2e: ${go}"
+
+  # If `changes` fails, run everything: a skipped required check would count as passed.
   e2e:
+    needs: changes
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      RUN_GO: ${{ needs.changes.outputs.go != 'false' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.RUN_GO == 'true'
         with:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: env.RUN_GO == 'true'
         with:
           go-version: "1.27.5" # match mise.toml
       - name: Install bd
+        if: env.RUN_GO == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -40,6 +75,7 @@ jobs:
           "$HOME/.local/bin/bd" --version
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Run E2E suite
+        if: env.RUN_GO == 'true'
         env:
           LAMBE_TEST_BD: "1"
         run: scripts/e2e
