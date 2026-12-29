@@ -202,15 +202,21 @@ jobs:
           echo "All test shards passed."
 
   rex-lua:
+    needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    env:
+      RUN_GO: ${{ needs.changes.outputs.go }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.RUN_GO == 'true'
         with:
           persist-credentials: false
       - name: Install luajit
+        if: env.RUN_GO == 'true'
         run: sudo apt-get update && sudo apt-get install -y luajit
       - name: Rex integration tests
+        if: env.RUN_GO == 'true'
         run: luajit contrib/rex/test/run.lua
 
   build:
