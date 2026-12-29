@@ -702,11 +702,17 @@ func allowedMethods(escapedPath string) string {
 	if !ok || rest == "" || rest == "." || rest == ".." {
 		return ""
 	}
-	switch rest {
-	case "claims/release", "runs/spawn", "runs/cancel":
-		return http.MethodPost
-	}
-	if strings.Contains(rest, "/") {
+	if first, second, nested := strings.Cut(rest, "/"); nested {
+		// Segments unescape one at a time, as the mux matches them.
+		a, errA := url.PathUnescape(first)
+		b, errB := url.PathUnescape(second)
+		if errA != nil || errB != nil {
+			return ""
+		}
+		switch [2]string{a, b} {
+		case [2]string{"claims", "release"}, [2]string{"runs", "spawn"}, [2]string{"runs", "cancel"}:
+			return http.MethodPost
+		}
 		return ""
 	}
 	if name, err := url.PathUnescape(rest); err == nil && (name == "refresh" || name == "enqueue") {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -35,7 +36,7 @@ func newAuthedServer(t *testing.T, token, host string) (*fakeSource, string) {
 // optional Host override; empty values mean "absent".
 func authRequest(t *testing.T, method, url, token, host string) *http.Response {
 	t.Helper()
-	req, err := http.NewRequest(method, url, nil)
+	req, err := http.NewRequestWithContext(t.Context(), method, url, nil)
 	if err != nil {
 		t.Fatalf("build %s %s: %v", method, url, err)
 	}
@@ -117,6 +118,9 @@ func TestBearerAuthMissingAndWrongTokensAreIndistinguishable(t *testing.T) {
 	}
 	if !bytes.Equal(missingBody, wrongBody) {
 		t.Fatalf("bodies differ: missing %q, wrong %q", missingBody, wrongBody)
+	}
+	if got, want := missing.Header.Get("WWW-Authenticate"), `Bearer realm="lambe-stateapi"`; got != want {
+		t.Errorf("WWW-Authenticate = %q, want %q", got, want)
 	}
 	for _, key := range []string{"Content-Type", "Www-Authenticate"} {
 		if missing.Header.Get(key) != wrong.Header.Get(key) {
@@ -258,11 +262,18 @@ func TestBearerAuthHostMatching(t *testing.T) {
 	}{
 		{"127.0.0.1:9000", "127.0.0.1", true},
 		{"127.0.0.1", "127.0.0.1", true},
-		{"[::1]:9000", "::1", true},
-		{"[::1]:9000", "127.0.0.1", false},
+		{"[::1]:8080", "::1", true},
+		{"[::1]", "::1", true},
+		{"[::1]:8080", "[::1]", true},
+		{"[::1]:8080", "127.0.0.1", false},
+		{"[::1]", "127.0.0.1", false},
+		{"[127.0.0.1]", "127.0.0.1", false},
+		{"::1:8080", "::1", false},
+		{"LOCALHOST:9000", "localhost", true},
 		{"localhost:9000", "127.0.0.1", false},
 		{"127.0.0.1.evil.com:9000", "127.0.0.1", false},
 		{"", "127.0.0.1", false},
+		{"127.0.0.1", "", false},
 	}
 	for _, tt := range tests {
 		t.Run(fmt.Sprintf("host=%q", tt.header), func(t *testing.T) {
@@ -270,5 +281,39 @@ func TestBearerAuthHostMatching(t *testing.T) {
 				t.Errorf("hostMatches(%q, %q) = %v, want %v", tt.header, tt.bound, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestBearerAuthBoundIPv6Loopback(t *testing.T) {
+	_, base := newAuthedServer(t, "correct-token", "::1")
+	for host, want := range map[string]int{
+		"[::1]:8080": http.StatusOK,
+		"[::1]":      http.StatusOK,
+		"127.0.0.1":  http.StatusForbidden,
+	} {
+		resp := authRequest(t, http.MethodGet, base+"/api/v1/state", "correct-token", host)
+		if resp.StatusCode != want {
+			t.Errorf("Host %q = %d, want %d", host, resp.StatusCode, want)
+		}
+	}
+}
+
+func TestRequestToken(t *testing.T) {
+	for _, tc := range []struct {
+		header string
+		want   string
+	}{
+		{"Bearer tok-1", "tok-1"},
+		{"bearer  tok-2 ", "tok-2"},
+		{"Basic tok-3", ""},
+		{"", ""},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/state", nil)
+		if tc.header != "" {
+			req.Header.Set("Authorization", tc.header)
+		}
+		if got := RequestToken(req); got != tc.want {
+			t.Errorf("RequestToken(%q) = %q, want %q", tc.header, got, tc.want)
+		}
 	}
 }

@@ -335,3 +335,41 @@ func TestNewConfigAndClaimsEmptyListsEncodeAsArrays(t *testing.T) {
 		t.Fatal("sentinel check")
 	}
 }
+
+func TestParitySourceErrorsMapTo503(t *testing.T) {
+	src := &fullFakeSource{
+		fakeSource: &fakeSource{},
+		configErr:  errors.New("config read failed"),
+		claimsErr:  errors.New("claims read failed"),
+		releaseErr: errors.New("tracker offline"),
+		spawnErr:   errors.New("tracker offline"),
+		cancelErr:  errors.New("kill error"),
+	}
+	ts := httptest.NewServer(handlerFor(src))
+	defer ts.Close()
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	for _, tc := range []struct {
+		method, path, body, wantCode string
+	}{
+		{http.MethodGet, "/api/v1/config", "", "config_unavailable"},
+		{http.MethodGet, "/api/v1/claims", "", "claims_unavailable"},
+		{http.MethodPost, "/api/v1/claims/release", `{"issue":"T-1"}`, "claims_unavailable"},
+		{http.MethodPost, "/api/v1/runs/spawn", `{"issue_id":"T-1"}`, "control_unavailable"},
+		{http.MethodPost, "/api/v1/runs/cancel", `{"handle":"T-1"}`, "control_unavailable"},
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), tc.method, ts.URL+tc.path, strings.NewReader(tc.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := decodeEnvelope(t, resp)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusServiceUnavailable || got.Error != tc.wantCode {
+			t.Errorf("%s %s = %d (%+v), want 503 %s", tc.method, tc.path, resp.StatusCode, got, tc.wantCode)
+		}
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 )
 
@@ -58,16 +59,26 @@ func bearerToken(header string) string {
 
 // hostMatches reports whether a request's Host header names the bound
 // host, ignoring case and the port the client used. A missing Host header
-// never matches.
+// never matches. Portless bracketed IPv6 literals such as "[::1]" match "::1".
 func hostMatches(headerHost, boundHost string) bool {
-	if headerHost == "" {
+	if headerHost == "" || boundHost == "" {
 		return false
 	}
-	host := headerHost
-	if h, _, err := net.SplitHostPort(headerHost); err == nil {
+	return strings.EqualFold(normalizeHost(headerHost), normalizeHost(boundHost))
+}
+
+func normalizeHost(raw string) string {
+	host := raw
+	if h, _, err := net.SplitHostPort(raw); err == nil {
 		host = h
 	}
-	return strings.EqualFold(host, boundHost)
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		inner := host[1 : len(host)-1]
+		if addr, err := netip.ParseAddr(inner); err == nil && addr.Is6() {
+			return inner
+		}
+	}
+	return host
 }
 
 // writeAuthError answers a rejected request with the package's

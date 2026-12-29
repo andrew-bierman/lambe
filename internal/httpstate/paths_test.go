@@ -59,6 +59,11 @@ func TestPathsAsSent(t *testing.T) {
 		{"GET /api/v1/..", http.StatusNotFound, ""},
 		{"GET /api/v1/state/", http.StatusNotFound, ""},
 		{"DELETE /api/v1/refres%68", http.StatusMethodNotAllowed, writes},
+		{"GET /api/v1/claims/releas%65", http.StatusMethodNotAllowed, writes},
+		{"GET /api/v1/runs/spaw%6E", http.StatusMethodNotAllowed, writes},
+		{"GET /api/v1/runs/cance%6C", http.StatusMethodNotAllowed, writes},
+		{"GET /api/v1/claims%2Frelease", http.StatusNotFound, ""},
+		{"POST /api/v1/claims%2Frelease", http.StatusMethodNotAllowed, reads},
 	} {
 		status, header, body := rawRequest(t, srv.Addr().String(), tc.line)
 		if status != tc.status || header.Get("Allow") != tc.allow || header.Get("Content-Type") != "application/json" {
