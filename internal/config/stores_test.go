@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -110,6 +111,83 @@ func TestMultiplexValidation(t *testing.T) {
 				t.Fatal(err)
 			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
 				t.Fatalf("error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestTrackerWatch(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "tasks.db")
+	body := "multiplex: {enable: true}\ntrackers:\n" +
+		"  - {name: a, type: command, path: a, command: [./adapter], watch: [.beads/beads.db, " + outside + "]}\n" +
+		"  - {name: b, type: command, path: b, command: [./adapter]}\n" +
+		"  - {name: c, type: command, path: c, command: [./adapter], watch: []}\n"
+	cfg, err := Load(Options{File: writeStoresConfig(t, dir, body), Env: []string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stores := cfg.Stores(fixedHost)
+	want := []string{filepath.Join(dir, "a", ".beads", "beads.db"), outside}
+	if got := stores[0].Trackers[0].WatchPaths(); !slices.Equal(got, want) {
+		t.Errorf("watch paths = %q, want %q", got, want)
+	}
+	for _, s := range stores[1:] {
+		if got := s.Trackers[0].WatchPaths(); len(got) != 0 {
+			t.Errorf("store %s watches %q, want nothing", s.Store, got)
+		}
+	}
+}
+
+func TestTrackerWatchValidation(t *testing.T) {
+	t.Parallel()
+	files := func(n int) string { return "[" + strings.TrimSuffix(strings.Repeat("f, ", n), ", ") + "]" }
+	tracker := func(name, kind, watch string) string {
+		command := ""
+		if kind == "command" {
+			command = ", command: [./adapter]"
+		}
+		return "  - {name: " + name + ", type: " + kind + ", path: " + name + command + ", watch: " + watch + "}\n"
+	}
+	for _, tc := range []struct {
+		name, trackers string
+		want           []string // every problem must be reported at once
+	}{
+		{"most files", tracker("a", "command", files(maxWatchedFiles)), nil},
+		{"too many files", tracker("a", "command", files(maxWatchedFiles+1)), []string{"trackers[0].watch must list at most 16 files, got 17"}},
+		{"not a list", tracker("a", "command", "tasks.db"), []string{"trackers[0].watch must be a YAML list of file paths"}},
+		{"bad entries", tracker("a", "command", `[ok, 7, "  ", "a\0b", [nested]]`), []string{
+			"trackers[0].watch[1] must be a non-empty path without NUL",
+			"trackers[0].watch[2] must be a non-empty path without NUL",
+			"trackers[0].watch[3] must be a non-empty path without NUL",
+			"trackers[0].watch[4] must be a non-empty path without NUL",
+		}},
+		{"repo", tracker("a", "repo", "[f]"), []string{`tracker "a": watch requires type command`}},
+		{"hub", tracker("a", "hub", "[f]"), []string{`tracker "a": watch requires type command`}},
+		{"github-project", tracker("a", "github-project", "[f]"), []string{`tracker "a": watch requires type command`}},
+		{"several trackers", tracker("a", "command", "[7]") + tracker("b", "command", "x") + tracker("c", "repo", "[f]"), []string{
+			"trackers[0].watch[0] must be a non-empty path without NUL",
+			"trackers[1].watch must be a YAML list of file paths",
+			`tracker "c": watch requires type command`,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Load(Options{File: writeStoresConfig(t, t.TempDir(), "trackers:\n"+tc.trackers), Env: []string{}})
+			if len(tc.want) == 0 {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("no error, want %q", tc.want)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error = %v, want %q", err, want)
+				}
 			}
 		})
 	}
