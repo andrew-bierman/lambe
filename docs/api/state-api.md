@@ -192,6 +192,7 @@ re-derive the default or guess at an override:
 | GET | `/api/v1/history` | `HistoryResponse` | 200 |
 | GET | `/api/v1/config` | `ConfigResponse` | 200 |
 | GET | `/api/v1/claims` | `ClaimsResponse` | 200 |
+| GET | `/api/v1/quota` (`?spend=1` adds spend) | `QuotaResponse` | 200 |
 | GET | `/api/v1/{issue}` | `IssueResponse` | 200 |
 | POST | `/api/v1/refresh` | `RefreshResponse` | 202 |
 | POST | `/api/v1/enqueue` | `EnqueueResponse` | 200 |
@@ -208,7 +209,7 @@ for changes.
 ### Route precedence
 
 The literal path names `state`, `status`, `queue`, `history`, `config`,
-`actions`, `claims`, `refresh`, and `enqueue` under `/api/v1/` are **reserved**: they
+`actions`, `claims`, `quota`, `refresh`, and `enqueue` under `/api/v1/` are **reserved**: they
 match their own routes before the `/api/v1/{issue}` wildcard. An issue whose
 identifier collides with a reserved name — `state` or `config`, for example —
 is shadowed: `GET /api/v1/state` always returns the snapshot, never that
@@ -579,6 +580,86 @@ first. Shared with `lambe claims list --json` and `lambe_claims_list`.
 | `as_of` | string | optional | When the claims list was read, RFC 3339 UTC. |
 | `claims` | list | always, `[]` when empty | `OrphanClaimDTO` entries (`issue`, `owner`, `workspace`, `workspace_present`, `since`, `age_seconds`, `reason`). |
 
+### `QuotaResponse` — `GET /api/v1/quota`
+
+Read-only quota of the machine the daemon runs on: Claude account headroom
+from `cswap list --json` and, on request, token spend from `ccusage`. It is
+shared with `lambe quota --json`. The numbers describe the host, so every store
+of a multiplexed daemon reports the same accounts. There is no committed fixture
+for this response. A daemon older than the route answers 404 `not_found`, as
+for any unknown issue. Additive.
+
+`?spend=1` (also `true` or `yes`) adds `spend`; any other value leaves it out.
+Allow at least 10 seconds for the answer: with nothing cached, the daemon waits
+up to 4 seconds for `cswap` and then, with `spend`, up to 6 for `ccusage`.
+
+| Field | Type | Presence | Meaning |
+| --- | --- | --- | --- |
+| `schema_version` | number | always | Wire schema version (1). |
+| `daemon` | object | always | `DaemonDTO`. |
+| `as_of` | string | optional | When this response was built, not when the numbers were read; see each section's own `as_of`. |
+| `cswap` | object | always | `CswapQuotaDTO`. |
+| `spend` | object | optional | `SpendSummaryDTO`; absent unless requested. |
+
+`CswapQuotaDTO`:
+
+| Field | Type | Presence | Meaning |
+| --- | --- | --- | --- |
+| `available` | boolean | always | `false` when `cswap` is not installed, failed, or printed something unreadable. That is still a 200 response. |
+| `cached` | boolean | optional | `true` when this was served from the daemon's cache; absent on a fresh read. |
+| `as_of` | string | optional | When `cswap` was run. A cached answer keeps the original time. |
+| `note` | string | optional | Why `available` is `false`. |
+| `active_account_number` | number | optional | `number` of the account in use. It can name a disabled account, which `accounts` leaves out. |
+| `accounts` | list | always, `[]` when empty | `CswapAccountDTO` entries for enabled accounts, in `cswap` order, at most 64. |
+
+`CswapAccountDTO`:
+
+| Field | Type | Presence | Meaning |
+| --- | --- | --- | --- |
+| `number` | number | optional | Account number in `cswap`. |
+| `alias`, `email` | string | optional | Account names. `email` is personal data; do not log it. |
+| `active` | boolean | optional | `true` for the account in use; absent otherwise. |
+| `plan`, `plan_tier` | string | optional | Display name and provider tier. |
+| `usage_status` | string | optional | `cswap`'s status for its usage read, passed through. |
+| `usage_fetched_at` | string | optional | When `cswap` last fetched usage from the provider; it can be older than `as_of`. |
+| `five_hour`, `seven_day` | object | optional | `CswapWindowDTO` for each allowance window. |
+| `scoped` | list | optional | Windows for one model: a `CswapWindowDTO` plus `name` (string, always). At most 16. |
+
+`CswapWindowDTO`:
+
+| Field | Type | Presence | Meaning |
+| --- | --- | --- | --- |
+| `pct` | number | optional | Percent of the window already used. Absent means unknown, not 0. |
+| `resets_at` | string | optional | When the window resets. |
+| `expected_pct` | number | optional | Percent an even pace would have used by now. |
+| `ahead_of_pace` | boolean | optional | Use is faster than an even pace. |
+| `will_last_to_reset` | boolean | optional | At the current pace the allowance lasts until the reset. |
+| `projected_exhaustion_at` | string | optional | When the current pace uses up the allowance. |
+
+`SpendSummaryDTO`:
+
+| Field | Type | Presence | Meaning |
+| --- | --- | --- | --- |
+| `available` | boolean | always | `false` when `ccusage` is not installed or no harness could be scanned. |
+| `cached`, `as_of`, `note` | boolean, string, string | optional | As in `CswapQuotaDTO`, for the `ccusage` scan. |
+| `ttl_seconds` | number | optional | How long the daemon reuses one scan. |
+| `since` | string | optional | First day scanned, `YYYY-MM-DD` in UTC. The scan covers 7 days. |
+| `total_cost_usd`, `total_tokens` | number | always | Sums over `harnesses`. Cost is `ccusage`'s offline estimate, not a bill. |
+| `harnesses` | list | always, `[]` when empty | `HarnessSpendDTO` entries by name. Harnesses without usage, or whose scan failed while another succeeded, are left out. |
+
+`HarnessSpendDTO`: `harness` (string), `total_cost_usd` and `total_tokens`
+(numbers, always); `input_tokens`, `output_tokens`, `cache_read_tokens` and
+`cache_creation_tokens` (numbers, absent when 0); and `days` (list, optional) of
+`date` (string), `total_cost_usd` and `total_tokens` (numbers).
+
+The daemon runs `cswap` at most once per 30 seconds and `ccusage` at most once
+per 10 minutes (never more often than every 5), however many clients poll. A
+multiplexed daemon keeps one such cache per store. Failed reads are cached for
+the same time, so a newly installed tool can take that long to appear. `LAMBE_CSWAP_BIN` and `LAMBE_CCUSAGE_BIN` in the daemon's
+environment name the binaries when they are not on its `PATH`. A 503
+`quota_unavailable` means that the daemon cannot serve quota at all, or that
+the request was canceled.
+
 ### `POST /api/v1/claims/release`
 
 Explicitly release one orphaned claim back to the open pool (shared with
@@ -637,6 +718,7 @@ Fixture: [`error.json`](../../testdata/contract/v1/error.json).
 | 403 | `bad_host` | `Host` header does not name the bound loopback host. |
 | 404 | `not_found` | Unknown issue under `/api/v1/{issue}` (`unknown issue "<id>"`), or any path matching no route (`unknown route`). |
 | 405 | `method_not_allowed` | Wrong method on a known endpoint. |
+| 503 | `quota_unavailable` | `GET /api/v1/quota` on a daemon that cannot serve host quota. A missing `cswap` is a 200 with `available: false` instead. |
 
 Exact envelopes:
 
@@ -694,6 +776,8 @@ how fresh what it renders is:
 | snapshot gate rejections | `gate_rejections_as_of` | Read per request from the live projection. |
 | queue | `as_of` | Cached canonical tracker read shared with the status projection; stale by the report cadence is normal. Absent before the first read. |
 | history | `as_of` | Merge built per request from the live projection and registry. |
+| quota accounts | `cswap.as_of` | Host read shared by all clients and reused for 30 seconds; `cached` is `true` when reused. `usage_fetched_at` is the age of `cswap`'s own data. |
+| quota spend | `spend.as_of` | Offline log scan reused for `ttl_seconds` (at least 5 minutes, 10 by default). |
 | issue detail | (none) | Live in-memory read; `last_event_at` is the freshness anchor. |
 
 An absent `as_of` means "not read yet", not "no data" — serve the section as
