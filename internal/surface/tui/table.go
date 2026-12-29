@@ -85,7 +85,11 @@ func (i runItem) rowAge(now time.Time) string {
 		// time since the attempt ended, never a retry countdown.
 		return ageText(now.Sub(run.UpdatedAt))
 	case !run.WakeAt.IsZero() && i.live: // a dead daemon will not wake it
-		return "in " + ageText(run.WakeAt.Sub(now))
+		if d := run.WakeAt.Sub(now); d <= 0 {
+			return "due"
+		} else {
+			return "in " + ageText(d)
+		}
 	case run.Phase == "ready" || run.Phase == "blocked":
 		return ""
 	case !i.live || strings.HasPrefix(run.Phase, "stopped"):
