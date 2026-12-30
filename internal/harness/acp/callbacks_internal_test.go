@@ -1,8 +1,11 @@
 package acp
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
+	"strings"
 	"testing"
 
 	acpsdk "github.com/coder/acp-go-sdk"
@@ -136,5 +139,62 @@ func TestSessionUpdateForwardsToSink(t *testing.T) {
 	}
 	if len(sink.updates) != 1 || sink.updates[0].SessionId != "s-1" {
 		t.Fatalf("updates = %+v", sink.updates)
+	}
+}
+
+func TestUpdateReaderFastAndBufferedPaths(t *testing.T) {
+	t.Parallel()
+	updateLine := `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"}}}}`
+	resp1 := `{"jsonrpc":"2.0","id":1,"result":{"ok":true}}`
+	resp2 := `{"jsonrpc":"2.0","id":2,"result":{"payload":"` + strings.Repeat("x", 64) + `"}}`
+	stream := strings.Join([]string{updateLine, resp1, updateLine, resp2}, "\n") + "\n"
+
+	// Exercise the small-buffer path (lines larger than read slice p).
+	sinkSmall := &recordingSink{}
+	urSmall := newUpdateReader(strings.NewReader(stream), sinkSmall, nil)
+	var outSmall bytes.Buffer
+	buf := make([]byte, 12)
+	for {
+		n, err := urSmall.Read(buf)
+		if n > 0 {
+			outSmall.Write(buf[:n])
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("small read: %v", err)
+		}
+	}
+	wantOut := resp1 + "\n" + resp2 + "\n"
+	if outSmall.String() != wantOut {
+		t.Fatalf("small read output = %q, want %q", outSmall.String(), wantOut)
+	}
+	if len(sinkSmall.updates) != 2 {
+		t.Fatalf("small read updates = %d, want 2", len(sinkSmall.updates))
+	}
+
+	// Exercise the fast path (read slice p larger than each passed-through line).
+	sinkFast := &recordingSink{}
+	urFast := newUpdateReader(strings.NewReader(stream), sinkFast, nil)
+	var outFast bytes.Buffer
+	big := make([]byte, 4096)
+	for {
+		n, err := urFast.Read(big)
+		if n > 0 {
+			outFast.Write(big[:n])
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("fast read: %v", err)
+		}
+	}
+	if outFast.String() != wantOut {
+		t.Fatalf("fast read output = %q, want %q", outFast.String(), wantOut)
+	}
+	if len(sinkFast.updates) != 2 {
+		t.Fatalf("fast read updates = %d, want 2", len(sinkFast.updates))
 	}
 }

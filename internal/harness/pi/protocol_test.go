@@ -80,9 +80,13 @@ func TestWireMessageText(t *testing.T) {
 		want    string
 	}{
 		{name: "plain string", content: `"hello"`, want: "hello"},
+		{name: "leading whitespace plain string", content: `  "hello"`, want: "hello"},
+		{name: "single text block", content: `[{"type":"text","text":"only"}]`, want: "only"},
 		{name: "text blocks", content: `[{"type":"text","text":"a"},{"type":"text","text":"b"}]`, want: "ab"},
+		{name: "many text blocks", content: `[{"type":"text","text":"a"},{"type":"thinking","text":"skip"},{"type":"text","text":"b"},{"type":"text","text":"c"}]`, want: "abc"},
 		{name: "mixed blocks", content: `[{"type":"thinking","text":"x"},{"type":"text","text":"keep"}]`, want: "keep"},
 		{name: "other json", content: `{"nested":true}`, want: ""},
+		{name: "null json", content: `null`, want: ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

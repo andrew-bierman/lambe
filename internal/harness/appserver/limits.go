@@ -91,21 +91,44 @@ func (c *client) limitReset(now time.Time) time.Time {
 	return reset
 }
 
-func rateLimited(info json.RawMessage) bool {
-	var code string
-	if json.Unmarshal(info, &code) == nil {
-		return code == "usageLimitExceeded" || code == "rateLimitExceeded"
-	}
-	var codes map[string]struct {
-		HTTPStatus int `json:"httpStatusCode"`
-	}
-	if json.Unmarshal(info, &codes) != nil {
-		return false
-	}
-	for _, kind := range []string{"httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected", "responseTooManyFailedAttempts"} {
-		if codes[kind].HTTPStatus == http.StatusTooManyRequests {
-			return true
+var rateLimitedErrorKinds = [...]string{
+	"httpConnectionFailed",
+	"responseStreamConnectionFailed",
+	"responseStreamDisconnected",
+	"responseTooManyFailedAttempts",
+}
+
+func firstJSONByte(b []byte) byte {
+	for _, c := range b {
+		if c != ' ' && c != '\t' && c != '\r' && c != '\n' {
+			return c
 		}
 	}
-	return false
+	return 0
+}
+
+func rateLimited(info json.RawMessage) bool {
+	switch firstJSONByte(info) {
+	case '"':
+		var code string
+		if json.Unmarshal(info, &code) != nil {
+			return false
+		}
+		return code == "usageLimitExceeded" || code == "rateLimitExceeded"
+	case '{':
+		var codes map[string]struct {
+			HTTPStatus int `json:"httpStatusCode"`
+		}
+		if json.Unmarshal(info, &codes) != nil {
+			return false
+		}
+		for _, kind := range rateLimitedErrorKinds {
+			if codes[kind].HTTPStatus == http.StatusTooManyRequests {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
 }
