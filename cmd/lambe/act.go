@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -56,7 +57,7 @@ func runAct(args []string, out io.Writer, dial hostqueue.Dialer) error {
 			return err
 		}
 		if !call.asJSON {
-			return fmt.Errorf("%s: %s (%s)", refused.Code, terminalText(refused.Message), refused.Outcome)
+			return fmt.Errorf("%s: %s (%s)", terminalText(refused.Code), terminalText(refused.Message), refused.Outcome)
 		}
 		if err := writeJSONOut(out, refused); err != nil {
 			return err
@@ -182,8 +183,9 @@ func (c actCall) local() (httpstate.ActionResponse, error) {
 		return resp, nil
 	case errors.As(err, &refused):
 		return empty, refused
-	case errors.As(err, &status):
+	case errors.As(err, &status) && status.Code < http.StatusInternalServerError:
 		// No action error: an older daemon, or the request never reached it.
+		// A server error says neither, so it falls through as unknown.
 		return empty, c.failed(httpstate.CodeIncompatible, false, "the daemon refused the request (status %d); upgrade or restart it", status.Code)
 	case errors.Is(err, syscall.ECONNREFUSED):
 		return empty, c.failed(httpstate.CodeDaemonUnavailable, false, "the daemon is not answering")

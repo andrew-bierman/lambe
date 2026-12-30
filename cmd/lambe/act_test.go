@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -131,7 +132,12 @@ func serveActions(t *testing.T, stateDir, instance string) {
 	srv.Listener = ln
 	srv.Start()
 	t.Cleanup(srv.Close)
-	body, err := json.Marshal(stateapi.Descriptor{SchemaVersion: 1, Instance: instance, Addr: ln.Addr().String(), BearerToken: "secret"}) //nolint:gosec // G117: fixture token
+	describeDaemon(t, stateDir, instance, ln.Addr().String())
+}
+
+func describeDaemon(t *testing.T, stateDir, instance, addr string) {
+	t.Helper()
+	body, err := json.Marshal(stateapi.Descriptor{SchemaVersion: 1, Instance: instance, Addr: addr, BearerToken: "secret"}) //nolint:gosec // G117: fixture token
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,5 +192,27 @@ func TestActUsage(t *testing.T) {
 		if _, err := act(args...); !errors.As(err, &usage) {
 			t.Errorf("act %v = %v, want a usage error", args, err)
 		}
+	}
+}
+
+// A server error that is not an action error proves nothing about the write.
+func TestActServerErrorIsUnknown(t *testing.T) {
+	useHosts(t, "")
+	dir := t.TempDir()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	_ = srv.Listener.Close()
+	srv.Listener = ln
+	srv.Start()
+	t.Cleanup(srv.Close)
+	describeDaemon(t, dir, "lambe-a", ln.Addr().String())
+	out, err := act("stop", "p-1", "--state-dir", dir, "--apply", "--idempotency-key", "k", "--json")
+	if got := actRefusal(t, out, err); got.Code != httpstate.CodeUnknownOutcome || got.Outcome != httpstate.OutcomeUnknown {
+		t.Fatalf("got %+v", got)
 	}
 }
