@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -271,5 +272,131 @@ func TestLiveViewReportsUnreadableHistory(t *testing.T) {
 	}
 	if _, alive, err := ReadLive(path); err != nil || !alive {
 		t.Fatalf("snapshot not replaced: alive=%t, err=%v", alive, err)
+	}
+}
+
+func TestLiveViewEventCoalescesNotificationAndKeepsRunIndexConsistent(t *testing.T) {
+	t.Parallel()
+	v := newLiveView(filepath.Join(t.TempDir(), "state.json"), nil)
+	v.registry = NewRunRegistry(nil, nil)
+	notifications := 0
+	v.changed = func() { notifications++ }
+
+	v.event("issue-a", harness.MessageCompletedEvent{Role: "assistant", Text: "hello"})
+	if notifications != 1 {
+		t.Fatalf("changed notifications = %d, want 1 per event", notifications)
+	}
+	v.event("issue-a", harness.UnknownEvent{Type: "heartbeat"})
+	if notifications != 2 {
+		t.Fatalf("changed notifications after non-text event = %d, want 2", notifications)
+	}
+
+	// Fill past the 100-run cap so eviction shifts indices in v.runIndex.
+	v.progress(symphony.Progress{IssueID: "active-keep", Phase: "running"})
+	for i := range 110 {
+		v.progress(symphony.Progress{IssueID: fmt.Sprintf("done-%d", i), Phase: "stopped: gate green"})
+	}
+	v.event("active-keep", harness.MessageCompletedEvent{Role: "assistant", Text: "still indexed"})
+	snap := v.current()
+	found := false
+	for _, r := range snap.Runs {
+		if r.IssueID == "active-keep" {
+			found = true
+			if r.Tail != "still indexed\n" {
+				t.Fatalf("active-keep tail = %q, want %q", r.Tail, "still indexed\n")
+			}
+		}
+	}
+	if !found {
+		t.Fatal("active-keep missing after eviction")
+	}
+}
+
+func TestAppendBoundedTail(t *testing.T) {
+	t.Parallel()
+	// Small append.
+	if got := appendBoundedTail("abc", "def", true); got != "abcdef\n" {
+		t.Fatalf("small newline = %q, want %q", got, "abcdef\n")
+	}
+	if got := appendBoundedTail("abc", "def", false); got != "abcdef" {
+		t.Fatalf("small plain = %q, want %q", got, "abcdef")
+	}
+	// Crossing boundary keeps exact trailing maxRunTail bytes.
+	prev := strings.Repeat("a", maxRunTail-10)
+	add := strings.Repeat("b", 25)
+	got := appendBoundedTail(prev, add, true)
+	want := strings.Repeat("a", maxRunTail-26) + add + "\n"
+	if len(got) != maxRunTail || got != want {
+		t.Fatalf("crossing boundary len=%d want=%d match=%v", len(got), len(want), got == want)
+	}
+	// Single chunk larger than maxRunTail.
+	huge := strings.Repeat("x", maxRunTail+500) + "TAIL"
+	gotNL := appendBoundedTail("old", huge, true)
+	if len(gotNL) != maxRunTail || !strings.HasSuffix(gotNL, "TAIL\n") {
+		t.Fatalf("huge newline len=%d suffix=%q", len(gotNL), gotNL[max(0, len(gotNL)-10):])
+	}
+	gotPlain := appendBoundedTail("old", huge, false)
+	if len(gotPlain) != maxRunTail || !strings.HasSuffix(gotPlain, "TAIL") {
+		t.Fatalf("huge plain len=%d suffix=%q", len(gotPlain), gotPlain[max(0, len(gotPlain)-10):])
+	}
+}
+
+func TestRunRegistryFindAndEffectsQueueReset(t *testing.T) {
+	t.Parallel()
+	reg := NewRunRegistry(nil, nil)
+	reg.Register("id-1", "issues", "p1", "", 0)
+	reg.mu.Lock()
+	reg.runs["id-1"].Identifier = "PROJ-7"
+	reg.runs["id-1"].State = mcp.StateSettled
+	reg.mu.Unlock()
+	reg.Register("id-2", "issues", "p2", "", 0)
+	reg.mu.Lock()
+	reg.runs["id-2"].Identifier = "PROJ-7"
+	reg.runs["id-2"].State = mcp.StateRunning
+	reg.mu.Unlock()
+
+	if got, ok := reg.find("id-1"); !ok || got.IssueID != "id-1" {
+		t.Fatalf("find by id = %+v, %v", got, ok)
+	}
+	if got, ok := reg.find("PROJ-7"); !ok || got.IssueID != "id-2" {
+		t.Fatalf("find by identifier preferred settled over live: %+v, %v", got, ok)
+	}
+	if _, ok := reg.find(""); ok {
+		t.Fatal("find empty matched")
+	}
+
+	// Verify effects queue runs in order and releases its backing array once drained.
+	var order []int
+	done := make(chan struct{})
+	const total = 10
+	for i := range total {
+		reg.enqueue("test", "id-2", false, func(context.Context) error {
+			order = append(order, i)
+			if i == total-1 {
+				close(done)
+			}
+			return nil
+		})
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("effects queue did not drain")
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		reg.mu.Lock()
+		idle := !reg.draining && reg.effects == nil && reg.effectsHead == 0
+		reg.mu.Unlock()
+		if idle {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("effects queue did not release backing slice after drain")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if len(order) != total || order[0] != 0 || order[total-1] != total-1 {
+		t.Fatalf("effects order = %v", order)
 	}
 }

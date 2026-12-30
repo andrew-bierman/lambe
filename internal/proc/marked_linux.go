@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -64,12 +63,12 @@ func TerminateMarkedGroup(ctx context.Context, pgid int, leader, marker string, 
 // fromThisBoot reports whether a recorded ProcessIdentity was read since the
 // machine last started.
 func fromThisBoot(identity string) bool {
-	self, err := ProcessIdentity(os.Getpid())
+	bootID, err := linuxBootID()
 	if err != nil {
 		return false
 	}
-	boot := self[:strings.LastIndexByte(self, ':')+1]
-	return strings.HasPrefix(identity, boot) && len(identity) > len(boot)
+	prefix := "linux:" + bootID + ":"
+	return strings.HasPrefix(identity, prefix) && len(identity) > len(prefix)
 }
 
 // awaitMarked waits up to grace for a signaled group to exit.
@@ -93,10 +92,22 @@ func awaitMarked(ctx context.Context, pgid int, marker string, grace time.Durati
 	}
 }
 
+// readProcNames lists raw entry names in /proc without sorting or per-entry
+// stat metadata.
+func readProcNames() ([]string, error) {
+	dir, err := os.Open("/proc")
+	if err != nil {
+		return nil, err
+	}
+	names, readErr := dir.Readdirnames(-1)
+	_ = dir.Close()
+	return names, readErr
+}
+
 // signalMarked verifies every live member of the group and only then sends sig
 // to each of them; signal 0 just verifies. It reports whether any was live.
 func signalMarked(pgid int, marker string, sig unix.Signal) (live bool, err error) {
-	entries, err := os.ReadDir("/proc")
+	names, err := readProcNames()
 	if err != nil {
 		return true, fmt.Errorf("%w: %w", ErrGroupUnverified, err)
 	}
@@ -109,12 +120,16 @@ func signalMarked(pgid int, marker string, sig unix.Signal) (live bool, err erro
 	want := []byte(AgentRunEnv + "=" + marker)
 	dead := false
 	deadline := time.Now().Add(environSettle)
-	for _, entry := range entries {
-		pid, err := strconv.Atoi(entry.Name())
+	var statBuf [512]byte
+	for _, name := range names {
+		if len(name) == 0 || name[0] < '0' || name[0] > '9' {
+			continue
+		}
+		pid, err := strconv.Atoi(name)
 		if err != nil || pid <= 1 {
 			continue
 		}
-		if group, _, ok := processGroup(pid); !ok || group != pgid {
+		if group, _, ok := processGroupBuf(pid, statBuf[:]); !ok || group != pgid {
 			continue
 		}
 		// Take the handle first and check through it last: if it still has a
@@ -132,13 +147,11 @@ func signalMarked(pgid int, marker string, sig unix.Signal) (live bool, err erro
 		// A member that is calling execve or exiting has no readable
 		// environment for a moment, which says nothing about its marker. Look
 		// again until it has one or is dead, and give up at the deadline.
-		environ, whole := readEnviron(pid)
-		group, zombie, ok := processGroup(pid)
+		environ, whole, group, zombie, ok := readEnvironAndStat(pid, statBuf[:])
 		sigErr := unix.PidfdSendSignal(fd, 0, nil, 0)
 		for !whole && ok && !zombie && sigErr == nil && time.Now().Before(deadline) {
 			time.Sleep(time.Millisecond)
-			environ, whole = readEnviron(pid)
-			group, zombie, ok = processGroup(pid)
+			environ, whole, group, zombie, ok = readEnvironAndStat(pid, statBuf[:])
 			sigErr = unix.PidfdSendSignal(fd, 0, nil, 0)
 		}
 		if zombie {
@@ -152,7 +165,7 @@ func signalMarked(pgid int, marker string, sig unix.Signal) (live bool, err erro
 			_ = unix.Close(fd)
 			continue
 		}
-		marked := slices.ContainsFunc(bytes.Split(environ, []byte{0}), func(kv []byte) bool { return bytes.Equal(kv, want) })
+		marked := hasEnvEntry(environ, want)
 		if sigErr != nil || !whole || !ok || group != pgid || !marked {
 			return true, ErrGroupUnverified
 		}
@@ -174,43 +187,111 @@ func signalMarked(pgid int, marker string, sig unix.Signal) (live bool, err erro
 	return true, nil
 }
 
-// readEnviron reads a process's environment and reports whether it got all of
-// it. The kernel returns an empty or cut-off environment, without an error,
-// while execve or exit replaces the address space, so the length is compared
-// with the bounds in stat. An empty one never counts as whole: execve sets both
-// bounds to the same address before it fills the environment in.
-func readEnviron(pid int) (environ []byte, whole bool) {
-	environ, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/environ")
-	if err != nil {
-		return nil, false
+// hasEnvEntry reports whether a NUL-separated /proc/<pid>/environ payload
+// contains an exact entry matching want without allocating a split slice.
+func hasEnvEntry(environ, want []byte) bool {
+	for len(environ) > 0 {
+		if i := bytes.IndexByte(environ, 0); i >= 0 {
+			if bytes.Equal(environ[:i], want) {
+				return true
+			}
+			environ = environ[i+1:]
+			continue
+		}
+		return bytes.Equal(environ, want)
 	}
-	// env_start and env_end are fields 50 and 51 of stat; state is field 3.
-	fields := statFields(pid)
-	if len(fields) < 49 {
-		return nil, false
-	}
-	start, startErr := strconv.ParseUint(string(fields[47]), 10, 64)
-	end, endErr := strconv.ParseUint(string(fields[48]), 10, 64)
-	return environ, startErr == nil && endErr == nil && len(environ) > 0 && uint64(len(environ)) == end-start
+	return false
 }
 
-// statFields reads the fields of a process's stat that follow its command
-// name, starting with the state. It returns nil when there is no such process.
-func statFields(pid int) [][]byte {
-	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
-	if err != nil {
-		return nil
+// readEnvironAndStat reads a process's environment and parses its stat line in
+// a single /proc/<pid>/stat read. The kernel returns an empty or cut-off
+// environment, without an error, while execve or exit replaces the address
+// space, so the length is compared with env_start and env_end in stat. An
+// empty environment never counts as whole: execve sets both bounds to the same
+// address before it fills the environment in.
+func readEnvironAndStat(pid int, statBuf []byte) (environ []byte, whole bool, pgid int, zombie, ok bool) {
+	environ, envErr := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/environ") // #nosec G304 -- /proc/<pid>/environ from validated integer pid
+	data, statErr := readProcStatFile(pid, statBuf)
+	if statErr != nil {
+		return nil, false, 0, false, false
 	}
-	// The command name may contain spaces and parentheses.
-	return bytes.Fields(data[bytes.LastIndexByte(data, ')')+1:])
+	var envStart, envEnd uint64
+	var hasEnv bool
+	pgid, zombie, envStart, envEnd, hasEnv, ok = parseProcGroupAndEnv(data)
+	if !ok {
+		return nil, false, 0, false, false
+	}
+	if envErr != nil || !hasEnv || len(environ) == 0 || envEnd < envStart || uint64(len(environ)) != envEnd-envStart {
+		return environ, false, pgid, zombie, true
+	}
+	return environ, true, pgid, zombie, true
 }
 
-// processGroup reads a process's group id and whether it is already dead.
-func processGroup(pid int) (pgid int, zombie, ok bool) {
-	fields := statFields(pid)
-	if len(fields) < 3 {
+// processGroupBuf reads a process's group id and whether it is already dead,
+// reusing statBuf to avoid per-process heap allocations when scanning /proc.
+func processGroupBuf(pid int, statBuf []byte) (pgid int, zombie, ok bool) {
+	data, err := readProcStatFile(pid, statBuf)
+	if err != nil {
 		return 0, false, false
 	}
-	pgid, err := strconv.Atoi(string(fields[2]))
-	return pgid, fields[0][0] == 'Z' || fields[0][0] == 'X', err == nil
+	return parseProcGroup(data)
+}
+
+func parseProcGroup(data []byte) (pgid int, zombie, ok bool) {
+	split := bytes.LastIndexByte(data, ')')
+	if split < 0 {
+		return 0, false, false
+	}
+	rest := data[split+1:]
+	state, rest := nextStatField(rest)
+	if len(state) == 0 {
+		return 0, false, false
+	}
+	_, rest = nextStatField(rest) // ppid
+	pgidField, _ := nextStatField(rest)
+	if len(pgidField) == 0 {
+		return 0, false, false
+	}
+	pgid, err := strconv.Atoi(string(pgidField))
+	return pgid, state[0] == 'Z' || state[0] == 'X', err == nil
+}
+
+// parseProcGroupAndEnv parses state, pgid, env_start (field 50), and env_end
+// (field 51) in a single zero-allocation scan over /proc/<pid>/stat.
+func parseProcGroupAndEnv(data []byte) (pgid int, zombie bool, envStart, envEnd uint64, hasEnv, ok bool) {
+	split := bytes.LastIndexByte(data, ')')
+	if split < 0 {
+		return 0, false, 0, 0, false, false
+	}
+	rest := data[split+1:]
+	for idx := 0; idx <= 48; idx++ {
+		var field []byte
+		field, rest = nextStatField(rest)
+		if len(field) == 0 {
+			return pgid, zombie, 0, 0, false, ok
+		}
+		switch idx {
+		case 0:
+			zombie = field[0] == 'Z' || field[0] == 'X'
+		case 2:
+			n, err := strconv.Atoi(string(field))
+			if err != nil {
+				return 0, false, 0, 0, false, false
+			}
+			pgid, ok = n, true
+		case 47:
+			n, err := strconv.ParseUint(string(field), 10, 64)
+			if err != nil {
+				return pgid, zombie, 0, 0, false, ok
+			}
+			envStart = n
+		case 48:
+			n, err := strconv.ParseUint(string(field), 10, 64)
+			if err != nil {
+				return pgid, zombie, 0, 0, false, ok
+			}
+			envEnd, hasEnv = n, true
+		}
+	}
+	return pgid, zombie, envStart, envEnd, hasEnv, ok
 }

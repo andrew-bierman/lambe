@@ -204,6 +204,7 @@ type liveView struct {
 	mu       sync.Mutex
 	path     string
 	snapshot LiveSnapshot
+	runIndex map[string]int
 	logError func(error)
 }
 
@@ -248,7 +249,6 @@ func (v *liveView) progress(p symphony.Progress) {
 }
 
 func (v *liveView) event(id string, event harness.Event) {
-	v.update(id, func(r *LiveRun) { r.LastActivityAt = time.Now() })
 	var text string
 	switch e := event.(type) {
 	case harness.MessageCompletedEvent:
@@ -264,17 +264,13 @@ func (v *liveView) event(id string, event harness.Event) {
 	case harness.AutoRetryScheduledEvent:
 		text = "backend retry: " + e.ErrorMessage
 	}
-	if text == "" {
-		return
-	}
+	now := time.Now()
 	v.update(id, func(r *LiveRun) {
+		r.LastActivityAt = now
 		if text != "" {
-			r.LastOutputAt = time.Now()
+			r.LastOutputAt = now
 			r.TailBytes += int64(len(text) + 1)
-			r.Tail += text + "\n"
-			if len(r.Tail) > maxRunTail {
-				r.Tail = r.Tail[len(r.Tail)-maxRunTail:]
-			}
+			r.Tail = appendBoundedTail(r.Tail, text, true)
 		}
 	})
 }
@@ -305,7 +301,9 @@ func (v *liveView) current() LiveSnapshot {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	snap := v.snapshot
-	snap.Runs, snap.History = slices.Clone(snap.Runs), slices.Clone(snap.History)
+	snap.Runs = slices.Clone(snap.Runs)
+	snap.History = slices.Clone(snap.History)
+	snap.Stores = slices.Clone(snap.Stores)
 	return snap
 }
 
@@ -313,14 +311,14 @@ func (v *liveView) update(id string, change func(*LiveRun)) {
 	defer v.touch() // after the unlock below
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	index := -1
-	for i := range v.snapshot.Runs {
-		if v.snapshot.Runs[i].IssueID == id {
-			index = i
-			break
+	if v.runIndex == nil {
+		v.runIndex = make(map[string]int, len(v.snapshot.Runs))
+		for i := range v.snapshot.Runs {
+			v.runIndex[v.snapshot.Runs[i].IssueID] = i
 		}
 	}
-	if index < 0 {
+	index, found := v.runIndex[id]
+	if !found || index >= len(v.snapshot.Runs) || v.snapshot.Runs[index].IssueID != id {
 		// Keep all owned work visible; bound terminal history to the remaining slots.
 		if len(v.snapshot.Runs) >= 100 {
 			for i, old := range v.snapshot.Runs {
@@ -328,7 +326,11 @@ func (v *liveView) update(id string, change func(*LiveRun)) {
 					continue
 				}
 				v.archive(old)
+				delete(v.runIndex, old.IssueID)
 				v.snapshot.Runs = slices.Delete(v.snapshot.Runs, i, i+1)
+				for j := i; j < len(v.snapshot.Runs); j++ {
+					v.runIndex[v.snapshot.Runs[j].IssueID] = j
+				}
 				if reg := v.registry; reg != nil {
 					reg.mu.Lock()
 					if r := reg.runs[old.IssueID]; r != nil && r.ProjectionOnly {
@@ -342,8 +344,10 @@ func (v *liveView) update(id string, change func(*LiveRun)) {
 		}
 		v.snapshot.Runs = append(v.snapshot.Runs, LiveRun{Progress: symphony.Progress{IssueID: id}})
 		index = len(v.snapshot.Runs) - 1
+		v.runIndex[id] = index
 	}
 	change(&v.snapshot.Runs[index])
+	now := time.Now()
 	if reg := v.registry; reg != nil {
 		r := v.snapshot.Runs[index]
 		state := mcp.StateRunning
@@ -368,11 +372,11 @@ func (v *liveView) update(id string, change func(*LiveRun)) {
 		run.ProjectionOnly = true
 		run.Identifier = r.Identifier
 		run.Session, run.Workspace, run.State, run.Attempt = r.Thread, r.Workspace, state, r.Attempt
-		run.LastEventAt, run.WakeAt, run.Tail, run.Outcome = time.Now(), r.WakeAt, r.Tail, r.Phase
+		run.LastEventAt, run.WakeAt, run.Tail, run.Outcome = now, r.WakeAt, r.Tail, r.Phase
 		reg.mu.Unlock()
 	}
-	v.snapshot.UpdatedAt = time.Now()
-	v.snapshot.Runs[index].UpdatedAt = v.snapshot.UpdatedAt
+	v.snapshot.UpdatedAt = now
+	v.snapshot.Runs[index].UpdatedAt = now
 }
 
 // archive retains the newest attempts by their last observed activity.
@@ -389,9 +393,9 @@ func (v *liveView) archive(run LiveRun) {
 }
 
 func (v *liveView) save() error {
-	v.mu.Lock()
-	data, err := json.Marshal(v.snapshot)
-	v.mu.Unlock()
+	// Snapshot value slices under v.mu, then marshal JSON outside the lock so
+	// large projection flushes do not stall incoming agent events.
+	data, err := json.Marshal(v.current())
 	if err != nil {
 		return err
 	}
@@ -405,13 +409,15 @@ func temporaryPrefix(path string) string { return ".live-" + filepath.Base(path)
 // removeTemporaries deletes what a killed daemon left of its own writes to
 // path. The caller holds the instance lock, so no write is in progress.
 func removeTemporaries(path string) {
-	entries, err := os.ReadDir(filepath.Dir(path))
+	dir := filepath.Dir(path)
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return // no directory yet; the first write reports anything worse
 	}
+	prefix := temporaryPrefix(path)
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), temporaryPrefix(path)) {
-			_ = os.Remove(filepath.Join(filepath.Dir(path), e.Name()))
+		if strings.HasPrefix(e.Name(), prefix) {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
 		}
 	}
 }
