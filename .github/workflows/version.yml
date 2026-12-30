@@ -5,6 +5,10 @@ on:
   pull_request:
   push:
     branches: [master]
+  workflow_run: # a required workflow finished: tag what has now passed all of wait_for
+    workflows: ["ci", "E2E"]
+    types: [completed]
+    branches: [master]
   workflow_dispatch:
 permissions:
   contents: read
