@@ -80,6 +80,36 @@ func TestFilterMatchesStalledWord(t *testing.T) {
 	}
 }
 
+func TestFilterHostStoreAndNegation(t *testing.T) {
+	frozenClock(t)
+	items := []runItem{
+		{run: daemon.LiveRun{Progress: symphony.Progress{IssueID: "alpha/10", Title: "Build iOS app", Phase: "running", Workflow: "mobile", Host: "macmini"}}},
+		{run: daemon.LiveRun{Progress: symphony.Progress{IssueID: "beta/alpha-20", Title: "Fix linux worker", Phase: "stopped: gate green", Workflow: "backend", Host: "nucbox"}}},
+		{run: daemon.LiveRun{Progress: symphony.Progress{IssueID: "alpha/11", Title: "Retry flaky gate", Phase: "retry", Workflow: "mobile", Host: "nucbox"}}},
+	}
+	tests := []struct {
+		query string
+		want  []string
+	}{
+		{"host:macmini", []string{"alpha/10"}},
+		{"host:nucbox", []string{"beta/alpha-20", "alpha/11"}},
+		{"store:alpha", []string{"alpha/10", "alpha/11"}},
+		{"store:beta", []string{"beta/alpha-20"}},
+		{"-phase:passed", []string{"alpha/10", "alpha/11"}},
+		{"store:alpha -host:macmini", []string{"alpha/11"}},
+		{"-wf:mobile", []string{"beta/alpha-20"}},
+		{"-linux", []string{"alpha/10", "alpha/11"}},
+		{"-phase:", []string{"alpha/10", "beta/alpha-20", "alpha/11"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.query, func(t *testing.T) {
+			if got := filterIDs(items, tt.query); !slices.Equal(got, tt.want) {
+				t.Fatalf("filter %q = %v, want %v", tt.query, got, tt.want)
+			}
+		})
+	}
+}
+
 func FuzzFilter(f *testing.F) {
 	for _, seed := range []string{"", "phase:", ":", "wf:x id:", "PASSED", "é:ß", "a b c", "\x1f", "title:\xff"} {
 		f.Add(seed, "lambe-1\x1fTitle\x1fpassed\x1fwf")
