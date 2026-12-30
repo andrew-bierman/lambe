@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/andrew-bierman/lambe/internal/config"
+	"github.com/andrew-bierman/lambe/internal/gate"
 	"github.com/andrew-bierman/lambe/internal/httpstate"
 	"github.com/andrew-bierman/lambe/internal/symphony"
 	"github.com/andrew-bierman/lambe/internal/tracker"
@@ -329,6 +330,14 @@ func TestActionsOnRealBeads(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := tr.Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// The default wiring does this; the rig replaces that wiring.
+	hub, err := gate.NewBdHub("", dir, "lambe@test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hub.EnsureNeedsHumanStatus(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	issue, err := tr.EnsureIssue(t.Context(), "act", tracker.IssueSpec{Title: "operator actions", Priority: 2})
