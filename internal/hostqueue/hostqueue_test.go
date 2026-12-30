@@ -186,3 +186,36 @@ func TestQueryAbandonsTransportThatOverrunsItsDeadline(t *testing.T) {
 		t.Fatalf("took %s", took)
 	}
 }
+
+func TestBoundedMatchesReference(t *testing.T) {
+	reference := func(text string) string {
+		const maxBytes = 16 * maxDetailRunes
+		if len(text) > maxBytes {
+			text = text[:maxBytes]
+		}
+		runes := []rune(strings.Join(strings.Fields(strings.ToValidUTF8(text, "?")), " "))
+		if len(runes) > maxDetailRunes {
+			return string(runes[:maxDetailRunes]) + "…"
+		}
+		return string(runes)
+	}
+	cases := []string{
+		"",
+		"   \t\n\u00a0  ",
+		"  hello\tworld\n\nagain  ",
+		"\xff\xfe  \x80\x81",
+		"\xff\u00a0\xfe",
+		strings.Repeat("a", maxDetailRunes),
+		strings.Repeat("a", maxDetailRunes) + "   ",
+		strings.Repeat("a", maxDetailRunes) + " b",
+		strings.Repeat("a", maxDetailRunes-1) + " b",
+		strings.Repeat("a", maxDetailRunes-2) + " b",
+		strings.Repeat("é", maxDetailRunes+25),
+		strings.Repeat("x\xff", maxDetailRunes),
+	}
+	for _, tc := range cases {
+		if got, want := bounded(tc), reference(tc); got != want {
+			t.Errorf("bounded(%q) = %q, want %q", tc, got, want)
+		}
+	}
+}

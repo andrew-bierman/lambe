@@ -5,8 +5,11 @@ package symphony
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
+	"sync"
 
 	"github.com/andrew-bierman/lambe/internal/tracker"
 	"github.com/osteele/liquid"
@@ -31,7 +34,7 @@ func RenderSymphonyPrompt(body string, issue tracker.Issue, retry *int) (string,
 }
 
 // newLiquidEngine returns a strict engine with filesystem-backed template tags
-// disabled. Each render owns its engine.
+// disabled.
 func newLiquidEngine() *liquid.Engine {
 	engine := liquid.NewEngine()
 	engine.StrictVariables()
@@ -43,10 +46,43 @@ func newLiquidEngine() *liquid.Engine {
 	return engine
 }
 
-func renderLiquid(body string, bindings liquid.Bindings) (string, error) {
-	tmpl, parseErr := newLiquidEngine().ParseString(body)
+const maxLiquidTemplateCache = 64
+
+var (
+	sharedLiquidEngine = sync.OnceValue(newLiquidEngine)
+
+	liquidTemplateCacheMu sync.RWMutex
+	liquidTemplateCache   = make(map[string]*liquid.Template)
+
+	nullableIssueKeys = [...]string{
+		"description", "branch_name", "url", "assignee_id", "created_at", "updated_at",
+	}
+)
+
+func parseLiquid(body string) (*liquid.Template, error) {
+	liquidTemplateCacheMu.RLock()
+	tmpl, ok := liquidTemplateCache[body]
+	liquidTemplateCacheMu.RUnlock()
+	if ok {
+		return tmpl, nil
+	}
+	parsed, parseErr := sharedLiquidEngine().ParseString(body)
 	if parseErr != nil {
-		return "", fmt.Errorf("template_parse_error: %w", parseErr)
+		return nil, fmt.Errorf("template_parse_error: %w", parseErr)
+	}
+	liquidTemplateCacheMu.Lock()
+	if len(liquidTemplateCache) >= maxLiquidTemplateCache {
+		clear(liquidTemplateCache)
+	}
+	liquidTemplateCache[body] = parsed
+	liquidTemplateCacheMu.Unlock()
+	return parsed, nil
+}
+
+func renderLiquid(body string, bindings liquid.Bindings) (string, error) {
+	tmpl, err := parseLiquid(body)
+	if err != nil {
+		return "", err
 	}
 	out, renderErr := tmpl.RenderString(bindings)
 	if renderErr != nil {
@@ -65,7 +101,7 @@ func (i symphonyIssue) String() string {
 
 func symphonyIssueFields(issue tracker.Issue) (symphonyIssue, error) {
 	fields := symphonyIssue(issueVars(issue))
-	for _, key := range []string{"description", "branch_name", "url", "assignee_id", "created_at", "updated_at"} {
+	for _, key := range nullableIssueKeys {
 		if fields[key] == "" {
 			fields[key] = nil
 		}
@@ -73,7 +109,12 @@ func symphonyIssueFields(issue tracker.Issue) (symphonyIssue, error) {
 	fields["state"] = string(issue.State)
 	fields["status"] = string(issue.Status)
 	fields["dispatchable"] = issue.Dispatchable
-	fields["labels"] = append([]string{}, issue.Labels...)
+	labels := []string{}
+	if len(issue.Labels) > 0 {
+		labels = make([]string, len(issue.Labels))
+		copy(labels, issue.Labels)
+	}
+	fields["labels"] = labels
 	fields["priority"] = nil
 	if issue.Priority != 0 {
 		fields["priority"] = issue.Priority
@@ -89,11 +130,17 @@ func symphonyIssueFields(issue tracker.Issue) (symphonyIssue, error) {
 	fields["native_ref"] = nil
 	if issue.NativeRef != nil {
 		ref := make(map[string]any, len(issue.NativeRef))
+		var reader bytes.Reader
 		for key, encoded := range issue.NativeRef {
-			var value any
-			decoder := json.NewDecoder(bytes.NewReader(encoded))
+			reader.Reset(encoded)
+			decoder := json.NewDecoder(&reader)
 			decoder.UseNumber()
-			if !json.Valid(encoded) || decoder.Decode(&value) != nil {
+			var value any
+			if err := decoder.Decode(&value); err != nil {
+				return nil, fmt.Errorf("template_render_error: invalid normalized native_ref")
+			}
+			var trailing any
+			if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
 				return nil, fmt.Errorf("template_render_error: invalid normalized native_ref")
 			}
 			ref[key] = value

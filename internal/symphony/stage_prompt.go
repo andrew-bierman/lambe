@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/andrew-bierman/lambe/internal/tracker"
 	"github.com/osteele/liquid"
@@ -26,7 +27,23 @@ func truncate(text string, limit int) string {
 	if len(text) <= limit {
 		return text
 	}
-	return strings.ToValidUTF8(text[:limit], "") + truncatedMark
+	prefix := text[:limit]
+	if utf8.ValidString(prefix) {
+		return prefix + truncatedMark
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(prefix[cut-1]) {
+		cut--
+	}
+	if cut > 0 {
+		if r, size := utf8.DecodeRuneInString(prefix[cut-1:]); r == utf8.RuneError && size == 1 {
+			cut--
+		}
+	}
+	if utf8.ValidString(prefix[:cut]) {
+		return prefix[:cut] + truncatedMark
+	}
+	return strings.ToValidUTF8(prefix[:cut], "") + truncatedMark
 }
 
 // completedStage is what later prompts can read about a finished stage.
@@ -38,7 +55,7 @@ type completedStage struct{ id, output string }
 type stageBinding map[string]any
 
 func bindStages(done []completedStage) stageBinding {
-	binding := stageBinding{}
+	binding := make(stageBinding, len(done))
 	for i, stage := range done {
 		binding[stage.id] = map[string]any{
 			"id": stage.id, "status": string(stageCompleted), "index": i,
@@ -65,7 +82,16 @@ func (b stageBinding) Index(i int) any {
 // stageTemplate is the full template of a stage: the shared WORKFLOW.md body
 // followed by the stage's own prompt.
 func stageTemplate(body, prompt string) string {
-	return strings.TrimSpace(strings.TrimSpace(body) + "\n\n" + strings.TrimSpace(prompt))
+	body = strings.TrimSpace(body)
+	prompt = strings.TrimSpace(prompt)
+	switch {
+	case body == "":
+		return prompt
+	case prompt == "":
+		return body
+	default:
+		return body + "\n\n" + prompt
+	}
 }
 
 var (
@@ -82,10 +108,13 @@ func checkStageTemplate(stage Stage, stages []Stage, body string) error {
 	if template == "" {
 		return errors.New("prompt is required when the WORKFLOW.md body is empty")
 	}
-	if _, err := newLiquidEngine().ParseString(template); err != nil {
-		return fmt.Errorf("prompt: template_parse_error: %w", err)
+	if _, err := parseLiquid(template); err != nil {
+		return fmt.Errorf("prompt: %w", err)
 	}
-	ancestors := stageAncestors(stages, stage.ID)
+	if !strings.Contains(stage.Prompt, "upstream.") && !strings.Contains(stage.Prompt, "stages.") {
+		return nil
+	}
+	var ancestors map[string]bool
 	for _, markup := range liquidMarkup.FindAllString(stage.Prompt, -1) {
 		for _, ref := range stageReference.FindAllStringSubmatch(markup, -1) {
 			from, id := ref[1], ref[2]
@@ -95,8 +124,13 @@ func checkStageTemplate(stage Stage, stages []Stage, body string) error {
 			if from == "upstream" && !slices.Contains(stage.DependsOn, id) {
 				return fmt.Errorf("%w: prompt uses upstream.%s, but %q is not in depends_on", ErrStageDependency, id, id)
 			}
-			if from == "stages" && !ancestors[id] {
-				return fmt.Errorf("%w: prompt uses stages.%s, but the stage does not depend on %q", ErrStageDependency, id, id)
+			if from == "stages" {
+				if ancestors == nil {
+					ancestors = stageAncestors(stages, stage.ID)
+				}
+				if !ancestors[id] {
+					return fmt.Errorf("%w: prompt uses stages.%s, but the stage does not depend on %q", ErrStageDependency, id, id)
+				}
 			}
 		}
 	}

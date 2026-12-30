@@ -16,6 +16,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/sync/errgroup"
 
@@ -152,7 +154,14 @@ func (c Client) Query(ctx context.Context, hosts []config.Host) []Queue {
 		})
 	}
 	_ = group.Wait()
-	var all []Queue
+	total := 0
+	for _, queues := range results {
+		total += len(queues)
+	}
+	if total == 0 {
+		return nil
+	}
+	all := make([]Queue, 0, total)
 	for _, queues := range results {
 		all = append(all, queues...)
 	}
@@ -173,7 +182,8 @@ func failure(kind ErrorKind, format string, args ...any) *hostError {
 // query builds the program run on host. It never passes a host-selecting flag,
 // so a queried host cannot query others in turn.
 func query(host config.Host) []string {
-	args := []string{host.Lambe, "global", "--json"}
+	args := make([]string, 0, 3+2*len(host.StateDirs))
+	args = append(args, host.Lambe, "global", "--json")
 	for _, dir := range host.StateDirs {
 		args = append(args, "--state-dir", dir)
 	}
@@ -270,16 +280,60 @@ func decode(data []byte) ([]Queue, error) {
 	return queues, nil
 }
 
-// bounded condenses text to one line of limited length.
+// bounded condenses text to one line of limited length in a single pass.
 func bounded(text string) string {
 	// Cut first: the input can be megabytes long.
 	const maxBytes = 16 * maxDetailRunes
 	if len(text) > maxBytes {
 		text = text[:maxBytes]
 	}
-	runes := []rune(strings.Join(strings.Fields(strings.ToValidUTF8(text, "?")), " "))
-	if len(runes) > maxDetailRunes {
-		return string(runes[:maxDetailRunes]) + "…"
+	var b strings.Builder
+	b.Grow(min(len(text), maxDetailRunes*4))
+	count := 0
+	needSpace := false
+	inInvalid := false
+	for i := 0; i < len(text); {
+		var r rune
+		var size int
+		if text[i] < utf8.RuneSelf {
+			r, size = rune(text[i]), 1
+			inInvalid = false
+		} else {
+			r, size = utf8.DecodeRuneInString(text[i:])
+			if r == utf8.RuneError && size == 1 {
+				i++
+				if inInvalid {
+					continue
+				}
+				inInvalid = true
+				r = '?'
+				size = 0
+			} else {
+				inInvalid = false
+			}
+		}
+		i += size
+		if unicode.IsSpace(r) {
+			if count > 0 {
+				needSpace = true
+			}
+			continue
+		}
+		if needSpace {
+			if count == maxDetailRunes {
+				b.WriteString("…")
+				return b.String()
+			}
+			b.WriteByte(' ')
+			count++
+			needSpace = false
+		}
+		if count == maxDetailRunes {
+			b.WriteString("…")
+			return b.String()
+		}
+		b.WriteRune(r)
+		count++
 	}
-	return string(runes)
+	return b.String()
 }
