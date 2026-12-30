@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +17,7 @@ import (
 	"github.com/andrew-bierman/lambe/internal/daemon"
 	"github.com/andrew-bierman/lambe/internal/httpstate"
 	"github.com/andrew-bierman/lambe/internal/mcp"
+	"github.com/andrew-bierman/lambe/internal/stateapi"
 	"github.com/andrew-bierman/lambe/internal/symphony"
 )
 
@@ -80,7 +83,7 @@ func (s *stubLiveSource) CancelRun(_ context.Context, req httpstate.RunCancelReq
 	return httpstate.RunCancelResponse{Handle: req.Handle, State: "canceled", Outcome: "canceled by caller"}, nil
 }
 
-func startLiveStub(t *testing.T, stateDir string, cfg *config.Config, src *stubLiveSource) string {
+func startLiveStub(t *testing.T, stateDir string, cfg *config.Config, src httpstate.StateSource) string {
 	t.Helper()
 	ln, err := httpstate.ListenLoopback()
 	if err != nil {
@@ -317,5 +320,128 @@ func TestServicePrepareFailsFastOfflineAndSucceedsWithLiveDaemon(t *testing.T) {
 	defer live.Close()
 	if err := live.Prepare(t.Context()); err != nil {
 		t.Fatalf("live Prepare = %v, want nil", err)
+	}
+}
+
+// quotaLiveSource adds host quota to the live stub; without it the stub's
+// /api/v1/quota answers 503 quota_unavailable.
+type quotaLiveSource struct {
+	*stubLiveSource
+	summary httpstate.QuotaSummary
+	lastReq httpstate.QuotaRequest
+}
+
+func (s *quotaLiveSource) Quota(_ context.Context, req httpstate.QuotaRequest) (httpstate.QuotaSummary, error) {
+	s.lastReq = req
+	return s.summary, nil
+}
+
+// fakeQuotaCollector answers cswap and ccusage from memory and counts calls.
+func fakeQuotaCollector(calls *atomic.Int32) *daemon.HostQuotaCollector {
+	return daemon.NewHostQuotaCollector(daemon.HostQuotaOptions{
+		CswapBin:       "/fake/cswap",
+		CCUsageBin:     "/fake/ccusage",
+		SpendHarnesses: []string{"claude"},
+		LookPath:       func(bin string) (string, error) { return bin, nil },
+		Runner: func(_ context.Context, bin string, _ []string, _ int64) ([]byte, error) {
+			calls.Add(1)
+			if bin == "/fake/ccusage" {
+				return []byte(`{"daily":[{"date":"2026-12-28","costUSD":3.25,"totalTokens":10000}]}`), nil
+			}
+			return []byte(`{"schemaVersion":1,"activeAccountNumber":1,"accounts":[{"number":1,"alias":"direct","active":true}]}`), nil
+		},
+	})
+}
+
+func TestServiceQuotaProxiesLiveDaemon(t *testing.T) {
+	stateDir := t.TempDir()
+	cfg := &config.Config{Trackers: []config.Tracker{{Name: "local", Type: "repo", Path: t.TempDir()}}}
+	src := &quotaLiveSource{
+		stubLiveSource: &stubLiveSource{identity: httpstate.Daemon{PID: 99, Machine: "livebox"}},
+		summary: httpstate.QuotaSummary{
+			Cswap: httpstate.CswapQuotaDTO{Available: true, Accounts: []httpstate.CswapAccountDTO{{Number: 1, Alias: "live"}}},
+			Spend: &httpstate.SpendSummaryDTO{Available: true, TotalCostUSD: 12.5},
+		},
+	}
+	startLiveStub(t, stateDir, cfg, src)
+	var calls atomic.Int32
+	svc := New(Options{Config: cfg, StateDir: stateDir, QuotaCollector: fakeQuotaCollector(&calls)})
+	defer svc.Close()
+
+	got, err := svc.Quota(t.Context(), true)
+	if err != nil || got.Daemon.PID != 99 || len(got.Cswap.Accounts) != 1 || got.Cswap.Accounts[0].Alias != "live" {
+		t.Fatalf("Quota = %+v, err=%v", got, err)
+	}
+	if !src.lastReq.IncludeSpend || got.Spend == nil || got.Spend.TotalCostUSD != 12.5 {
+		t.Fatalf("spend request = %+v, response = %+v", src.lastReq, got.Spend)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("a live answer still ran %d host commands", calls.Load())
+	}
+	if _, err := svc.Quota(t.Context(), false); err != nil || src.lastReq.IncludeSpend {
+		t.Fatalf("Quota(false) request = %+v, err=%v", src.lastReq, err)
+	}
+}
+
+func TestServiceQuotaFallsBackToTheHost(t *testing.T) {
+	cfg := &config.Config{Trackers: []config.Tracker{{Name: "local", Type: "repo", Path: t.TempDir()}}}
+	clientFor := func(url string) func(context.Context) (*stateapi.Client, error) {
+		return func(context.Context) (*stateapi.Client, error) {
+			return stateapi.NewClient(
+				stateapi.Endpoint{Addr: strings.TrimPrefix(url, "http://"), Token: "ops-test-fixture"},
+				stateapi.WithAttempts(1), stateapi.WithCacheTTL(0),
+			)
+		}
+	}
+	notFound := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(notFound.Close)
+	stopped := httptest.NewServer(http.NotFoundHandler())
+	stopped.Close()
+	unwiredDir := t.TempDir()
+	startLiveStub(t, unwiredDir, cfg, &stubLiveSource{identity: httpstate.Daemon{PID: 99}})
+
+	for name, opts := range map[string]Options{
+		"no daemon":         {Config: cfg, StateDir: t.TempDir()},
+		"no configuration":  {StateDir: t.TempDir()},
+		"daemon gone":       {Config: cfg, StateDir: t.TempDir(), ClientFactory: clientFor(stopped.URL)},
+		"daemon too old":    {Config: cfg, StateDir: t.TempDir(), ClientFactory: clientFor(notFound.URL)},
+		"quota unavailable": {Config: cfg, StateDir: unwiredDir},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var calls atomic.Int32
+			opts.Machine, opts.Version = "offline-box", "v1.0.0"
+			opts.QuotaCollector = fakeQuotaCollector(&calls)
+			svc := New(opts)
+			defer svc.Close()
+
+			got, err := svc.Quota(t.Context(), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Daemon.PID != 0 || got.Daemon.Machine != "offline-box" || got.SchemaVersion != httpstate.SchemaVersion {
+				t.Fatalf("offline header = %+v", got)
+			}
+			if len(got.Cswap.Accounts) != 1 || got.Cswap.Accounts[0].Alias != "direct" || got.Spend != nil {
+				t.Fatalf("offline quota = %+v", got)
+			}
+			got, err = svc.Quota(t.Context(), true)
+			if err != nil || got.Spend == nil || got.Spend.TotalCostUSD != 3.25 {
+				t.Fatalf("offline spend = %+v, err=%v", got.Spend, err)
+			}
+			if !got.Cswap.Cached || calls.Load() != 2 {
+				t.Fatalf("cached=%t calls=%d, want one cswap and one ccusage call", got.Cswap.Cached, calls.Load())
+			}
+		})
+	}
+}
+
+func TestServiceQuotaReportsCancellation(t *testing.T) {
+	var calls atomic.Int32
+	svc := New(Options{StateDir: t.TempDir(), QuotaCollector: fakeQuotaCollector(&calls)})
+	defer svc.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := svc.Quota(ctx, false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Quota = %v, want context.Canceled", err)
 	}
 }
