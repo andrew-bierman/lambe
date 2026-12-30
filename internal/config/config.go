@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -90,6 +91,10 @@ type Tracker struct {
 	Path       string
 	Command    []string
 	FormulaDir string
+	// Watch lists files of a command store that change when its tasks do. A
+	// multiplexed daemon scans the store when one changes instead of polling
+	// it. Entries are as written; WatchPaths resolves them.
+	Watch []string
 	// WorkflowPath is this store's own WORKFLOW.md, used only by a
 	// multiplexed daemon; empty follows the search order of Config.Stores.
 	WorkflowPath string
@@ -119,6 +124,19 @@ func (t Tracker) FormulasDir() string {
 		return filepath.Join(t.Path, ".lambe", "formulas")
 	}
 	return filepath.Join(t.Path, ".beads", "formulas")
+}
+
+// WatchPaths resolves the watched files in configured order. Relative entries
+// belong to the tracker's directory.
+func (t Tracker) WatchPaths() []string {
+	paths := make([]string, len(t.Watch))
+	for i, path := range t.Watch {
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(t.Path, path)
+		}
+		paths[i] = path
+	}
+	return paths
 }
 
 // StateAPI configures the optional local HTTP state surface (Symphony
@@ -412,6 +430,7 @@ func Load(opts Options) (*Config, error) {
 			return nil, fmt.Errorf("trackers must be a YAML list of tracker mappings")
 		}
 	}
+	var watchErrs []error // reported together with validate's findings
 	for i, raw := range trackers {
 		var command []string
 		if raw.Exists("command") {
@@ -433,6 +452,8 @@ func Load(opts Options) (*Config, error) {
 				return nil, fmt.Errorf("trackers[%d].formula_dir must be a non-empty path", i)
 			}
 		}
+		watch, errs := loadWatch(raw, i)
+		watchErrs = append(watchErrs, errs...)
 		kind, path := raw.String("type"), raw.String("path")
 		if kind == "github-project" || kind == "github" {
 			if strings.TrimSpace(path) == "" {
@@ -466,6 +487,7 @@ func Load(opts Options) (*Config, error) {
 			Path:         path,
 			Command:      command,
 			FormulaDir:   raw.String("formula_dir"),
+			Watch:        watch,
 			WorkflowPath: storeWorkflow,
 		}
 		if kind == "github-project" || kind == "github" {
@@ -550,7 +572,8 @@ func Load(opts Options) (*Config, error) {
 		}
 	}
 
-	if errs := validate(cfg); len(errs) > 0 {
+	errs := slices.Concat(watchErrs, validate(cfg))
+	if len(errs) > 0 {
 		return nil, &errorCollection{errs: errs}
 	}
 	return cfg, nil
@@ -870,12 +893,44 @@ func validate(cfg *Config) []error {
 		default:
 			errs = append(errs, fmt.Errorf("tracker %q: type must be \"hub\", \"repo\", \"command\", \"github-project\", or \"github\", got %q", tr.Name, tr.Type))
 		}
+		if len(tr.Watch) != 0 && tr.Type != "command" {
+			errs = append(errs, fmt.Errorf("tracker %q: watch requires type command", tr.Name))
+		}
 		if tr.Path == "" {
 			errs = append(errs, fmt.Errorf("tracker %q: path is required", tr.Name))
 		}
 	}
 
 	return append(errs, validateMultiplex(cfg)...)
+}
+
+// maxWatchedFiles bounds one tracker's watch list, because an idle store
+// checks every entry once per tick.
+const maxWatchedFiles = 16
+
+// loadWatch reads trackers[index].watch and reports every bad entry.
+func loadWatch(raw *koanf.Koanf, index int) ([]string, []error) {
+	if !raw.Exists("watch") {
+		return nil, nil
+	}
+	items, ok := raw.Get("watch").([]any)
+	if !ok {
+		return nil, []error{fmt.Errorf("trackers[%d].watch must be a YAML list of file paths", index)}
+	}
+	var errs []error
+	if len(items) > maxWatchedFiles {
+		errs = append(errs, fmt.Errorf("trackers[%d].watch must list at most %d files, got %d", index, maxWatchedFiles, len(items)))
+	}
+	var watch []string
+	for i, item := range items {
+		path, ok := item.(string)
+		if !ok || strings.TrimSpace(path) == "" || strings.ContainsRune(path, 0) {
+			errs = append(errs, fmt.Errorf("trackers[%d].watch[%d] must be a non-empty path without NUL", index, i))
+			continue
+		}
+		watch = append(watch, path)
+	}
+	return watch, errs
 }
 
 const (

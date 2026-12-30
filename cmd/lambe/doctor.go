@@ -63,6 +63,12 @@ type doctorEnv struct {
 	// timeBD runs one read-only bd command in dir and reports how long it
 	// took; nil skips the latency check.
 	timeBD func(ctx context.Context, bin, dir string, args ...string) (time.Duration, error)
+	// ghAuth fails when the gh executable bin has no GitHub login; nil skips
+	// the login check.
+	ghAuth func(ctx context.Context, bin string) error
+	// diskFree reports the free and total bytes of the filesystem holding
+	// path; nil skips the disk check.
+	diskFree func(path string) (free, total uint64, err error)
 }
 
 func hostDoctorEnv() doctorEnv {
@@ -75,6 +81,8 @@ func hostDoctorEnv() doctorEnv {
 		rexRunner: rexExec,
 		hostname:  os.Hostname,
 		timeBD:    timeBDCommand,
+		ghAuth:    ghAuthCommand,
+		diskFree:  diskFreeSpace,
 	}
 }
 
@@ -193,9 +201,11 @@ func diagnose(ctx context.Context, e doctorEnv, configFile string) []checkResult
 		}
 	}
 	rs = append(rs, checkHarness(cfg))
+	rs = append(rs, checkGateTools(ctx, e, serviceUnitPATH(ctx, e, path), stores)...)
 	rs = append(rs, checkWorkerHosts(ctx, cfg)...)
 	rs = append(rs, checkIdentity(e, cfg))
 	rs = append(rs, checkDaemon(e, cfg)...)
+	rs = append(rs, checkDisk(ctx, e, cfg)...)
 	rs = append(rs, checkOrphanClaims(e, stores)...)
 	rs = append(rs, checkService(ctx, e, path, cfg))
 	rs = append(rs, checkStores(openStores(e, cfg, stores), func(store *config.Config) []checkResult {

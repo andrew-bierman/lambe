@@ -14,6 +14,8 @@ trackers:
 
 The adapter runs with `path` as its working directory. A relative `path` resolves from the directory containing the Lambe YAML. A relative executable containing a slash and a relative `formula_dir` both resolve from the adapter's working directory. An executable name alone resolves on Lambe's PATH. Arguments are passed verbatim. Command trackers default to `<path>/.lambe/formulas` and require no Beads installation.
 
+When one daemon supervises [many stores](OPERATIONS.md#many-stores), it polls a quiet command store with a growing delay, up to `multiplex.idle_poll`. If the adapter keeps its tasks in local files, list them under `watch`, for example `watch: [tasks.db]`, and the daemon scans the store within about one tick of a change instead. `watch` takes up to 16 paths, and relative ones resolve from `path`. Lambe compares each file's size, modification time, and mode, and never opens it. The listed files must change when tasks change and stay untouched by the adapter's read operations, or every scan causes another. `wake_command` does not prompt a scan of a store that has `watch`. Without `multiplex.enable`, `watch` has no effect because the store is scanned every tick.
+
 Restart Lambe after changing the tracker configuration. Checkpoints and enqueue receipts are scoped to the configured task store. Keep the command and its arguments stable across restarts if it still targets the same underlying store.
 
 ## Try the protocol
