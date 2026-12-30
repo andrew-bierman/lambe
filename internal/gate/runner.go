@@ -303,20 +303,11 @@ func (r *Runner) Pin(rev symphony.Revision) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.pins == nil {
+		r.pins = map[symphony.Revision][]Spec{}
+	}
 	r.pins[rev] = specs
 	return nil
-}
-
-// specsFor returns the pinned specs for rev, falling back to the current
-// formulas directory when no pin exists.
-func (r *Runner) specsFor(rev symphony.Revision) ([]Spec, error) {
-	r.mu.Lock()
-	pinned, ok := r.pins[rev]
-	r.mu.Unlock()
-	if ok {
-		return pinned, nil
-	}
-	return LoadDir(r.Dir)
 }
 
 // ensurePin makes claim-time pinning engage through the request path: the
@@ -329,14 +320,25 @@ func (r *Runner) ensurePin(rev symphony.Revision) ([]Spec, error) {
 		return LoadDir(r.Dir)
 	}
 	r.mu.Lock()
-	_, pinned := r.pins[rev]
+	pinned, ok := r.pins[rev]
 	r.mu.Unlock()
-	if !pinned {
-		if err := r.Pin(rev); err != nil {
-			return nil, err
-		}
+	if ok {
+		return pinned, nil
 	}
-	return r.specsFor(rev)
+	specs, err := LoadDir(r.Dir)
+	if err != nil {
+		return nil, fmt.Errorf("pin gate revision %s: %w", rev, err)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.pins == nil {
+		r.pins = map[symphony.Revision][]Spec{}
+	}
+	if existing, exists := r.pins[rev]; exists {
+		return existing, nil
+	}
+	r.pins[rev] = specs
+	return specs, nil
 }
 
 // ShouldDispatch reports whether an issue may enter the dispatch front.
