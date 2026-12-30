@@ -951,3 +951,74 @@ func TestGitHubProjectReadSnapshotScopeReleaseAndWithoutSnapshot(t *testing.T) {
 		t.Fatalf("fresh scope over released context did not reuse read: calls = %d, want 5", got)
 	}
 }
+
+func TestGitHubProjectBatchesBodyAndLabelsIntoOneIssueEdit(t *testing.T) {
+	t.Parallel()
+	statePath := fakeGHStateFile(t, fakeGHState{Items: []fakeGHItem{
+		{Repo: fakeLambeRepo, Number: 206, Title: "Batch edit", Body: "Description.\n", Labels: []string{"backend"}, Status: "Todo"},
+	}})
+	wrapper := writeFakeGHWrapper(t, statePath)
+	p := newFakeGitHubProject(t, wrapper, "lambe@host-a")
+	ctx := t.Context()
+
+	before := countFakeCalls(t, statePath, "issue edit")
+	if _, err := p.Claim(ctx, fakeIssue206); err != nil {
+		t.Fatalf("Claim: %v", err)
+	}
+	if got := countFakeCalls(t, statePath, "issue edit") - before; got != 1 {
+		t.Fatalf("Claim issue edit calls = %d, want 1 combined body+label edit", got)
+	}
+
+	before = countFakeCalls(t, statePath, "issue edit")
+	if err := p.Defer(ctx, fakeIssue206, time.Now().Add(time.Hour), "rate limit"); err != nil {
+		t.Fatalf("Defer: %v", err)
+	}
+	if got := countFakeCalls(t, statePath, "issue edit") - before; got != 1 {
+		t.Fatalf("Defer issue edit calls = %d, want 1 combined body+label edit", got)
+	}
+
+	before = countFakeCalls(t, statePath, "issue edit")
+	if err := p.NeedsHuman(ctx, fakeIssue206, "stuck", "gate output"); err != nil {
+		t.Fatalf("NeedsHuman: %v", err)
+	}
+	if got := countFakeCalls(t, statePath, "issue edit") - before; got != 1 {
+		t.Fatalf("NeedsHuman issue edit calls = %d, want 1 combined body+label edit", got)
+	}
+
+	before = countFakeCalls(t, statePath, "issue edit")
+	if err := p.Close(ctx, fakeIssue206, "", "done"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if got := countFakeCalls(t, statePath, "issue edit") - before; got != 1 {
+		t.Fatalf("Close issue edit calls = %d, want 1 combined body+label edit", got)
+	}
+}
+
+func TestGitHubProjectSnapshotIndexResolvesPrimaryAndSessionKeys(t *testing.T) {
+	t.Parallel()
+	statePath := fakeGHStateFile(t, fakeGHState{Items: []fakeGHItem{
+		{
+			NodeID: "PVTI_node_206",
+			Repo:   fakeLambeRepo,
+			Number: 206,
+			Title:  "Indexed task",
+			Body:   "Body.\n\n<!-- lambe:metadata -->\n{\"lambe_ensure_key\":\"ensure-206\",\"lambe_attempt_session\":\"sess-206\",\"custom\":\"ok\"}\n<!-- /lambe:metadata -->\n",
+			Labels: []string{"backend"},
+			Status: "Todo",
+		},
+	}})
+	wrapper := writeFakeGHWrapper(t, statePath)
+	p := newFakeGitHubProject(t, wrapper, "lambe@host-a")
+	ctx, release := tracker.WithReadSnapshotScope(t.Context())
+	defer release()
+
+	for _, key := range []string{fakeIssue206, "PVTI_node_206", "ensure-206", "sess-206"} {
+		got, err := p.Get(ctx, key, "custom")
+		if err != nil || got != "ok" {
+			t.Fatalf("Get(%q, custom) = %q, %v; want ok", key, got, err)
+		}
+	}
+	if got := countFakeCalls(t, statePath, "api graphql"); got != 1 {
+		t.Fatalf("graphql calls across 4 indexed lookups = %d, want 1", got)
+	}
+}
