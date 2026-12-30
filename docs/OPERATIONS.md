@@ -513,6 +513,12 @@ To continue on another harness instead of waiting, set `fallback_harness`. The
 task is deferred only when every harness in the list is limited or unavailable.
 See [Failover](OVERRIDES.md#failover).
 
+Other tasks do not repeat the discovery: while every harness they could use is
+limited they stay unclaimed in the queue, and Lambe tries the harness with one
+task now and then to notice an early recovery. An idle daemon with a full queue
+therefore usually has `harness limited; new tasks will not start on it` in its
+log. See [Shared limits](OVERRIDES.md#shared-limits).
+
 ## Needs-human
 
 A work item lands in needs-human when:

@@ -52,8 +52,9 @@ type Activity struct {
 	// HoldsClaims means this loop owns, or may own, tracker claims that need
 	// heartbeats.
 	HoldsClaims bool
-	// NextAt is when the earliest scheduled retry or recovery check is due, or
-	// a time already past when work waits for a host, which nothing announces.
+	// NextAt is when the earliest scheduled retry or recovery check is due, when
+	// a limited harness can be tried for waiting work, or a time already past
+	// when work waits for a host, which nothing announces.
 	// It is zero when nothing is scheduled.
 	NextAt time.Time
 }
@@ -76,6 +77,9 @@ func (l *Loop) Activity() Activity {
 	}
 	if l.awaitingHost {
 		earliest(time.Now())
+	}
+	if !l.limitedUntil.IsZero() {
+		earliest(l.limitedUntil)
 	}
 	for id, saved := range l.recovery {
 		switch check, parked := l.nextCheck[id]; {

@@ -652,6 +652,9 @@ type Loop struct {
 	// Budget, when set, caps workers across every loop that shares it, on
 	// top of this loop's own workflow limits.
 	Budget WorkerBudget
+	// Limits holds the provider limits that runs have hit. NewLoop gives each
+	// loop its own; loops whose agents use the same accounts should share one.
+	Limits *HarnessLimits
 	Log    *slog.Logger
 
 	sessions            map[string]*session
@@ -660,7 +663,10 @@ type Loop struct {
 	pendingClaimRelease *claimRelease
 	starved             bool // the last tick left work for want of a Budget slot
 	awaitingHost        bool // the last dispatch left work for want of a host
-	wakeups             chan struct{}
+	// limitedUntil is when to look again at work the last dispatch left
+	// because its harnesses are limited; zero when it left none.
+	limitedUntil time.Time
+	wakeups      chan struct{}
 }
 
 // issueLog returns a logger that identifies the issue. The Symphony profile
@@ -697,6 +703,7 @@ func NewLoop(tr tracker.Tracker, loader *Loader, runner AgentRunner, gates GateE
 		Orphans:           &OrphanRegistry{},
 		retries:           &Queue{},
 		wakeups:           make(chan struct{}, 1),
+		Limits:            &HarnessLimits{},
 	}
 }
 
@@ -740,7 +747,7 @@ func (l *Loop) Tick(ctx context.Context) error {
 	}
 	ctx, releaseSnapshot := tracker.WithReadSnapshotScope(ctx)
 	defer releaseSnapshot()
-	l.starved, l.awaitingHost = false, false
+	l.starved, l.awaitingHost, l.limitedUntil = false, false, time.Time{}
 	l.collect(ctx)
 	l.recoverPending(ctx)
 	l.reconcileWorkers(ctx)
@@ -902,6 +909,11 @@ func (l *Loop) serviceRetries(ctx context.Context) error {
 		if r.Kind == RetryGate {
 			logging.WithIssue(l.Log, s.issue.ID).Info("gate retry, re-evaluating on settled output")
 		}
+		if r.Kind == RetryFailure && !l.SymphonyProfile && len(s.wf.Stages) == 0 {
+			// The new attempt chooses a harness again. It runs even when all
+			// are limited: the claim is held, and deferring it frees the slot.
+			l.admitHarness(s, &s.failover, s.wf.harnessChain(), host, time.Now())
+		}
 		slot.handOff()
 		l.start(ctx, s, r.Kind, host)
 	}
@@ -1042,11 +1054,17 @@ func (l *Loop) claimAndStart(ctx context.Context, issue tracker.Issue, s *sessio
 		l.Log.Debug("dispatch skip: no host", "issue", issue.ID, "reason", err)
 		return nil
 	}
+	returnProbe := func() {}
 	defer func() {
 		if l.active[issue.ID] == nil {
 			l.releaseHost(issue.ID)
+			returnProbe()
 		}
 	}()
+	var held bool
+	if held, returnProbe = l.holdForLimits(s, kind, host); held {
+		return nil
+	}
 	// Not reported as progress: the issue may still go to another supervisor.
 	if err := l.persistCheckpoint(s, checkpointClaiming, &Retry{IssueID: issue.ID, Kind: kind, At: time.Now()}); err != nil {
 		l.Log.Error("cannot persist prospective claim", "issue", issue.ID, "error", err)
@@ -1436,6 +1454,7 @@ func (w *worker) runTurn(ctx, daemonCtx context.Context, s *session, spaces Work
 		w.schedule(s, RetryContinuation, l.ContinuationDelay)
 		return true
 	}
+	begun := time.Now()
 	res, err := l.Runner.RunTurn(ctx, TurnRequest{
 		RecordThread: func(thread, backend string) error {
 			previous, previousBackend := s.thread, s.threadHarness
@@ -1511,6 +1530,7 @@ func (w *worker) runTurn(ctx, daemonCtx context.Context, s *session, spaces Work
 	}
 
 	s.failover.Tried = nil
+	l.harnessWorked(s, s.failover.Active, begun)
 
 	if res.Settled && !l.SymphonyProfile {
 		return w.evaluateGate(ctx, s, res.Output, log)

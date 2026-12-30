@@ -218,11 +218,36 @@ A task stays on the harness it switched to for the rest of the attempt. A new
 attempt, or a task waking from that deferral, picks from the start of the chain,
 so it returns to the primary once its limit has passed.
 
-Limits are tracked per task, and per harness and model: two models on one
-harness are separate entries. A fallback that repeats the primary harness
-without a model is ignored.
+Limits are tracked per harness and model: two models on one harness are
+separate entries. A fallback that repeats the primary harness without a model
+is ignored.
 
-The log lines are `harness limit reached; failing over` (with `from`, `to` and
+### Shared limits
+
+A limit that one task hits applies to every task of the daemon, in all of its
+stores. This also covers a daemon with a single harness and no fallback.
+
+- A new task starts on the first harness in its chain that is not known to be
+  limited, without starting an agent on the ones that are.
+- When every harness it could use is limited, a new task stays in the queue,
+  unclaimed. Other machines can still take it.
+- Lambe does not trust the reset time blindly, because you may have switched
+  accounts or bought credit. It lets one task try the limited harness after one
+  minute, then after 2, 4, 8 and every 15 minutes. The first turn that succeeds
+  opens the harness to all tasks again.
+
+Worker hosts are limited separately, as are tasks with different `env`
+settings, because they may use other accounts. Multi-stage workflows skip
+limited harnesses that have a fallback, but are always claimed. Shared limits
+are not saved, so restarting the daemon clears them.
+
+The log lines are `harness limited; new tasks will not start on it`, `trying a
+limited harness with one task` and `harness works again; resuming dispatch to
+it`.
+
+### What failover logs
+
+The log lines of a switch are `harness limit reached; failing over` (with `from`, `to` and
 `limited_until`), `fallback harness unavailable; skipping it` and `every harness
 in the fallback chain is limited; deferring`. The task's session
 checkpoint, under `sessions/` in the state directory, keeps the last 20 switches

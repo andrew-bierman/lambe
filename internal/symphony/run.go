@@ -196,10 +196,16 @@ func (w *worker) limitReached(s *session, f *failover, chain []HarnessChoice, re
 	if until.IsZero() {
 		until = now.Add(DefaultDeferHorizon)
 	}
+	limited := l.limitedHarness(s, f.Active)
+	if l.Limits.report(limited, until, now) && !l.SymphonyProfile {
+		l.Log.Warn("harness limited; new tasks will not start on it", "harness", limited.choice.String(),
+			"host", hostName(limited.host), "limited_until", until.UTC().Format(time.RFC3339), "reason", res.Output)
+	}
 	if len(chain) < 2 || w.interrupted {
 		return false, until, reason
 	}
 	from := f.Active.String()
+	l.learnLimits(s, f, chain, now)
 	next, ok := f.trip(chain, until, now, res.Output, l.harnessAvailable, func(choice HarnessChoice, err error) {
 		l.Log.Warn("fallback harness unavailable; skipping it", "issue", s.issue.ID, "harness", choice.String(), "error", err)
 	})

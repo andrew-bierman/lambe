@@ -398,6 +398,9 @@ func (p *stagePass) prompt(ctx context.Context, stage Stage, log *slog.Logger) (
 	for {
 		before := p.get(id)
 		choice, turn := before.Failover.clone(), before.Turn
+		if len(chain) > 1 && choice.selecting() {
+			l.admitHarness(s, &choice, chain, s.host, time.Now())
+		}
 		if choice.selectHarness(chain, time.Now(), l.harnessAvailable) {
 			turn = 0 // another harness cannot continue the conversation
 		}
@@ -419,6 +422,7 @@ func (p *stagePass) prompt(ctx context.Context, stage Stage, log *slog.Logger) (
 			log.Error("checkpoint failed; not prompting agent", "error", err)
 			return paused, false
 		}
+		begun := time.Now()
 		res, err := l.Runner.RunTurn(ctx, TurnRequest{
 			RecordThread: func(thread, backend string) error {
 				return p.update(id, func(run *stageRun) { run.Thread, run.ThreadHarness = thread, backend })
@@ -462,6 +466,7 @@ func (p *stagePass) prompt(ctx context.Context, stage Stage, log *slog.Logger) (
 			next = stageResult{exit: stageExitFailed, reason: turnFailure(res.Exit, err), lost: lost}
 		default:
 			choice.Tried = nil
+			l.harnessWorked(s, choice.Active, begun)
 		}
 		settled := next.exit == stageExitDone && res.Exit == TurnSuccess && res.Settled
 		err = p.update(id, func(run *stageRun) {
