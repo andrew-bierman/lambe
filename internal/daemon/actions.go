@@ -70,7 +70,7 @@ func (d *Daemon) act(ctx context.Context, req httpstate.ActionRequest, key strin
 		return empty, httpstate.NewActionError(httpstate.CodeDaemonUnavailable, "the daemon is stopping")
 	}
 	if !req.Apply() {
-		resp, _, err := d.plan(ctx, req)
+		resp, err := d.plan(ctx, req)
 		return resp, err
 	}
 	// A client that gives up must not cancel a write half-way.
@@ -138,7 +138,7 @@ func (d *Daemon) apply(ctx context.Context, req httpstate.ActionRequest, key, re
 	record := saved
 	// add reconciles through its enqueue receipt.
 	if !written && (!found || req.Action != httpstate.ActionAdd) {
-		resp, _, err := d.plan(ctx, req)
+		resp, err := d.plan(ctx, req)
 		if err != nil {
 			return empty, err
 		}
@@ -224,14 +224,14 @@ func (d *Daemon) write(ctx context.Context, req httpstate.ActionRequest, key, re
 
 // plan runs the eligibility checks and describes what applying would do. It
 // writes nothing.
-func (d *Daemon) plan(ctx context.Context, req httpstate.ActionRequest) (httpstate.ActionResponse, tracker.Issue, error) {
+func (d *Daemon) plan(ctx context.Context, req httpstate.ActionRequest) (httpstate.ActionResponse, error) {
 	var empty httpstate.ActionResponse
-	refuse := func(code, message string) (httpstate.ActionResponse, tracker.Issue, error) {
-		return empty, tracker.Issue{}, httpstate.NewActionError(code, message)
+	refuse := func(code, message string) (httpstate.ActionResponse, error) {
+		return empty, httpstate.NewActionError(code, message)
 	}
 	// Only the single-store daemon owns one tracker and one loop to steer.
 	if d.opts.mux != nil || d.opts.SymphonyProfile || d.primary == nil || len(d.config().Trackers) == 0 {
-		return empty, tracker.Issue{}, unsupported()
+		return empty, unsupported()
 	}
 	cfg := d.config()
 	if req.Action == httpstate.ActionAdd {
@@ -242,10 +242,10 @@ func (d *Daemon) plan(ctx context.Context, req httpstate.ActionRequest) (httpsta
 		if !slices.Contains(names, req.Workflow) {
 			err := httpstate.NewActionError(httpstate.CodeUnknownWorkflow, fmt.Sprintf("no configured workflow named %q", req.Workflow))
 			err.Workflows = names
-			return empty, tracker.Issue{}, err
+			return empty, err
 		}
 	} else if _, ok := d.parker(); !ok {
-		return empty, tracker.Issue{}, unsupported()
+		return empty, unsupported()
 	}
 	issue, err := d.readIssue(ctx, req.Issue)
 	switch {
@@ -275,7 +275,7 @@ func (d *Daemon) plan(ctx context.Context, req httpstate.ActionRequest) (httpsta
 		case errors.Is(err, httpstate.ErrEnqueueInvalid):
 			return refuse(httpstate.CodeNotEligible, "the task must be open, unassigned and unblocked, with no other workflow label and a completion gate")
 		case errors.Is(err, httpstate.ErrEnqueueUnavailable):
-			return empty, tracker.Issue{}, unsupported()
+			return empty, unsupported()
 		case err != nil:
 			return refuse(httpstate.CodeTrackerUnavailable, "cannot check the task: "+err.Error())
 		}
@@ -300,7 +300,7 @@ func (d *Daemon) plan(ctx context.Context, req httpstate.ActionRequest) (httpsta
 		}
 	case httpstate.ActionStop:
 		if err := d.stoppable(issue); err != nil {
-			return empty, tracker.Issue{}, err
+			return empty, err
 		}
 		resp.StateAfter = tracker.StatusNeedsHuman.String()
 		resp.Effects = []string{"park as needs-human"}
@@ -308,7 +308,7 @@ func (d *Daemon) plan(ctx context.Context, req httpstate.ActionRequest) (httpsta
 			resp.Effects = append(resp.Effects, "cancel the running agent on the next tick; workspace kept")
 		}
 	}
-	return resp, issue, nil
+	return resp, nil
 }
 
 func (d *Daemon) stoppable(issue tracker.Issue) error {

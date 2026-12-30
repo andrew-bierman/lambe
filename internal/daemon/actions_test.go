@@ -139,7 +139,10 @@ func (r *actionRig) stop() {
 	r.t.Helper()
 	r.cancel()
 	select {
-	case <-r.done:
+	case err := <-r.done:
+		if err != nil && !errors.Is(err, context.Canceled) {
+			r.t.Fatalf("daemon stopped with %v", err)
+		}
 	case <-time.After(time.Minute):
 		r.t.Fatal("daemon did not stop")
 	}
