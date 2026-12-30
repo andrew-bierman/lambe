@@ -232,6 +232,7 @@ func (a *StateSourceAdapter) Snapshot() httpstate.Snapshot {
 		for _, nh := range rep.NeedsHuman {
 			item := httpstate.NeedsHuman{
 				Issue:  nh.Issue,
+				Title:  nh.Title,
 				Reason: nh.Reason,
 				Detail: nh.LastGateOutput,
 				Since:  nh.Since,

@@ -53,6 +53,8 @@ type Run struct {
 type NeedsHuman struct {
 	// Issue is the issue identifier the item concerns.
 	Issue string
+	// Title is the issue title.
+	Title string
 	// Reason is why the item needs a human: the recorded escalation reason
 	// or its record-derived fallback. Never a placeholder.
 	Reason string
@@ -499,6 +501,7 @@ func NewSnapshotResponse(snap Snapshot, id Daemon, now time.Time) SnapshotRespon
 	for _, nh := range snap.NeedsHuman {
 		dto := NeedsHumanDTO{
 			Issue:  nh.Issue,
+			Title:  nh.Title,
 			Reason: nh.Reason,
 			Detail: nh.Detail,
 			Since:  formatTime(nh.Since),

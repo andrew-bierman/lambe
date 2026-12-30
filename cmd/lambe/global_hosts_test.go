@@ -419,3 +419,20 @@ func TestGlobalQueriesRealBinaryOnFakeHosts(t *testing.T) {
 		t.Fatalf("got  %q\nwant %q\n%s", got, want, out.String())
 	}
 }
+
+func TestGlobalReadsNeedsHumanFromHosts(t *testing.T) {
+	useHosts(t, "hosts:\n  - {name: new, transport: ssh}\n  - {name: old, transport: ssh}\n")
+	dial := dialReplies(map[string]hostReply{
+		"new": {stdout: `[{"state_dir":"/n","rows":[],"needs_human":[{"id":"N-1","reason":"a\u001bb","later":1}]}]`},
+		"old": {stdout: `[{"state_dir":"/o","rows":[]}]`},
+	})
+	var out bytes.Buffer
+	if err := runGlobalWith([]string{"--json", "--all-hosts", "--state-dir", t.TempDir()}, &out, dial); err != nil {
+		t.Fatal(err)
+	}
+	queues := decodeQueues(t, out.String())
+	if len(queues) != 2 || len(queues[0].NeedsHuman) != 1 || queues[0].NeedsHuman[0].ID != "N-1" ||
+		strings.ContainsRune(queues[0].NeedsHuman[0].Reason, 0x1b) || queues[1].NeedsHuman != nil {
+		t.Fatalf("queues = %+v", queues)
+	}
+}

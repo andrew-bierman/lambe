@@ -330,6 +330,7 @@ The full supervised state. Fixture:
 | Field | Type | Presence | Meaning |
 | --- | --- | --- | --- |
 | `issue` | string | always | Issue identifier. |
+| `title` | string | optional | Issue title. Additive. |
 | `reason` | string | always | Why a human is needed: the escalation's recorded reason, or the last gate output summary when no recorded reason exists. Never a placeholder. |
 | `detail` | string | optional | Human-readable explanation. |
 | `since` | string | optional | When the item was raised, RFC 3339; absent when the record carries no time. |

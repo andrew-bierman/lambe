@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `lambe global --json` lists the tasks waiting for a person in `needs_human` per queue, and state API `needs_human` items carry a `title`.
 - `lambe act add|retry|stop` runs those actions from the command line, on this machine or with `--host` on another over SSH or Rex. See [Operator actions](docs/REFERENCE.md#operator-actions).
 - `POST /api/v1/actions` adds, retries or stops one task (`abacus.action.v1`), with a preview, an idempotency key and an `actions.jsonl` audit log. See [the state API](docs/api/state-api.md#post-apiv1actions).
 - Multi-stage workflows: `stages` (or `dag`) in `WORKFLOW.md` splits an issue into a dependency graph of agents, each with its own prompt, harness and gates. Stages can run in parallel, read upstream output in their prompts, and keep completed work across retries and restarts. `lambe doctor` validates the graph, and now also checks the files of named workflows. See [Multi-stage workflows](docs/REFERENCE.md#multi-stage-workflows).

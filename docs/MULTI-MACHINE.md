@@ -6,6 +6,9 @@ proven against an isolated throwaway Dolt server, never a production tracker.
 
 - [Design](#design): one daemon per machine, one shared tracker.
 - [Worker hosts](#worker-hosts): one daemon running agents on other machines.
+- To add, retry or stop a task on another machine, use `lambe act --host NAME`;
+  see [Operator actions](REFERENCE.md#operator-actions). If the answer is lost
+  after an apply, the outcome is `unknown`: resend with the same key.
 - To list queues across machines, see `lambe global --all-hosts` in
   [OPERATIONS.md](OPERATIONS.md).
 
