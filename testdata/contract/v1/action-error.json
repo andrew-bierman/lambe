@@ -1,0 +1,6 @@
+{
+  "schema": "abacus.action.v1",
+  "error": "state_changed",
+  "message": "issue is needs-human, not in_progress",
+  "outcome": "not_applied"
+}

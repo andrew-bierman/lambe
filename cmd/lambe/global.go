@@ -331,6 +331,10 @@ func cleanRemoteQueue(queue globalQueue) globalQueue {
 		run := &queue.Runs[i]
 		run.Title, run.Phase, run.Workflow = globalCell(run.Title), globalCell(run.Phase), globalCell(run.Workflow)
 	}
+	for i := range queue.NeedsHuman {
+		item := &queue.NeedsHuman[i]
+		item.Title, item.Reason, item.Since = globalCell(item.Title), terminalText(item.Reason), globalCell(item.Since)
+	}
 	for i := range queue.Rows {
 		row := &queue.Rows[i]
 		row.Title, row.Reason = terminalText(row.Title), terminalText(row.Reason)
@@ -444,12 +448,27 @@ func discoverQueues(ctx context.Context, dirs []string) ([]globalQueue, error) {
 					queue.Rows = response.Rows
 				}
 				queue.Error = ""
+				queue.NeedsHuman = needsHuman(ctx, client)
 			}
 			return nil
 		})
 	}
 	_ = group.Wait()
 	return queues, nil
+}
+
+// needsHuman reads the parked tasks a daemon reports. A failed read leaves
+// them out: the queue itself was read.
+func needsHuman(ctx context.Context, client *stateapi.Client) []hostqueue.NeedsHuman {
+	snapshot, err := client.State(ctx)
+	if err != nil {
+		return nil
+	}
+	var out []hostqueue.NeedsHuman
+	for _, item := range snapshot.NeedsHuman {
+		out = append(out, hostqueue.NeedsHuman{ID: item.Issue, Title: globalCell(item.Title), Reason: terminalText(item.Reason), Since: item.Since})
+	}
+	return out
 }
 
 // canonicalConfigPath returns the daemon's config path and its project folder,

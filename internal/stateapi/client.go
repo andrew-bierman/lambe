@@ -181,6 +181,9 @@ type StatusError struct {
 	// Envelope is the decoded error envelope, zero when the body was not
 	// the documented JSON.
 	Envelope httpstate.ErrorResponse
+	// Body is a POST's error body, bounded, for routes whose errors carry
+	// more than the envelope.
+	Body []byte
 }
 
 // Error reports the envelope message and HTTP status code.
@@ -634,6 +637,35 @@ func (c *Client) Enqueue(ctx context.Context, req httpstate.EnqueueRequest, idem
 	return out, nil
 }
 
+// Act previews or applies (dry_run false with idempotencyKey) an operator
+// action. A refusal by the daemon is an *httpstate.ActionError.
+func (c *Client) Act(ctx context.Context, req httpstate.ActionRequest, idempotencyKey string) (httpstate.ActionResponse, error) {
+	var headers map[string]string
+	if idempotencyKey != "" {
+		headers = map[string]string{"Idempotency-Key": idempotencyKey}
+	}
+	body, err := c.post(ctx, "actions", req, headers, http.StatusOK)
+	if req.Apply() {
+		c.clearCache()
+	}
+	if err != nil {
+		var status *StatusError
+		var refused httpstate.ActionError
+		if errors.As(err, &status) && json.Unmarshal(status.Body, &refused) == nil && refused.Schema == httpstate.ActionSchema {
+			return httpstate.ActionResponse{}, &refused
+		}
+		return httpstate.ActionResponse{}, err
+	}
+	var out httpstate.ActionResponse
+	if err := json.Unmarshal(body, &out); err != nil {
+		return httpstate.ActionResponse{}, &DecodeError{Route: "actions", Err: err}
+	}
+	if out.Schema != httpstate.ActionSchema {
+		return httpstate.ActionResponse{}, &DecodeError{Route: "actions", Err: fmt.Errorf("unsupported schema %q", out.Schema)}
+	}
+	return out, nil
+}
+
 // ReleaseClaim explicitly releases one orphaned claim on the daemon.
 func (c *Client) ReleaseClaim(ctx context.Context, req httpstate.ClaimReleaseRequest) (httpstate.ClaimReleaseResponse, error) {
 	body, err := c.post(ctx, "claims/release", req, nil, http.StatusOK)
@@ -729,7 +761,7 @@ func (c *Client) post(ctx context.Context, path string, payload any, headers map
 	if !accepted {
 		var env httpstate.ErrorResponse
 		_ = json.Unmarshal(body, &env)
-		return nil, &StatusError{Code: resp.StatusCode, Envelope: env}
+		return nil, &StatusError{Code: resp.StatusCode, Envelope: env, Body: body}
 	}
 	return body, nil
 }

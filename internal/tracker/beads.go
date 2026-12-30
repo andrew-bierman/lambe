@@ -322,7 +322,9 @@ func (b *Beads) Defer(ctx context.Context, id string, until time.Time, reason st
 		if decErr != nil {
 			return fmt.Errorf("defer %s: recheck owner: %w", id, decErr)
 		}
-		if issue.Status == StatusClosed || (issue.Assignee != "" && issue.Assignee != b.actor) {
+		// A parked issue keeps its assignee; deferring it would undo the park.
+		parked := issue.Status == StatusNeedsHuman || (issue.Status == StatusBlocked && ParkedByLambe(issue))
+		if issue.Status == StatusClosed || parked || (issue.Assignee != "" && issue.Assignee != b.actor) {
 			return fmt.Errorf("defer %s: %w: status %s, held by %q", id, ErrNotOwner, issue.State, issue.Assignee)
 		}
 		err = b.deferGuarded(ctx, id, until, reason, issue.Assignee, Status(issue.State))

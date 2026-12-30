@@ -30,18 +30,33 @@ const fakeSSH = `for last; do :; done
 [ -n "$FAKE_SSH_DOWN" ] && { echo "ssh: connect to host: refused" >&2; exit 255; }
 HOME=$FAKE_REMOTE_HOME exec sh -c "$last"`
 
-// fakeRex implements the new, wait, cp, and kill subset Rex.Run uses.
+// fakeRex implements the new, wait, cp, run, and kill subset Rex.Run uses.
+// Like a Rex server, it keeps a session, a file in $HOME/sessions, until it is
+// killed. FAKE_REX_STALL_CP makes the first copy hang.
 const fakeRex = `while [ $# -gt 0 ]; do case $1 in
 --autostart=false) shift;; --timeout|-S) shift 2;; *) break;; esac; done
 [ -n "$FAKE_REX_DOWN" ] && { echo "Error: connecting to Rex server" >&2; exit 4; }
 HOME=$FAKE_REMOTE_HOME; export HOME; cd "$HOME"
 sub=$1; shift
 case $sub in
-new) while [ "$1" != -- ]; do shift; done; shift; "$@" >/dev/null 2>&1
-  echo '{"session_id":"session:1","initial_windows":[{"block_ids":["block:1"]}]}';;
-cp) cp -r "${2#:}" "$3";;
-wait|kill) echo "$sub $*" >>"$HOME/calls";;
+new) label=$1; mkdir -p sessions; : >"sessions/$label"
+  while [ "$1" != -- ]; do shift; done; shift; "$@" >/dev/null 2>&1
+  printf '{"session_id":"%s","initial_windows":[{"block_ids":["block:1"]}]}' "$label";;
+run) while [ "$1" != -- ]; do shift; done; shift; exec "$@";;
+cp) [ -n "$FAKE_REX_STALL_CP" ] && mkdir stalled 2>/dev/null && exec sleep 30
+  cp -r "${4#:}" "$5";;
+kill) rm -f "sessions/$1";;
+wait) ;;
+*) exit 2;;
 esac`
+
+// leftovers lists the sessions and scratch directories a command left behind.
+func leftovers(t *testing.T, home string) []string {
+	t.Helper()
+	sessions, _ := filepath.Glob(filepath.Join(home, "sessions/*"))
+	scratch, _ := filepath.Glob(filepath.Join(home, ".cache/lambe/remote/*"))
+	return append(sessions, scratch...)
+}
 
 func TestTransportsRunCommands(t *testing.T) {
 	clients := map[Kind]struct{ name, script string }{
@@ -71,8 +86,8 @@ func TestTransportsRunCommands(t *testing.T) {
 				if string(got.Stdout) != string(tt.want.Stdout) || string(got.Stderr) != string(tt.want.Stderr) || got.ExitCode != tt.want.ExitCode {
 					t.Fatalf("got %q %q %d", got.Stdout, got.Stderr, got.ExitCode)
 				}
-				if left, _ := filepath.Glob(filepath.Join(home, ".cache/lambe/remote/*")); len(left) != 0 {
-					t.Fatalf("remote scratch left behind: %v", left)
+				if left := leftovers(t, home); len(left) != 0 {
+					t.Fatalf("left behind on the host: %v", left)
 				}
 			})
 		}
@@ -115,6 +130,46 @@ func TestUnreachableHostIsDistinctFromFailedCommand(t *testing.T) {
 	rex, _ := New(Options{Kind: KindRex, Target: "box"})
 	if _, err := rex.Run(t.Context(), Command{Script: "true"}); !errors.Is(err, ErrUnreachable) {
 		t.Fatalf("rex error = %v", err)
+	}
+}
+
+func TestRexRetriesAStalledCopy(t *testing.T) {
+	home := installClient(t, "rex", fakeRex)
+	t.Setenv("FAKE_REX_STALL_CP", "1")
+	saved := rexFetchAttempts
+	rexFetchAttempts = []time.Duration{200 * time.Millisecond, 0}
+	t.Cleanup(func() { rexFetchAttempts = saved })
+	tr, _ := New(Options{Kind: KindRex, Target: "box"})
+	got, err := tr.Run(t.Context(), Command{Script: "echo ok"})
+	if err != nil || string(got.Stdout) != "ok\n" {
+		t.Fatalf("got %q, %v", got.Stdout, err)
+	}
+	if left := leftovers(t, home); len(left) != 0 {
+		t.Fatalf("left behind on the host: %v", left)
+	}
+}
+
+// TestRexSessionEndsItselfWhenTheClientIsGone runs the remote script alone, as
+// when the local process is killed before it can clean up.
+func TestRexSessionEndsItselfWhenTheClientIsGone(t *testing.T) {
+	home := installClient(t, "rex", fakeRex)
+	t.Setenv("REX_BIN_DIR", "")
+	session := filepath.Join(home, "sessions", "lambe-gone")
+	if err := os.MkdirAll(filepath.Dir(session), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(session, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "sh", "-c", rexScript, "lambe", "scratch", "lambe-gone", "1", "true") //nolint:gosec // G204: the script under test
+	cmd.Env = append(os.Environ(), "HOME="+home)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	for deadline := time.Now().Add(20 * time.Second); len(leftovers(t, home)) != 0; time.Sleep(100 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("left behind on the host: %v", leftovers(t, home))
+		}
 	}
 }
 

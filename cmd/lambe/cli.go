@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/andrew-bierman/lambe/internal/daemon"
+	"github.com/andrew-bierman/lambe/internal/hostqueue"
 	"github.com/andrew-bierman/lambe/internal/logging"
 )
 
@@ -609,6 +610,40 @@ examples:
   lambe logs --json
   lambe logs --json --brief
 `},
+	{"act", "add, retry or stop one task through a running daemon", `usage:
+  lambe act add ID --workflow NAME [flags]
+  lambe act retry ID [flags]
+  lambe act stop ID [--reason TEXT] [flags]
+
+Previews unless --apply is given. add queues an existing open task; retry
+returns a needs-human, deferred or lambe-parked task to open; stop parks a task
+as needs-human and cancels its agent. The daemon records every applied or
+refused action in <state-dir>/actions.jsonl. With no daemon running, act
+refuses: it never writes to the tracker itself.
+
+Exit status is 1 when the action is refused or fails; with --json the error is
+on stdout with its code and whether it was applied ("not_applied" or
+"unknown"). After "unknown", resend with the same key.
+
+flags:
+  --workflow NAME         workflow to run (add only)
+  --reason TEXT           why the task is stopped (stop only)
+  --host NAME             act on this configured host, over ssh or rex
+  --instance NAME         daemon instance, when more than one is live
+  --state-dir DIR         state directory to search (repeatable)
+  --apply                 perform the action
+  --idempotency-key KEY   required with --apply; reuse it to resend
+  --expect-state S        refuse unless the task is in this state
+  --via LABEL             label recorded in the audit line
+  --timeout DURATION      longest wait (default 2m0s)
+  --config FILE           ` + configFlagHelp + `
+  --json                  print abacus.action.v1 JSON
+
+examples:
+  lambe act stop proj-42 --reason "wrong branch"
+  lambe act stop proj-42 --apply --idempotency-key k-1 --expect-state in_progress
+  lambe act retry proj-42 --host mini --apply --idempotency-key k-2 --json
+`},
 	{"enqueue", "queue a task onto a named workflow", `usage:
   lambe enqueue [--config FILE] [--store NAME] --workflow NAME [--apply] [--idempotency-key KEY] [--json] ISSUE_ID
 
@@ -730,7 +765,7 @@ func helpRequested(args []string) bool {
 // isCommand reports whether name is a dispatchable command.
 func isCommand(name string) bool {
 	switch name {
-	case "init", "run", "status", "queue", "history", "issue", "refresh", "runs", "global", "state-dir", "config", "claims", "doctor", "service", "setup", "mcp", "logs", "enqueue", "tui", "version", "completion":
+	case "init", "run", "status", "queue", "history", "issue", "refresh", "runs", "global", "state-dir", "config", "claims", "doctor", "service", "setup", "mcp", "logs", "enqueue", "act", "tui", "version", "completion":
 		return true
 	}
 	return false
@@ -802,6 +837,8 @@ func dispatch(name string, args []string, in io.Reader, out io.Writer) error {
 		return runDaemon(args)
 	case "enqueue":
 		return runEnqueue(args, out)
+	case "act":
+		return runAct(args, out, hostqueue.Dial)
 	case "logs", "tui":
 		return runLive(args, name == "tui", in, out)
 	case "doctor":
@@ -862,7 +899,7 @@ func report(name string, args []string, err error, stderr io.Writer) int {
 	if err == nil {
 		return exitOK
 	}
-	if errors.Is(err, errDoctorFailed) {
+	if errors.Is(err, errDoctorFailed) || errors.Is(err, errActFailed) {
 		return exitFailure
 	}
 	var usage usageError

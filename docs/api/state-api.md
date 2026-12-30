@@ -195,6 +195,7 @@ re-derive the default or guess at an override:
 | GET | `/api/v1/{issue}` | `IssueResponse` | 200 |
 | POST | `/api/v1/refresh` | `RefreshResponse` | 202 |
 | POST | `/api/v1/enqueue` | `EnqueueResponse` | 200 |
+| POST | `/api/v1/actions` | `ActionResponse` | 200 |
 | POST | `/api/v1/claims/release` | `ClaimReleaseResponse` | 200 |
 | POST | `/api/v1/runs/spawn` | `RunSpawnResponse` | 202 |
 | POST | `/api/v1/runs/cancel` | `RunCancelResponse` | 200 |
@@ -207,7 +208,7 @@ for changes.
 ### Route precedence
 
 The literal path names `state`, `status`, `queue`, `history`, `config`,
-`claims`, `refresh`, and `enqueue` under `/api/v1/` are **reserved**: they
+`actions`, `claims`, `refresh`, and `enqueue` under `/api/v1/` are **reserved**: they
 match their own routes before the `/api/v1/{issue}` wildcard. An issue whose
 identifier collides with a reserved name — `state` or `config`, for example —
 is shadowed: `GET /api/v1/state` always returns the snapshot, never that
@@ -329,6 +330,7 @@ The full supervised state. Fixture:
 | Field | Type | Presence | Meaning |
 | --- | --- | --- | --- |
 | `issue` | string | always | Issue identifier. |
+| `title` | string | optional | Issue title. Additive. |
 | `reason` | string | always | Why a human is needed: the escalation's recorded reason, or the last gate output summary when no recorded reason exists. Never a placeholder. |
 | `detail` | string | optional | Human-readable explanation. |
 | `since` | string | optional | When the item was raised, RFC 3339; absent when the record carries no time. |
@@ -492,6 +494,66 @@ key for a different assignment returns 409. Invalid requests return 400,
 ineligible issues or workflows return 422, and an unavailable tracker or
 ambiguous outcome returns 503. Retry an ambiguous response with the same key.
 Receipts live under the daemon state directory and are retained for replay.
+
+### `POST /api/v1/actions`
+
+Add, retry or stop one existing task. The format is `abacus.action.v1`, owned
+by abacus; lambe's copies are
+[`action-request.json`](../../testdata/contract/v1/action-request.json),
+[`action-response.json`](../../testdata/contract/v1/action-response.json) and
+[`action-error.json`](../../testdata/contract/v1/action-error.json).
+
+```json
+{"schema":"abacus.action.v1","action":"stop","issue":"proj-42","workflow":"",
+ "reason":"wrong branch","dry_run":true,"expect_state":"in_progress","via":"abacus:tui@nzxt"}
+```
+
+`action`, `issue` and `schema` are required. `workflow` is required by `add`
+and empty otherwise, `reason` belongs to `stop`, and `via` is a label for the
+audit line, not an identity.
+
+| Action | Allowed from | Effect |
+| --- | --- | --- |
+| `add` | open, unassigned, unblocked, configured workflow | The rules of `POST /api/v1/enqueue`. |
+| `retry` | needs-human, deferred, or blocked if lambe parked it | Return to open, clear the assignee and the park and defer records, zero the gate-error, gate-deferral and review-cycle counters, and dispatch with the same attempt number. |
+| `stop` | open with a workflow label, or in progress and claimed by this daemon | Park as needs-human. A running agent is canceled on the next tick and its workspace is kept. A gate already settling finishes first. |
+
+**Preview** is the default: with `dry_run` absent or true the daemon runs every
+check and answers `effects`, `state_before` and `state_after`, writing nothing.
+Pass `state_before` back as `expect_state` so a stale preview fails with
+`state_changed`.
+
+**Apply** with `"dry_run": false` and a single `Idempotency-Key` header. A
+receipt is saved under the state directory before the tracker write. The same
+key with the same action, issue and workflow returns the original result with
+`replayed: true`, also after a restart; anything else returns
+`idempotency_conflict`. `stop` answers once the park is written; the next read
+confirms the run stopped. A `retry` right after a `stop` answers
+`not_retryable` until the agent has exited.
+
+The response has `schema`, `action`, `issue`, `instance`, `machine`,
+`dry_run`, `applied`, `replayed`, `state_before`, `state_after`, `effects`,
+`receipt_id` (when applied) and `at`. Errors are
+`{"schema", "error", "message", "outcome"}`, where `outcome` is `not_applied`
+or `unknown`; `unknown_workflow` adds `workflows`.
+
+| `error` | HTTP |
+| --- | --- |
+| `bad_request` | 400 |
+| `not_found` | 404 |
+| `unknown_workflow`, `not_eligible`, `not_retryable`, `not_stoppable`, `not_owner`, `unsupported` | 422 |
+| `state_changed`, `idempotency_conflict` | 409 |
+| `daemon_unavailable`, `tracker_unavailable`, `unknown_outcome` | 503 |
+
+`unknown_outcome` means the write may have landed: resend the same key.
+Authentication failures keep the `ErrorResponse` envelope every route uses.
+
+Every applied or refused apply is appended to `<state-dir>/actions.jsonl`
+(mode 0600) as an `attempt` line followed by `ok`, `error` or `unknown`. If the
+attempt line cannot be written, the action is not performed.
+
+`retry` and `stop` need a Beads or GitHub Project task store. Command stores,
+multiplexed daemons and `--symphony` answer `unsupported`.
 
 ### `ConfigResponse` — `GET /api/v1/config`
 

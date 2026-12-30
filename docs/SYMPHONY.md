@@ -102,6 +102,13 @@ profile, with a real Codex binary and task provider, is still unverified.
 - **Stage graphs.** [`stages`](REFERENCE.md#multi-stage-workflows) in
   `WORKFLOW.md` is a Lambe extension. The Symphony profile validates the graph
   but ignores it, logs a warning at startup, and runs the prompt body as one agent.
+- **Operator actions.** Add, retry and stop
+  ([`POST /api/v1/actions`](api/state-api.md#post-apiv1actions) and
+  `lambe act`) are a Lambe extension. They need the state API, which is off
+  unless `stateapi.enable` is set, and the Symphony profile refuses all three.
+  In Lambe's own profile they write to the tracker, so the endpoint departs
+  from the §13.7.2 recommendation that endpoints be read-only apart from
+  operational triggers.
 - **Optional spec features.** Lambe's own profile runs agents on
   [SSH worker hosts](MULTI-MACHINE.md#worker-hosts); the Symphony profile
   runs everything locally and does not claim that extension. Track

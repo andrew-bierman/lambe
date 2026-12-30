@@ -78,6 +78,8 @@ func (s *Server) handleEnqueue(w http.ResponseWriter, r *http.Request) {
 
 func validEnqueueField(value string, allowSpace bool) bool {
 	return value != "" && value == strings.TrimSpace(value) && len(value) <= 128 && strings.IndexFunc(value, func(r rune) bool {
-		return unicode.IsControl(r) || (!allowSpace && unicode.IsSpace(r))
+		return isControl(r) || (!allowSpace && unicode.IsSpace(r))
 	}) == -1
 }
+
+func isControl(r rune) bool { return unicode.IsControl(r) }

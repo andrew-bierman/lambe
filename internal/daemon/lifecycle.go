@@ -226,6 +226,7 @@ func (d *Daemon) StateSource() httpstate.StateSource {
 func (d *Daemon) stateSourceAdapter() *StateSourceAdapter {
 	src := NewStateSource(d.asm.Registry, d.asm.Reports, d.poke)
 	src.enqueue = d.enqueue
+	src.actFn = d.act
 	src.configFn = d.configSummary
 	src.claimsFn = d.listClaims
 	src.releaseClaimFn = d.releaseClaim
@@ -862,22 +863,30 @@ func (d *Daemon) shutdown(ticksDone <-chan struct{}) error {
 	return nil
 }
 
-// awaitCycleLock polls for the cycle mutex until it is taken or ctx ends,
-// reporting whether it was taken.
+// awaitCycleLock queues for the cycle mutex until it is taken or ctx ends,
+// reporting whether it was taken. It must queue rather than poll: a tick that
+// outlasts the tick interval is followed at once by the next, and only a
+// blocked Lock is handed the mutex between them.
 func (d *Daemon) awaitCycleLock(ctx context.Context) bool {
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-	locked := false
-	for ctx.Err() == nil && !locked {
-		locked = d.cycleMu.TryLock()
-		if !locked {
-			select {
-			case <-ticker.C:
-			case <-ctx.Done():
-			}
-		}
+	if ctx.Err() != nil {
+		return false
 	}
-	return locked
+	taken, abandoned := make(chan struct{}), make(chan struct{})
+	go func() {
+		d.cycleMu.Lock()
+		select {
+		case taken <- struct{}{}:
+		case <-abandoned:
+			d.cycleMu.Unlock()
+		}
+	}()
+	select {
+	case <-taken:
+		return true
+	case <-ctx.Done():
+		close(abandoned)
+		return false
+	}
 }
 
 // closeLoop joins the loop's workers; the caller holds the cycle mutex.
