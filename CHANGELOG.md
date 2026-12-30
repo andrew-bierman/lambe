@@ -7,8 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The Rex transport uses one session per call and ends it. It left one session behind on the remote host on every call, which could fill the host's session limit. A session whose local lambe is killed now ends itself, and a stalled result copy is retried.
+- `lambe act` and enqueue no longer wait forever behind ticks that outlast the tick interval, as on a large GitHub Project. An action reads the project once for its checks, and `lambe act` now waits 2m by default.
+- `stop` on a GitHub Project says which status it will set, and refuses without writing when the board has neither `status_needs_human` nor `Blocked`.
+
 ### Added
 
+- `lambe global --json` lists the tasks waiting for a person in `needs_human` per queue, and state API `needs_human` items carry a `title`.
+- `lambe act add|retry|stop` runs those actions from the command line, on this machine or with `--host` on another over SSH or Rex. See [Operator actions](docs/REFERENCE.md#operator-actions).
+- `POST /api/v1/actions` adds, retries or stops one task (`abacus.action.v1`), with a preview, an idempotency key and an `actions.jsonl` audit log. See [the state API](docs/api/state-api.md#post-apiv1actions).
 - Multi-stage workflows: `stages` (or `dag`) in `WORKFLOW.md` splits an issue into a dependency graph of agents, each with its own prompt, harness and gates. Stages can run in parallel, read upstream output in their prompts, and keep completed work across retries and restarts. `lambe doctor` validates the graph, and now also checks the files of named workflows. See [Multi-stage workflows](docs/REFERENCE.md#multi-stage-workflows).
 - Untracked local overlays: `config.local.yaml` beside the config file layers over it (defaults < config file < local file < `LAMBE_*` environment), and `WORKFLOW.local.md` beside a `WORKFLOW.md` merges its front matter over the tracked workflow, so harness, model, gates and hooks can be changed per checkout without editing tracked files. Both must be private regular files; `--symphony` ignores `WORKFLOW.local.md`. See the [configuration reference](docs/reference/config.md) and [WORKFLOW.local.md](docs/OVERRIDES.md#workflowlocalmd).
 
@@ -27,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A harness that cannot start, because it is missing, signed out or broken, now fails over to `fallback_harness` within the same attempt, as a provider limit does. Before, every task kept failing on it while the fallbacks stayed idle. New tasks of that store stay off the harness until one task manages to start it again. See [Harnesses that cannot start](docs/OVERRIDES.md#harnesses-that-cannot-start).
 - Work no longer waits for `supervisor.tick_seconds` between steps. When an agent finishes or a retry comes due, the daemon starts the next turn, the fallback harness or a new task in the freed slot within about a second, and it dispatches at startup instead of one tick later. Formula triggers and retries after gate errors keep the tick's pace.
 - A provider limit that one task hits now applies to the whole daemon, across stores. New tasks go straight to a fallback harness, or stay unclaimed in the queue when there is none, instead of each starting an agent to hit the same limit. One task probes the limited harness after 1 minute, then less often up to every 15 minutes, so an early recovery is noticed. See [Shared limits](docs/OVERRIDES.md#shared-limits).
 - `codex.command` in `WORKFLOW.md` reaches the shell as written. Lambe used to expand `$VAR` itself while loading, which broke commands that use shell variables. Tracker credentials in it are still rejected.

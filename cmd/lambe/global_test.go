@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/andrew-bierman/lambe/internal/daemon"
+	"github.com/andrew-bierman/lambe/internal/hostqueue"
 	"github.com/andrew-bierman/lambe/internal/httpstate"
 	"github.com/andrew-bierman/lambe/internal/proc"
 	"github.com/andrew-bierman/lambe/internal/stateapi"
@@ -114,6 +115,12 @@ func TestGlobalCombinesLiveRunsAndQueueReadiness(t *testing.T) {
 		t.Fatal(err)
 	}
 	healthy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/state" && r.Header.Get("Authorization") == "Bearer "+secret {
+			_ = json.NewEncoder(w).Encode(httpstate.SnapshotResponse{
+				NeedsHuman: []httpstate.NeedsHumanDTO{{Issue: "TASK-9", Title: "Par\x07ked", Reason: "wrong branch", Since: "2026-12-29T10:00:00Z"}},
+			})
+			return
+		}
 		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/queue" || r.Header.Get("Authorization") != "Bearer "+secret {
 			http.Error(w, "unexpected request", http.StatusBadRequest)
 			return
@@ -168,6 +175,10 @@ func TestGlobalCombinesLiveRunsAndQueueReadiness(t *testing.T) {
 	}
 	if q := byInstance[withAPI]; len(q.Rows) != 4 || q.Error != "" || q.Machine != "local" {
 		t.Fatalf("healthy instance lost its readiness: %+v", q)
+	}
+	wantParked := hostqueue.NeedsHuman{ID: "TASK-9", Title: "Parked", Reason: "wrong branch", Since: "2026-12-29T10:00:00Z"}
+	if got := byInstance[withAPI].NeedsHuman; len(got) != 1 || got[0] != wantParked {
+		t.Fatalf("needs_human = %+v, want %+v", got, wantParked)
 	}
 	if q := byInstance[without]; len(q.Rows) != 0 || !strings.Contains(q.Error, "requires a live state API") {
 		t.Fatalf("API-off instance did not report partial coverage: %+v", q)

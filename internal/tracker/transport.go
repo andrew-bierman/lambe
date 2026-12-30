@@ -64,6 +64,10 @@ type UpdateRequest struct {
 	DeferUntil  *time.Time // set with DeferReason to snooze; the time is the wake timer
 	DeferClear  bool       // remove an existing defer
 	DeferReason string
+	// ClearAssignee removes the assignee; an empty Assignee leaves it alone.
+	ClearAssignee bool
+	UnsetMetadata []string
+	RemoveLabels  []string
 }
 
 // BatchVerb is one of the four write verbs bd's batch grammar accepts.

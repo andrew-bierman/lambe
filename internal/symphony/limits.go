@@ -154,8 +154,30 @@ func (h *HarnessLimits) current(key limitKey, now time.Time) *harnessLimit {
 type harnessAdmission struct {
 	allowed bool
 	choice  HarnessChoice // the harness that is open, or the last limited one
-	probe   *limitKey     // set when the run is a probe
+	probe   func()        // set when the run is a probe; gives it back
 	retryAt time.Time     // when to ask again; zero if allowed
+}
+
+// useHarness asks both the shared limits and the loop's outages for the
+// harness. When a pass is a probe, release gives it back.
+func (l *Loop) useHarness(key limitKey, now time.Time) (admitted limitPass, release func()) {
+	var probed []*HarnessLimits
+	release = func() {
+		for _, h := range probed {
+			h.returnProbe(key, time.Now())
+		}
+	}
+	for _, h := range []*HarnessLimits{l.Limits, l.outages} {
+		pass := h.use(key, now)
+		if !pass.allowed {
+			release()
+			return pass, func() {}
+		}
+		if pass.probe {
+			probed = append(probed, h)
+		}
+	}
+	return limitPass{allowed: true, probe: len(probed) > 0}, release
 }
 
 // admitHarness finds the first harness of chain that known limits leave open
@@ -174,11 +196,11 @@ func (l *Loop) admitHarness(s *session, f *failover, chain []HarnessChoice, host
 			continue
 		}
 		key := newLimitKey(host, s.wf.Run, choice)
-		pass := l.Limits.use(key, now)
+		pass, release := l.useHarness(key, now)
 		if pass.allowed {
 			admitted := harnessAdmission{allowed: true, choice: choice}
 			if pass.probe {
-				admitted.probe = &key
+				admitted.probe = release
 			}
 			return admitted
 		}
@@ -197,8 +219,11 @@ func (l *Loop) admitHarness(s *session, f *failover, chain []HarnessChoice, host
 // learnLimits copies the known limits of chain into f without taking a probe.
 func (l *Loop) learnLimits(s *session, f *failover, chain []HarnessChoice, now time.Time) {
 	for _, choice := range chain {
-		if until := l.Limits.until(newLimitKey(s.host, s.wf.Run, choice), now); !until.IsZero() {
-			f.learn(choice, until)
+		key := newLimitKey(s.host, s.wf.Run, choice)
+		for _, h := range []*HarnessLimits{l.Limits, l.outages} {
+			if until := h.until(key, now); !until.IsZero() {
+				f.learn(choice, until)
+			}
 		}
 	}
 }
@@ -232,8 +257,8 @@ func (l *Loop) harnessWorked(s *session, active HarnessChoice, started time.Time
 }
 
 // holdForLimits reports whether starting the issue would only run into
-// limits that are already known, in which case it stays unclaimed in the
-// queue. release undoes an admission whose run did not start.
+// limits or start failures that are already known, in which case it stays
+// unclaimed in the queue. release undoes an admission whose run did not start.
 func (l *Loop) holdForLimits(s *session, kind RetryKind, host string) (held bool, release func()) {
 	release = func() {}
 	// Stages choose their harnesses one by one, a gate retry needs none, and
@@ -243,14 +268,14 @@ func (l *Loop) holdForLimits(s *session, kind RetryKind, host string) (held bool
 	}
 	admission := l.admitHarness(s, &s.failover, s.wf.harnessChain(), host, time.Now())
 	if admission.probe != nil {
-		l.Log.Info("trying a limited harness with one task", "issue", s.issue.ID, "harness", admission.choice.String(), "host", hostName(host))
-		release = func() { l.Limits.returnProbe(*admission.probe, time.Now()) }
+		l.Log.Info("trying a limited or failing harness with one task", "issue", s.issue.ID, "harness", admission.choice.String(), "host", hostName(host))
+		release = admission.probe
 	}
 	if admission.allowed {
 		return false, release
 	}
 	if l.limitedUntil.IsZero() {
-		l.Log.Debug("dispatch held: every usable harness is limited", "issue", s.issue.ID, "harness", admission.choice.String(), "next_try", admission.retryAt.UTC().Format(time.RFC3339))
+		l.Log.Debug("dispatch held: every usable harness is limited or cannot start", "issue", s.issue.ID, "harness", admission.choice.String(), "next_try", admission.retryAt.UTC().Format(time.RFC3339))
 	}
 	if l.limitedUntil.IsZero() || admission.retryAt.Before(l.limitedUntil) {
 		l.limitedUntil = admission.retryAt

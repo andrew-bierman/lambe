@@ -2,12 +2,7 @@ package daemon
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 
 	"github.com/andrew-bierman/lambe/internal/enqueue"
 	"github.com/andrew-bierman/lambe/internal/httpstate"
@@ -35,26 +30,26 @@ func (d *Daemon) enqueue(ctx context.Context, req httpstate.EnqueueRequest, key 
 	if err := d.runCtx.Err(); err != nil {
 		return empty, err
 	}
+	return d.enqueueLocked(ctx, req, key)
+}
 
+// enqueueLocked is enqueue for a caller holding the cycle mutex.
+func (d *Daemon) enqueueLocked(ctx context.Context, req httpstate.EnqueueRequest, key string) (httpstate.EnqueueResponse, error) {
+	var empty httpstate.EnqueueResponse
 	result := httpstate.EnqueueResponse{Issue: req.Issue, Workflow: req.Workflow}
 	apply := req.DryRun != nil && !*req.DryRun
 	var path string
 	var saved *enqueueReceipt
 	if apply {
-		sum := sha256.Sum256([]byte(InstanceLockName(d.opts.Config) + "\x00" + key))
-		result.ReceiptID = hex.EncodeToString(sum[:])
-		path = filepath.Join(d.opts.StateDir, "enqueue-receipt-"+result.ReceiptID+".json")
+		result.ReceiptID, path = d.receipt("enqueue", key)
 		saved = new(enqueueReceipt)
-		data, err := os.ReadFile(path) // #nosec G304 -- state directory and hex digest
+		found, err := readReceipt(path, saved)
 		switch {
-		case errors.Is(err, os.ErrNotExist):
-			saved = nil
 		case err != nil:
 			return empty, err
+		case !found:
+			saved = nil
 		default:
-			if err := json.Unmarshal(data, saved); err != nil {
-				return empty, err
-			}
 			if saved.Issue != req.Issue || saved.Workflow != req.Workflow {
 				return empty, httpstate.ErrEnqueueConflict
 			}
@@ -102,7 +97,7 @@ func (d *Daemon) enqueue(ctx context.Context, req httpstate.EnqueueRequest, key 
 	}
 	if saved == nil {
 		// Reserve the request before writing the tracker so a lost response can be reconciled.
-		if err := writeEnqueueReceipt(path, record); err != nil {
+		if err := writeReceipt(path, record); err != nil {
 			return empty, err
 		}
 	} else {
@@ -125,41 +120,10 @@ func (d *Daemon) enqueue(ctx context.Context, req httpstate.EnqueueRequest, key 
 
 func (d *Daemon) finishEnqueue(path string, record enqueueReceipt) (httpstate.EnqueueResponse, error) {
 	record.Applied = true
-	if err := writeEnqueueReceipt(path, record); err != nil {
+	if err := writeReceipt(path, record); err != nil {
 		return httpstate.EnqueueResponse{}, err
 	}
 	d.log.Info("workflow enqueue accepted", "issue", record.Issue, "workflow", record.Workflow, "receipt", record.ReceiptID)
 	d.scheduleDispatch()
 	return record.EnqueueResponse, nil
-}
-
-func writeEnqueueReceipt(path string, record enqueueReceipt) error {
-	dir := filepath.Dir(path)
-	file, err := os.CreateTemp(dir, ".enqueue-*")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.Remove(file.Name()) }()
-	data, err := json.Marshal(record)
-	if err == nil {
-		_, err = file.Write(data)
-	}
-	if err == nil {
-		err = file.Sync()
-	}
-	if closeErr := file.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	if err := os.Rename(file.Name(), path); err != nil {
-		return err
-	}
-	parent, err := os.Open(dir) // #nosec G304 -- daemon state directory
-	if err != nil {
-		return err
-	}
-	defer func() { _ = parent.Close() }()
-	return parent.Sync()
 }

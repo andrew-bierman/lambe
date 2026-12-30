@@ -177,6 +177,24 @@ func canonicalError() ErrorResponse {
 	return ErrorResponse{SchemaVersion: SchemaVersion, Error: "not_found", Message: `unknown issue "T-404"`}
 }
 
+// The operator action format is abacus.action.v1; these are lambe's copies.
+func canonicalActionRequest() ActionRequest {
+	dryRun := true
+	return ActionRequest{
+		Schema: ActionSchema, Action: ActionStop, Issue: "proj-42", Reason: "wrong branch",
+		DryRun: &dryRun, ExpectState: "in_progress", Via: "abacus:tui@nzxt",
+	}
+}
+
+func canonicalActionResponse() ActionResponse {
+	return ActionResponse{
+		Schema: ActionSchema, Action: ActionStop, Issue: "proj-42", Instance: "lambe-ab12", Machine: "macmini-andrew",
+		Applied: true, StateBefore: "in_progress", StateAfter: "needs-human",
+		Effects:   []string{"park as needs-human", "cancel the running agent on the next tick; workspace kept"},
+		ReceiptID: "0f8fad5bd9cb469fa16570867728950e", At: "2026-12-29T12:00:00Z",
+	}
+}
+
 // contractFixtures lists every committed fixture and its decode target.
 func contractFixtures() []contractFixture {
 	return []contractFixture{
@@ -185,6 +203,9 @@ func contractFixtures() []contractFixture {
 		{name: "queue.json", value: canonicalQueue(), decoded: &QueueResponse{}},
 		{name: "history.json", value: canonicalHistory(), decoded: &HistoryResponse{}},
 		{name: "error.json", value: canonicalError(), decoded: &ErrorResponse{}},
+		{name: "action-request.json", value: canonicalActionRequest(), decoded: &ActionRequest{}},
+		{name: "action-response.json", value: canonicalActionResponse(), decoded: &ActionResponse{}},
+		{name: "action-error.json", value: *NewActionError(CodeStateChanged, "issue is needs-human, not in_progress"), decoded: &ActionError{}},
 	}
 }
 

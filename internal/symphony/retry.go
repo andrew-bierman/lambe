@@ -1,6 +1,7 @@
 package symphony
 
 import (
+	"slices"
 	"sync"
 	"time"
 )
@@ -94,6 +95,13 @@ func (q *Queue) Add(r Retry) {
 	if !replaced {
 		q.items = append(q.items, r)
 	}
+}
+
+// Remove drops the retry scheduled for the issue, if any.
+func (q *Queue) Remove(id string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.items = slices.DeleteFunc(q.items, func(r Retry) bool { return r.IssueID == id })
 }
 
 // Due removes and returns every retry whose wake time is at or before now,

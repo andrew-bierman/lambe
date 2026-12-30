@@ -57,6 +57,7 @@ type StateSourceAdapter struct {
 	reports        *ReportCache
 	poke           func() bool
 	enqueue        func(context.Context, httpstate.EnqueueRequest, string) (httpstate.EnqueueResponse, error)
+	actFn          func(context.Context, httpstate.ActionRequest, string) (httpstate.ActionResponse, error)
 	configFn       func(context.Context) (httpstate.ConfigSummaryDTO, error)
 	claimsFn       func(context.Context) ([]httpstate.OrphanClaim, time.Time, error)
 	releaseClaimFn func(context.Context, httpstate.ClaimReleaseRequest) (httpstate.ClaimReleaseResponse, error)
@@ -231,6 +232,7 @@ func (a *StateSourceAdapter) Snapshot() httpstate.Snapshot {
 		for _, nh := range rep.NeedsHuman {
 			item := httpstate.NeedsHuman{
 				Issue:  nh.Issue,
+				Title:  nh.Title,
 				Reason: nh.Reason,
 				Detail: nh.LastGateOutput,
 				Since:  nh.Since,
@@ -382,6 +384,14 @@ func (a *StateSourceAdapter) Issue(id string) (httpstate.IssueState, bool) {
 // Refresh requests a background cycle and reports whether it queued a new one.
 func (a *StateSourceAdapter) Refresh() bool {
 	return a.poke != nil && a.poke()
+}
+
+// Act previews or applies an operator action through the daemon.
+func (a *StateSourceAdapter) Act(ctx context.Context, req httpstate.ActionRequest, key string) (httpstate.ActionResponse, error) {
+	if a.actFn == nil {
+		return httpstate.ActionResponse{}, httpstate.NewActionError(httpstate.CodeUnsupported, "this daemon does not take actions")
+	}
+	return a.actFn(ctx, req, key)
 }
 
 // Enqueue previews or applies a workflow assignment through the daemon.

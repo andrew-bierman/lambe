@@ -65,7 +65,10 @@ the machine; `lambe global --project` keeps only those of the project that
 holds the current directory.
 
 `lambe global --json` emits those groups with readiness in `rows` and active
-work in `runs` when present. `lambe tui` connects to one instance at a time.
+work in `runs` when present. `needs_human` lists the tasks parked for a person
+(`id`, `title`, `reason`, `since`); it is absent when there are none or when the
+daemon or host is too old to report them. `lambe tui` connects to one instance
+at a time.
 See [state API discovery](api/state-api.md#discovery).
 
 ### Queues on other hosts
@@ -109,6 +112,14 @@ instances adds nothing.
 Queues are not deduplicated across hosts: `lambe global --json` carries no
 identity that proves two daemons are the same one. If two entries point at one
 machine, or an entry points at this one, its queues appear once per entry.
+
+### Acting on a task
+
+`lambe act add|retry|stop` changes one task through its daemon, here or with
+`--host NAME` on a configured host. It previews unless `--apply` and
+`--idempotency-key` are given. Authority over another host is your SSH key or
+Rex access; no token or port is exposed. See
+[Operator actions](REFERENCE.md#operator-actions).
 
 A Rex host that times out can keep a small private directory under
 `~/.cache/lambe/remote`, because cleanup gets only two more seconds.
