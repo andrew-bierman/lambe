@@ -69,12 +69,22 @@ func (l *Loop) Rearm(ctx context.Context, issue tracker.Issue) error {
 		for _, a := range attempts {
 			latest = max(latest, a.Number)
 		}
-		loader, _ := l.workflowLoader(issue)
+		loader, label := l.workflowLoader(issue)
 		if latest == 0 || loader == nil {
 			l.removeCheckpoint(id)
 			return nil
 		}
-		saved = checkpoint{Version: 1, Issue: issue, Workflow: loader.Current(), Key: l.workspaceKey(issue), Attempt: latest}
+		// A claim takes a restored workflow as already prepared, so prepare it
+		// here: without this the run loses its workflow's gates and settings.
+		wf := loader.Current()
+		if l.PrepareWorkflow != nil {
+			prepared, err := l.PrepareWorkflow(label, *wf)
+			if err != nil {
+				return fmt.Errorf("prepare the workflow of %s: %w", id, err)
+			}
+			wf = &prepared
+		}
+		saved = checkpoint{Version: 1, Issue: issue, Workflow: wf, Key: l.workspaceKey(issue), Attempt: latest}
 	}
 	retry := Retry{IssueID: id, Kind: RetryContinuation, At: time.Now()}
 	if saved.Attempt == 0 {
