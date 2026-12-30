@@ -45,6 +45,7 @@ type DeferredRun struct {
 // issue.
 type NeedsHumanItem struct {
 	Issue          string
+	Title          string
 	Reason         string
 	LastGateOutput string
 	// Findings carries structured review-gate findings stored for the task
@@ -183,6 +184,7 @@ func buildReport(ctx context.Context, tr tracker.Tracker, labels []string) (Repo
 		output := issue.Metadata[gate.MetaLastGateOutput]
 		rep.NeedsHuman = append(rep.NeedsHuman, NeedsHumanItem{
 			Issue:          issue.ID,
+			Title:          issue.Title,
 			Reason:         needsHumanReason(issue, output),
 			LastGateOutput: summarizeGateOutput(output),
 			Findings:       gate.ParseReviewFindings(issue.Metadata[gate.MetaReviewFindings]),

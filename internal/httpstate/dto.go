@@ -157,6 +157,8 @@ type RunDTO struct {
 type NeedsHumanDTO struct {
 	// Issue is the issue identifier the item concerns.
 	Issue string `json:"issue"`
+	// Title is the issue title. Additive.
+	Title string `json:"title,omitempty"`
 	// Reason is why the item needs a human: the reason the escalation
 	// recorded in the tracker, or the last gate output summary when no
 	// recorded reason exists. Never a placeholder; empty only when no

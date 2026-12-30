@@ -56,6 +56,9 @@ type Queue struct {
 	Rows []httpstate.QueueRowDTO `json:"rows"`
 	// Runs are the active runs.
 	Runs []Run `json:"runs,omitempty"`
+	// NeedsHuman are the tasks parked for a person. Absent when there are
+	// none, or when the daemon or host is too old to report them.
+	NeedsHuman []NeedsHuman `json:"needs_human,omitempty"`
 	// Error says why the queue, or the whole host, could not be read.
 	Error string `json:"error,omitempty"`
 	// ErrorKind classifies Error when a whole host is unavailable.
@@ -74,6 +77,18 @@ type Run struct {
 	Attempt int `json:"attempt,omitempty"`
 	// Workflow names the workflow that runs the issue.
 	Workflow string `json:"workflow,omitempty"`
+}
+
+// NeedsHuman is one task of a Queue that waits for a person.
+type NeedsHuman struct {
+	// ID is the issue identifier.
+	ID string `json:"id"`
+	// Title is the issue title.
+	Title string `json:"title,omitempty"`
+	// Reason is why it was parked.
+	Reason string `json:"reason,omitempty"`
+	// Since is when it was parked, RFC 3339; empty when not recorded.
+	Since string `json:"since,omitempty"`
 }
 
 // ErrorKind says why a host's queues are unavailable.
