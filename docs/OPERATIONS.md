@@ -180,19 +180,38 @@ the store when it changes. A new task is therefore noticed within about one
 tick. Busy stores are scanned every tick, and `supervisor.bd_max_concurrency`
 limits `bd` processes across all stores.
 
+A `command` store gets the same treatment when its tracker lists the files its
+tasks live in:
+
+```yaml
+trackers:
+  - name: api
+    type: command
+    path: /home/you/code/api
+    command: [./task-adapter]
+    watch: [tasks.db]    # relative to path; at most 16 files
+```
+
+The daemon checks each file's size, modification time and mode once per tick,
+without opening it, and scans the store when one changes, appears or
+disappears. List only files that change when tasks change. If the adapter
+rewrites a listed file on every read, each scan causes another and the store is
+scanned every tick. A listed file that does not exist is not an error, so check
+the spelling: a store that watches only a wrong path looks quiet.
+
 As a reference point, one daemon over 100 empty stores on a workstation
 started no `bd` process in a 30-second idle window, and used 0.06 s of CPU in
 that window and 36 MB of memory. Opening a store takes several `bd` calls and
 only a few stores open at once, so those 100 took about 90 seconds to all come
 up; each is supervised as soon as it is open.
 
-Some changes do not touch that file. A quiet store notices them only at its
+Some changes do not touch those files. A quiet store notices them only at its
 next scan, up to `idle_poll` later:
 
-- a deferral that expires in Beads
+- a deferral that expires in the task store
 - [formula triggers](REFERENCE.md#recurring-responsibilities)
-- any change in a server-mode Beads store or a `command` store; `wake_command`
-  prompts a scan of these
+- any change in a server-mode Beads store or a `command` store without `watch`;
+  `wake_command` prompts a scan of these, but not of a store with `watch`
 
 Lower `idle_poll` if that is too slow. Lambe's own scheduled retries are not
 affected.

@@ -13,6 +13,14 @@ trackers:
     command: ["/path/to/lambe/adapters/br-sqlite/lambe-br-sqlite", "--sync-jsonl"]
 ```
 
+When one daemon supervises [many stores](../../docs/OPERATIONS.md#many-stores), add `watch` to the tracker so that a new task is picked up within about one tick instead of at the next poll:
+
+```yaml
+    watch: [.beads/beads.db, .beads/beads.db-wal]
+```
+
+In `WAL` mode a write reaches `beads.db` only at a checkpoint, which normally happens when the last connection closes. The second entry covers writes made while another process keeps the database open. With `--db`, list that path and its `-wal` file instead. By its source, the adapter writes no rows when it reads a quiet store, but how SQLite touches these files on such a read has not been measured: verify on a quiet store that scans stop. If they do not, remove `watch`.
+
 - `--db PATH`: override the SQLite database path (defaults to `<cwd>/.beads/beads.db`).
 - `--sync-jsonl`: flush `.beads/issues.jsonl` via `br sync --flush-only` after write RPCs (`BR_BIN` overrides `br`). A failed export is reported on stderr and does not fail the write; the next export includes it.
 - Lambe-specific state (`lambe_leases`, `lambe_attempts`, `lambe_enqueue_receipts`, `lambe_metadata`, `lambe_events`) is stored in sidecar tables so `br`'s own schema and `br sync` remain intact.
