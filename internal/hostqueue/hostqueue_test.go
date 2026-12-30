@@ -182,7 +182,7 @@ func TestQueryAbandonsTransportThatOverrunsItsDeadline(t *testing.T) {
 	if len(got) != 1 || got[0].ErrorKind != KindTimeout || !strings.Contains(got[0].Error, "50ms") {
 		t.Fatalf("queues = %+v", got)
 	}
-	if took := time.Since(start); took > abandonGrace+5*time.Second {
+	if took := time.Since(start); took > remote.AbandonGrace+5*time.Second {
 		t.Fatalf("took %s", took)
 	}
 }
