@@ -102,6 +102,8 @@ Advertise `"rename_task": true` in `capabilities` only when the adapter supports
 
 Advertise `"move_task": true` only if one guarded write adds the destination label, removes the supplied competing workflow labels, and preserves unrelated labels and fields. Treat a missing source label as a no-op. Advertise `"delete_task": true` only if one guarded operation verifies the issue has no dependents and deletes the exact ID without cascading or orphaning work. Both requests use the same open and unassigned predicates as title edits. Return `lost_race` without writing if the status or assignee changed. Beads exposes a guarded **Close** action instead of hard delete. Its close preserves references and respects Beads' dependency rules. Beads 1.3.4 and later can move tasks through a mixed lifecycle patch that restates the guarded open status and updates the routing labels in the same transaction.
 
+Protocol version 1 has no park or unpark operation, so the operator actions `stop` and `retry` (`POST /api/v1/actions`) answer `unsupported` on command stores until the protocol adds them. `add` works, through the workflow-label and enqueue-receipt operations above.
+
 Use `frozen` for temporary migration freezes and `unsupported` for optional operations you do not implement. Make `ensure_issue`, `put_attempt`, and formula materialization idempotent across retries. A materializer must deduplicate while its previous root is active and only re-arm after closure. Durable claims, leases, and attempts are required to survive restarts and coordinate multiple instances.
 
 ## Symphony read adapter
