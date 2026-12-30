@@ -164,12 +164,15 @@ func (f *failover) exhausted(chain []HarnessChoice, now time.Time) time.Time {
 // minFailoverPause separates two rounds over a fully limited chain.
 const minFailoverPause = time.Minute
 
-// describe lists the chain's limits for logs and the tracker's defer reason.
-func (f *failover) describe(chain []HarnessChoice, now time.Time) string {
+// describe lists why each harness of the chain is out, for logs and the
+// tracker's defer reason. broken reports the ones that could not be started.
+func (f *failover) describe(chain []HarnessChoice, now time.Time, broken func(HarnessChoice) bool) string {
 	parts := make([]string, 0, len(chain))
 	for _, choice := range chain {
 		state := "unavailable"
-		if until := f.Limited[choice.String()]; until.After(now) {
+		if until := f.Limited[choice.String()]; broken(choice) {
+			state = "cannot start"
+		} else if until.After(now) {
 			state = "limited until " + until.UTC().Format(time.RFC3339)
 		}
 		parts = append(parts, choice.String()+" "+state)
@@ -206,11 +209,11 @@ func (w *worker) limitReached(s *session, f *failover, chain []HarnessChoice, re
 	}
 	from := f.Active.String()
 	l.learnLimits(s, f, chain, now)
-	next, ok := f.trip(chain, until, now, res.Output, l.harnessAvailable, func(choice HarnessChoice, err error) {
-		l.Log.Warn("fallback harness unavailable; skipping it", "issue", s.issue.ID, "harness", choice.String(), "error", err)
-	})
+	next, ok := l.nextHarness(s, f, chain, until, now, res.Output)
 	if !ok {
-		limits := f.describe(chain, now)
+		limits := f.describe(chain, now, func(choice HarnessChoice) bool {
+			return !l.outages.until(newLimitKey(s.host, s.wf.Run, choice), now).IsZero()
+		})
 		until = f.exhausted(chain, now)
 		l.Log.Warn("every harness in the fallback chain is limited; deferring", "issue", s.issue.ID, "limits", limits, "wake_at", until.UTC().Format(time.RFC3339))
 		return false, until, fmt.Sprintf("no harness available (%s): %s", limits, cmp.Or(res.Output, "provider limit"))
@@ -218,4 +221,52 @@ func (w *worker) limitReached(s *session, f *failover, chain []HarnessChoice, re
 	l.Log.Warn("harness limit reached; failing over", "issue", s.issue.ID, "attempt", s.attempt,
 		"from", from, "to", next.String(), "limited_until", until.UTC().Format(time.RFC3339), "reason", res.Output)
 	return true, until, reason
+}
+
+// nextHarness moves f past its active harness, which is out until the given
+// time, and returns the fallback to use, if one is left.
+func (l *Loop) nextHarness(s *session, f *failover, chain []HarnessChoice, until, now time.Time, reason string) (HarnessChoice, bool) {
+	return f.trip(chain, until, now, reason, l.harnessAvailable, func(choice HarnessChoice, err error) {
+		l.Log.Warn("fallback harness unavailable; skipping it", "issue", s.issue.ID, "harness", choice.String(), "error", err)
+	})
+}
+
+// outageHorizon is how long a harness that could not be started is passed
+// over. Probes look for a repair earlier; see HarnessLimits.
+const outageHorizon = 15 * time.Minute
+
+// startFailed handles an agent that could not be started. It keeps new tasks
+// off the harness and returns true when the run, or the stage, moved to a
+// fallback. Otherwise the attempt has failed. The parameters are those of
+// limitReached.
+func (w *worker) startFailed(s *session, f *failover, chain []HarnessChoice, cause error) bool {
+	l, now := w.loop, time.Now()
+	if l.SymphonyProfile || w.interrupted {
+		return false
+	}
+	until := now.Add(outageHorizon)
+	key := l.limitedHarness(s, f.Active)
+	if l.outages.report(key, until, now) {
+		l.Log.Warn("harness cannot start; new tasks will not start on it", "harness", key.choice.String(),
+			"host", hostName(key.host), "error", cause)
+	}
+	if len(chain) < 2 {
+		return false
+	}
+	from := f.Active.String()
+	l.learnLimits(s, f, chain, now)
+	next, ok := l.nextHarness(s, f, chain, until, now, cause.Error())
+	if ok {
+		l.Log.Warn("harness cannot start; failing over", "issue", s.issue.ID, "attempt", s.attempt,
+			"from", from, "to", next.String(), "error", cause)
+	}
+	return ok
+}
+
+// harnessStarted tells the loop that an agent of the harness just started.
+func (l *Loop) harnessStarted(s *session, active HarnessChoice) {
+	key := l.limitedHarness(s, active)
+	if l.outages.succeeded(key, time.Now()) {
+		l.Log.Info("harness starts again; resuming dispatch to it", "harness", key.choice.String(), "host", hostName(key.host))
+	}
 }

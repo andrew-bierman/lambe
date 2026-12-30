@@ -22,6 +22,8 @@ import (
 	acpdrv "github.com/andrew-bierman/lambe/internal/harness/acp"
 	"github.com/andrew-bierman/lambe/internal/harness/clistream"
 	"github.com/andrew-bierman/lambe/internal/logging"
+	"github.com/andrew-bierman/lambe/internal/proc"
+	"github.com/andrew-bierman/lambe/internal/remote"
 	"github.com/andrew-bierman/lambe/internal/symphony"
 	"github.com/andrew-bierman/lambe/internal/tracker"
 )
@@ -988,5 +990,33 @@ func TestDefaultWireWiresReviewBuilderAndResolver(t *testing.T) {
 	}
 	if got := resolver.DefaultHarness(tracker.Issue{}); got.Name != "pi" {
 		t.Errorf("DefaultHarness = %+v, want configured pi", got)
+	}
+}
+
+// Only a failure of the harness itself may send work to another one.
+func TestStartFailureBlamesTheHarness(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		err  error
+		want bool
+	}{
+		"login expired":     {errors.New("not logged in"), true},
+		"lost conversation": {clistream.ErrSessionUnavailable, false},
+		"lost host":         {fmt.Errorf("%w: timeout", remote.ErrUnreachable), false},
+		"unsaved process":   {fmt.Errorf("%w: disk full", proc.ErrBindingUnavailable), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, _ := newTestRunner(t, nil)
+			r.factory = func(symphony.TurnRequest) (harness.Driver, error) {
+				d := newFakeDriver()
+				d.startFn = func(*fakeDriver) error { return tc.err }
+				return d, nil
+			}
+			_, err := r.RunTurn(t.Context(), symphony.TurnRequest{SessionID: "i-1", Turn: 1, Prompt: "go"})
+			if !errors.Is(err, tc.err) || errors.Is(err, symphony.ErrHarnessStart) != tc.want {
+				t.Errorf("RunTurn = %v, want harness blamed: %t", err, tc.want)
+			}
+		})
 	}
 }

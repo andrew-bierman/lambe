@@ -3,7 +3,7 @@
 Override files change how Lambe runs tasks (harness, model, hooks, gates,
 environment, timeouts) without editing the shared `WORKFLOW.md` or restarting
 the daemon. `fallback_harness` lists the harnesses to try when a provider
-limit stops the current one.
+limit stops the current one or it cannot start.
 
 ## Where settings come from
 
@@ -242,7 +242,28 @@ limited harnesses that have a fallback, but are always claimed. Shared limits
 are not saved, so restarting the daemon clears them.
 
 The log lines are `harness limited; new tasks will not start on it`, `trying a
-limited harness with one task` and `harness works again; resuming dispatch to
+limited or failing harness with one task` and `harness works again; resuming dispatch to
+it`.
+
+### Harnesses that cannot start
+
+An agent that fails before it receives the prompt says nothing about the task:
+its program is missing or broken, or its login has expired. Lambe treats the
+harness as out for 15 minutes:
+
+- The run switches to the next harness in its chain, as it does for a limit,
+  without using up an attempt. When none is left the attempt fails and is
+  retried with the usual backoff.
+- New tasks of the same store skip the harness, or stay unclaimed in the queue
+  when they have no other. One task tries it after 1 minute, then after 2, 4 and
+  8. The first agent that starts opens it to all tasks again.
+
+Other stores are not affected, because a project's own agent settings can be the
+cause. A lost worker host is handled by [moving the run](MULTI-MACHINE.md), not
+by failover.
+
+The log lines are `harness cannot start; failing over`, `harness cannot start;
+new tasks will not start on it` and `harness starts again; resuming dispatch to
 it`.
 
 ### What failover logs
@@ -255,10 +276,11 @@ in `failover.history`.
 
 ### Limits of failover
 
-- The `codex` and `acp` drivers never report a provider limit, so failover
-  cannot start from them. They can be fallbacks. Use `codex-app-server` for a
+- The `codex` and `acp` drivers never report a provider limit, so only a failure
+  to start makes them fail over. They can be fallbacks. Use `codex-app-server` for a
   Codex harness that can fail over.
-- Only a reported limit triggers failover. A CLI that waits silently for its
+- Only a reported limit or a failure to start triggers failover. An agent that
+  fails after it received the prompt uses up the attempt. A CLI that waits silently for its
   quota is stopped by the silence watchdog, which counts as a failed attempt.
 - `--symphony` does not use overrides or failover. It ignores the files and
   rejects the flags.
