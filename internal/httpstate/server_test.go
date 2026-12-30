@@ -766,7 +766,11 @@ func TestCanonicalPathFastPathMatchesPathClean(t *testing.T) {
 		{"/api//v1/state", false},
 		{"/api/v1/.", false},
 		{"/api/v1/..", false},
-		{"/api/v1/.hidden", false},
+		{"/api/v1/./state", false},
+		{"/api/v1/../state", false},
+		{"/api/v1/.hidden", true},
+		{"/api/v1/..hidden", true},
+		{"/api/v1/.../state", true},
 		{"", false},
 		{"api/v1/state", false},
 	}

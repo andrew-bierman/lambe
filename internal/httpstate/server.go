@@ -362,8 +362,8 @@ func New(source StateSource, ln net.Listener) *Server {
 func (s *Server) SetMCPHandler(h http.Handler) { s.mcpHandler = h }
 
 // isCanonicalPath reports whether sent is already in path.Clean form without
-// allocating. Any path with "//", "/.", a trailing slash (other than "/"), or
-// no leading slash falls back to path.Clean.
+// allocating. Any path with "//", a "." or ".." segment, a trailing slash
+// (other than "/"), or no leading slash falls back to path.Clean.
 func isCanonicalPath(sent string) bool {
 	if len(sent) == 0 || sent[0] != '/' {
 		return false
@@ -375,8 +375,17 @@ func isCanonicalPath(sent string) bool {
 		return false
 	}
 	for i := 0; i < len(sent)-1; i++ {
-		if sent[i] == '/' && (sent[i+1] == '/' || sent[i+1] == '.') {
+		if sent[i] != '/' {
+			continue
+		}
+		switch sent[i+1] {
+		case '/':
 			return false
+		case '.':
+			rest := sent[i+2:]
+			if rest == "" || rest[0] == '/' || (rest[0] == '.' && (len(rest) == 1 || rest[1] == '/')) {
+				return false
+			}
 		}
 	}
 	return true
