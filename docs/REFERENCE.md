@@ -182,6 +182,22 @@ checkpoint at claim time. Edits apply to new runs. When `gate_dir` is omitted,
 the workflow uses the primary tracker's formula directory. The default workflow
 works the same way.
 
+## Operator actions
+
+`lambe act` adds, retries or stops one task through the running daemon, which
+needs `stateapi.enable`. It previews unless `--apply` and `--idempotency-key`
+are given:
+
+```sh
+lambe act stop ISSUE_ID --reason 'wrong branch'
+lambe act stop ISSUE_ID --apply --idempotency-key stop-1
+lambe act retry ISSUE_ID --host mini --apply --idempotency-key retry-1 --json
+```
+
+`--host` runs the same command on a configured host over SSH or Rex. See
+`lambe help act`, and [the state API](api/state-api.md#post-apiv1actions) for
+eligibility, errors and the audit log.
+
 ## Multi-stage workflows
 
 A `WORKFLOW.md` can split an issue into stages that depend on each other. Each

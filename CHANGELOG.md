@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `lambe act add|retry|stop` runs those actions from the command line, on this machine or with `--host` on another over SSH or Rex. See [Operator actions](docs/REFERENCE.md#operator-actions).
 - `POST /api/v1/actions` adds, retries or stops one task (`abacus.action.v1`), with a preview, an idempotency key and an `actions.jsonl` audit log. See [the state API](docs/api/state-api.md#post-apiv1actions).
 - Multi-stage workflows: `stages` (or `dag`) in `WORKFLOW.md` splits an issue into a dependency graph of agents, each with its own prompt, harness and gates. Stages can run in parallel, read upstream output in their prompts, and keep completed work across retries and restarts. `lambe doctor` validates the graph, and now also checks the files of named workflows. See [Multi-stage workflows](docs/REFERENCE.md#multi-stage-workflows).
 - Untracked local overlays: `config.local.yaml` beside the config file layers over it (defaults < config file < local file < `LAMBE_*` environment), and `WORKFLOW.local.md` beside a `WORKFLOW.md` merges its front matter over the tracked workflow, so harness, model, gates and hooks can be changed per checkout without editing tracked files. Both must be private regular files; `--symphony` ignores `WORKFLOW.local.md`. See the [configuration reference](docs/reference/config.md) and [WORKFLOW.local.md](docs/OVERRIDES.md#workflowlocalmd).

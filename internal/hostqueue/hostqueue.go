@@ -10,7 +10,6 @@ package hostqueue
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,10 +30,6 @@ const DefaultTimeout = 10 * time.Second
 const (
 	// maxConcurrent caps the client processes running at once.
 	maxConcurrent = 16
-	// abandonGrace is how long a query may overrun its deadline. The Rex
-	// transport uses it to end its remote session, which can otherwise take
-	// far longer than the query's own timeout.
-	abandonGrace = 2 * time.Second
 	// maxDetailRunes bounds remote text quoted in an error.
 	maxDetailRunes = 300
 )
@@ -160,35 +155,14 @@ func failure(kind ErrorKind, format string, args ...any) *hostError {
 	return &hostError{kind: kind, message: fmt.Sprintf(format, args...)}
 }
 
-// loginScript re-runs $1 under a login shell, where the user's PATH is set.
-// The query's own streams travel as descriptors 3 and 4, so nothing a profile
-// prints, or leaves running in the background, can reach them.
-const loginScript = `s=$1; shift
-exec sh -lc "$s" lambe "$@" 3>&1 4>&2 >/dev/null 2>&1`
-
-// queryScript runs its arguments after $1 from the home directory, expanding
-// a leading "~/" in each. It first writes the marker $1 to both streams:
-// anything before it came from the account's shell startup files, which run
-// before loginScript can redirect them.
-const queryScript = `m=$1; shift
-cd "$HOME" || exit 1
-for a do
-  shift
-  case $a in "~/"*) a=$HOME/${a#"~/"};; "~") a=$HOME;; esac
-  set -- "$@" "$a"
-done
-exec >&3 2>&4 3>&- 4>&-
-echo "$m"; echo "$m" >&2
-exec "$@"`
-
-// command builds the query for host. It never passes a host-selecting flag,
+// query builds the program run on host. It never passes a host-selecting flag,
 // so a queried host cannot query others in turn.
-func command(host config.Host, marker string) remote.Command {
-	args := []string{queryScript, marker, host.Lambe, "global", "--json"}
+func query(host config.Host) []string {
+	args := []string{host.Lambe, "global", "--json"}
 	for _, dir := range host.StateDirs {
 		args = append(args, "--state-dir", dir)
 	}
-	return remote.Command{Script: loginScript, Args: args}
+	return args
 }
 
 func (c Client) queryHost(ctx context.Context, host config.Host) ([]Queue, *hostError) {
@@ -200,38 +174,17 @@ func (c Client) queryHost(ctx context.Context, host config.Host) ([]Queue, *host
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout)
 	defer cancel()
-	marker := "lambe-query-" + rand.Text()
-	type outcome struct {
-		res remote.Result
-		err error
+	res, err := remote.RunLogin(ctx, transport, query(host))
+	if err != nil {
+		return nil, c.transportError(host, err)
 	}
-	done := make(chan outcome, 1)
-	go func() {
-		res, err := transport.Run(ctx, command(host, marker))
-		done <- outcome{res, err}
-	}()
-	var out outcome
-	select {
-	case out = <-done:
-	case <-ctx.Done():
-		select {
-		case out = <-done:
-		case <-time.After(abandonGrace):
-			out.err = ctx.Err()
-		}
+	if res.ExitCode != 0 {
+		return nil, exitError(host, res.ExitCode, res.Started, res.Stderr)
 	}
-	if out.err != nil {
-		return nil, c.transportError(host, out.err)
-	}
-	stdout, started := afterMarker(out.res.Stdout, marker)
-	stderr, _ := afterMarker(out.res.Stderr, marker)
-	if out.res.ExitCode != 0 {
-		return nil, exitError(host, out.res.ExitCode, started, stderr)
-	}
-	if !started {
+	if !res.Started {
 		return nil, failure(KindFailed, "the host's login shell ended before lambe started; check its shell profile")
 	}
-	queues, err := decode(stdout)
+	queues, err := decode(res.Stdout)
 	if err != nil {
 		return nil, failure(KindIncompatible, "unreadable output from the host's lambe; compare lambe versions: %s", bounded(err.Error()))
 	}
@@ -277,15 +230,6 @@ func exitError(host config.Host, code int, started bool, stderr []byte) *hostErr
 	default:
 		return failure(KindFailed, "lambe global failed on the host (exit %d): %s", code, detail)
 	}
-}
-
-// afterMarker returns what follows the marker line, or all of data and false
-// when the marker is absent.
-func afterMarker(data []byte, marker string) ([]byte, bool) {
-	if _, rest, ok := bytes.Cut(data, []byte(marker+"\n")); ok {
-		return rest, true
-	}
-	return data, false
 }
 
 // decode reads the first JSON value of data as a list of queues. Fields it

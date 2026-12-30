@@ -41,6 +41,11 @@ const (
 	CodeDaemonUnavailable   = "daemon_unavailable"
 	CodeTrackerUnavailable  = "tracker_unavailable"
 	CodeUnknownOutcome      = "unknown_outcome"
+	// The CLI adds these for another host.
+	CodeHostOffline  = "host_offline"
+	CodeHostTimeout  = "host_timeout"
+	CodeLambeMissing = "lambe_missing"
+	CodeIncompatible = "incompatible"
 )
 
 // Bounds on the free text of an action.
