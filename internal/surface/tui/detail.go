@@ -11,8 +11,66 @@ import (
 	"github.com/andrew-bierman/lambe/internal/daemon"
 )
 
+// detailCacheKey identifies the exact rendered content of the detail viewport
+// so snapshot ticks that touch other runs skip wrapping and SetContent.
+type detailCacheKey struct {
+	valid          bool
+	hasRun         bool
+	snapshotOnly   bool
+	alive          bool
+	width          int
+	pins           int
+	showHistory    bool
+	historyRev     uint64
+	historyLen     int
+	historyClockAt int64
+	sessionThread  string
+	sessionDetails string
+	sessionErr     string
+	run            daemon.LiveRun
+}
+
 func (m *Model) refreshDetail(follow bool) {
 	run, ok := m.selectedRun()
+	key := detailCacheKey{
+		valid:        true,
+		hasRun:       ok,
+		snapshotOnly: m.snapshotOnly,
+		alive:        m.alive,
+		width:        m.detail.Width,
+		pins:         m.pins,
+		showHistory:  m.showHistory,
+	}
+	var historyGroup []daemon.LiveRun
+	if ok {
+		key.run = run
+		if m.showHistory {
+			m.ensureHistoryCache()
+			if g := m.historyByIssue[run.IssueID]; len(g) > 1 {
+				historyGroup = g
+				key.historyRev = m.historyRev
+				key.historyLen = len(g)
+				key.historyClockAt = m.clock().Unix()
+			}
+		}
+		if run.Thread != "" && run.Thread == m.agentSession.thread {
+			key.sessionThread = m.agentSession.thread
+			key.sessionDetails = m.agentSession.details
+			if m.agentSession.err != nil {
+				key.sessionErr = m.agentSession.err.Error()
+			}
+		}
+	}
+	if m.detailKey == key {
+		if follow {
+			m.detail.GotoBottom()
+		} else {
+			m.detail.SetYOffset(m.detail.YOffset)
+		}
+		return
+	}
+	m.detailKey = key
+
 	if !ok {
 		text := "Agent output appears here when a run starts."
 		if m.snapshotOnly {
@@ -22,12 +80,8 @@ func (m *Model) refreshDetail(follow bool) {
 		return
 	}
 	content := detailBody(run, m.alive, m.detail.Width, m.pins)
-	if m.showHistory {
-		for _, g := range m.historyGroups() {
-			if g[0].IssueID == run.IssueID && len(g) > 1 {
-				content = attemptList(g, m.clock(), m.detail.Width) + "\n\n" + content
-			}
-		}
+	if len(historyGroup) > 1 {
+		content = attemptList(historyGroup, m.clock(), m.detail.Width) + "\n\n" + content
 	}
 	if run.Thread != "" && run.Thread == m.agentSession.thread {
 		info := m.agentSession.details
@@ -96,6 +150,12 @@ func detailBody(run daemon.LiveRun, live bool, width, pins int) string {
 	}
 
 	var right []detailField
+	if run.Host != "" {
+		right = append(right, detailField{"Host:", oneLine(run.Host)})
+	}
+	if run.Stage != "" {
+		right = append(right, detailField{"Stage:", oneLine(run.Stage)})
+	}
 	if run.Workspace != "" {
 		right = append(right, detailField{"Workspace:", oneLine(run.Workspace)})
 	}
@@ -171,15 +231,26 @@ func sectionRule(label string, width int) string {
 }
 
 func formatTranscript(tail string) string {
-	text := strings.Trim(cleanTaskText(strings.ReplaceAll(tail, "\t", "    ")), "\n")
+	raw := tail
+	if strings.Contains(raw, "\t") {
+		raw = strings.ReplaceAll(raw, "\t", "    ")
+	}
+	text := strings.Trim(cleanTaskText(raw), "\n")
 	if strings.TrimSpace(text) == "" {
 		return dimStyle.Render("Waiting for agent output.")
 	}
-	var lines []string
+	var b strings.Builder
+	b.Grow(len(text))
 	previousStart := ""
-	for _, line := range strings.Split(text, "\n") {
+	wrote := false
+	for rem := text; ; {
+		line, rest, hasNL := strings.Cut(rem, "\n")
 		if strings.HasPrefix(line, "tool started: ") {
 			if line == previousStart {
+				if !hasNL {
+					break
+				}
+				rem = rest
 				continue
 			}
 			previousStart = line
@@ -195,7 +266,15 @@ func formatTranscript(tail string) string {
 				}
 			}
 		}
-		lines = append(lines, line)
+		if wrote {
+			b.WriteByte('\n')
+		}
+		b.WriteString(line)
+		wrote = true
+		if !hasNL {
+			break
+		}
+		rem = rest
 	}
-	return strings.Join(lines, "\n")
+	return b.String()
 }
