@@ -752,3 +752,25 @@ func TestStallAndIdentityFieldsAreAdditive(t *testing.T) {
 		t.Errorf("issue extras = %+v", issue)
 	}
 }
+
+
+func TestServerLoggerHandlerAndCleanShutdown(t *testing.T) {
+	srv := New(&fakeSource{}, mustListen(t))
+	srv.SetLogger(func(string, ...any) {})
+	if srv.Handler() == nil {
+		t.Fatal("Handler() returned nil")
+	}
+	done := make(chan error, 1)
+	go func() { done <- srv.Start() }()
+
+	var got SnapshotResponse
+	if err := getJSON(t, "http://"+srv.Addr().String()+"/api/v1/state", &got); err != nil {
+		t.Fatalf("GET state: %v", err)
+	}
+	if err := srv.Shutdown(t.Context()); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("Start returned error after clean Shutdown: %v", err)
+	}
+}

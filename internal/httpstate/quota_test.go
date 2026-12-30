@@ -140,3 +140,64 @@ func TestQuotaRouteUnavailableAndEmptySlices(t *testing.T) {
 		t.Fatalf("nil slices did not encode as []: %s", raw)
 	}
 }
+
+
+func TestQuotaSourceErrorHeadAndQueryVariants(t *testing.T) {
+	src := &fakeQuotaSource{
+		fakeSource: &fakeSource{identity: Daemon{PID: 1}},
+		summary:    QuotaSummary{Cswap: CswapQuotaDTO{Accounts: []CswapAccountDTO{}}},
+	}
+	srv := New(src, mustListen(t))
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+	go func() { _ = srv.Start() }()
+	base := "http://" + srv.Addr().String()
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	for _, tc := range []struct {
+		query string
+		want  bool
+	}{
+		{"", false},
+		{"?spend=0", false},
+		{"?spend=true", true},
+		{"?spend=yes", true},
+	} {
+		var got QuotaResponse
+		if err := getJSON(t, base+"/api/v1/quota"+tc.query, &got); err != nil {
+			t.Fatalf("GET /api/v1/quota%s: %v", tc.query, err)
+		}
+		if src.lastReq.IncludeSpend != tc.want {
+			t.Errorf("query %q IncludeSpend = %v, want %v", tc.query, src.lastReq.IncludeSpend, tc.want)
+		}
+	}
+
+	headReq, err := http.NewRequestWithContext(t.Context(), http.MethodHead, base+"/api/v1/quota", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	headResp, err := client.Do(headReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = headResp.Body.Close()
+	if headResp.StatusCode != http.StatusOK {
+		t.Fatalf("HEAD /api/v1/quota = %d, want 200", headResp.StatusCode)
+	}
+
+	src.err = context.DeadlineExceeded
+	getReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/api/v1/quota", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	errResp, err := client.Do(getReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = errResp.Body.Close() }()
+	if errResp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("quota error status = %d, want 503", errResp.StatusCode)
+	}
+	if got := decodeEnvelope(t, errResp); got.Error != "quota_unavailable" {
+		t.Fatalf("quota error envelope = %+v", got)
+	}
+}
