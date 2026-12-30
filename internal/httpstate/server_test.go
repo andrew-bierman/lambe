@@ -752,3 +752,36 @@ func TestStallAndIdentityFieldsAreAdditive(t *testing.T) {
 		t.Errorf("issue extras = %+v", issue)
 	}
 }
+
+func TestCanonicalPathFastPathMatchesPathClean(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		raw      string
+		wantFast bool
+	}{
+		{"/", true},
+		{"/api/v1/state", true},
+		{"/api/v1/PROJ-1.2", true},
+		{"/api/v1/state/", false},
+		{"/api//v1/state", false},
+		{"/api/v1/.", false},
+		{"/api/v1/..", false},
+		{"/api/v1/.hidden", false},
+		{"", false},
+		{"api/v1/state", false},
+	}
+	for _, tc := range cases {
+		if got := isCanonicalPath(tc.raw); got != tc.wantFast {
+			t.Errorf("isCanonicalPath(%q) = %v, want %v", tc.raw, got, tc.wantFast)
+		}
+	}
+	if got := allowedMethods("/api/v1/refresh"); got != http.MethodPost {
+		t.Errorf("allowedMethods(refresh) = %q, want POST", got)
+	}
+	if got := allowedMethods("/api/v1/claims/release"); got != http.MethodPost {
+		t.Errorf("allowedMethods(claims/release) = %q, want POST", got)
+	}
+	if got := allowedMethods("/api/v1/claims%2Frelease"); got != allowGetHead {
+		t.Errorf("allowedMethods(escaped slash) = %q, want %q", got, allowGetHead)
+	}
+}
