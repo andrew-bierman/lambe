@@ -138,6 +138,13 @@ func TestStageOrderIsTopologicalAndKeepsDeclarationOrder(t *testing.T) {
 			{ID: "lint", DependsOn: []string{"plan"}},
 			{ID: "plan"},
 		}, []string{"plan", "test", "lint", "ship"}},
+		"multi-layer declaration priority": {[]Stage{
+			{ID: "s5", DependsOn: []string{"s3", "s4"}},
+			{ID: "s2", DependsOn: []string{"s1"}},
+			{ID: "s4", DependsOn: []string{"s2"}},
+			{ID: "s3", DependsOn: []string{"s1"}},
+			{ID: "s1"},
+		}, []string{"s1", "s2", "s4", "s3", "s5"}},
 	} {
 		got, err := StageOrder(tc.stages)
 		if err != nil || !slices.Equal(got, tc.want) {

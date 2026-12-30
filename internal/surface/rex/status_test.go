@@ -223,3 +223,30 @@ func TestRecordIDKeepsDistinctRunsApart(t *testing.T) {
 		t.Errorf("recordID(\"\") = %q, want empty", got)
 	}
 }
+
+func TestCapTextUTF8Boundaries(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		in    string
+		limit int
+		want  string
+	}{
+		{"fits", "hello", 5, "hello"},
+		{"zero limit", "hello", 0, ""},
+		{"mid 2-byte rune", "aé", 2, "a"},
+		{"exact 2-byte rune", "aé", 3, "aé"},
+		{"mid 3-byte rune", "a€b", 3, "a"},
+		{"mid 4-byte emoji", "🦖🦖", 5, "🦖"},
+		{"trailing invalid continuation bytes", "a\x80\x80\x80", 2, "a\x80"},
+		{"3-byte rune plus continuation cut", "€\x80", 2, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := capText(tc.in, tc.limit); got != tc.want {
+				t.Fatalf("capText(%q, %d) = %q, want %q", tc.in, tc.limit, got, tc.want)
+			}
+		})
+	}
+}
