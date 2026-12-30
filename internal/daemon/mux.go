@@ -64,6 +64,7 @@ type Mux struct {
 	log     *slog.Logger
 	stores  []*muxStore
 	budget  *workerBudget
+	limits  symphony.HarnessLimits // stores run agents on the same accounts
 	view    *muxView
 	api     *muxAPI
 	surface *rex.Adapter
