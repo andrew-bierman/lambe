@@ -172,6 +172,26 @@ func TestProviderLimitDefersWithTheRelevantReset(t *testing.T) {
 	}
 }
 
+func TestProviderOutage(t *testing.T) {
+	t.Parallel()
+	for code, want := range map[string]harness.OutcomeKind{
+		`"serverOverloaded"`:    harness.OutcomeProviderDown,
+		`"internalServerError"`: harness.OutcomeProviderDown,
+		`{"responseTooManyFailedAttempts":{"httpStatusCode":503}}`:  harness.OutcomeProviderDown,
+		`{"httpConnectionFailed":{"httpStatusCode":null}}`:          harness.OutcomeProviderDown,
+		`{"responseStreamConnectionFailed":{"httpStatusCode":401}}`: harness.OutcomeFailed,
+		`"badRequest"`: harness.OutcomeFailed,
+	} {
+		t.Run(code, func(t *testing.T) {
+			t.Parallel()
+			out, _ := fakeDriver(t, fakeOptions(t, "error-info:"+code)).Run(t.Context(), "do the work")
+			if out.Kind != want || out.AttemptConsumed != (want == harness.OutcomeFailed) || !out.Retryable {
+				t.Fatalf("outcome = %+v, want %v", out, want)
+			}
+		})
+	}
+}
+
 func TestFailedTurns(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -559,6 +579,9 @@ func protocolChild(mode string) error {
 				return errors.New("input request missing rejection")
 			}
 			continue
+		}
+		if code, ok := strings.CutPrefix(mode, "error-info:"); ok {
+			return send(nil, "turn/completed", fmt.Sprintf(`{"threadId":%q,"turn":{"id":%q,"status":"failed","error":{"message":"model request failed","codexErrorInfo":%s}}}`, threadID, turnID, code))
 		}
 		if strings.HasSuffix(mode, "-limit") {
 			code := `"usageLimitExceeded"`

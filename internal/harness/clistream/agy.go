@@ -160,5 +160,6 @@ func (a *agy) result(f agyFrame, now time.Time) update {
 	}
 	res.err = fmt.Errorf("agy turn failed: %s", detail)
 	res.limit = classifyText(detail, now)
+	res.outage = res.limit == nil && harness.IsOutageText(detail)
 	return up
 }

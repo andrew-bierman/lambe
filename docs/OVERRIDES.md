@@ -218,6 +218,12 @@ A task stays on the harness it switched to for the rest of the attempt. A new
 attempt, or a task waking from that deferral, picks from the start of the chain,
 so it returns to the primary once its limit has passed.
 
+A provider outage switches harness in the same way: a server error (HTTP 500,
+502 to 504 or 520 to 529), or no connection to the provider, that the agent gave
+up on. Without a usable fallback the task is deferred for 1 minute, then 2, 4, 8
+and 15. After 10 outages in a row without a successful turn, further ones use up
+attempts, in case the task's own request causes the error.
+
 Limits are tracked per harness and model: two models on one harness are
 separate entries. A fallback that repeats the primary harness without a model
 is ignored.
@@ -241,9 +247,13 @@ settings, because they may use other accounts. Multi-stage workflows skip
 limited harnesses that have a fallback, but are always claimed. Shared limits
 are not saved, so restarting the daemon clears them.
 
-The log lines are `harness limited; new tasks will not start on it`, `trying a
+The log lines are `harness limited; new tasks will not start on it`, `provider
+down; new tasks will not start on it`, `trying a
 limited or failing harness with one task` and `harness works again; resuming dispatch to
 it`.
+
+A provider outage is shared in the same way. The harness is closed to new tasks
+for 15 minutes, with the same early tries by one task.
 
 ### Harnesses that cannot start
 
@@ -268,7 +278,8 @@ it`.
 
 ### What failover logs
 
-The log lines of a switch are `harness limit reached; failing over` (with `from`, `to` and
+The log lines of a switch are `harness limit reached; failing over` or `provider
+down; failing over` (with `from`, `to` and
 `limited_until`), `fallback harness unavailable; skipping it` and `every harness
 in the fallback chain is limited; deferring`. The task's session
 checkpoint, under `sessions/` in the state directory, keeps the last 20 switches
@@ -276,10 +287,9 @@ in `failover.history`.
 
 ### Limits of failover
 
-- The `codex` and `acp` drivers never report a provider limit, so only a failure
-  to start makes them fail over. They can be fallbacks. Use `codex-app-server` for a
-  Codex harness that can fail over.
-- Only a reported limit or a failure to start triggers failover. An agent that
+- The `codex` and `acp` drivers recognize limits and outages only by the text of
+  the agent's error. `codex-app-server` reports them as structured codes.
+- Only a reported limit, a provider outage or a failure to start triggers failover. An agent that
   fails after it received the prompt uses up the attempt. A CLI that waits silently for its
   quota is stopped by the silence watchdog, which counts as a failed attempt.
 - `--symphony` does not use overrides or failover. It ignores the files and

@@ -460,16 +460,16 @@ func (p *stagePass) prompt(ctx context.Context, stage Stage, log *slog.Logger) (
 			next = paused
 		case errors.Is(err, ErrHarnessStart) && p.w.startFailed(s, &choice, chain, err):
 			rewind = true
-		case res.Exit == TurnDeferred:
+		case l.defers(&choice, res):
 			switched, until, reason := p.w.limitReached(s, &choice, chain, res)
 			rewind = switched
 			if !switched {
 				next = stageResult{exit: stageExitDeferred, until: until, reason: reason}
 			}
 		case err != nil || res.Exit != TurnSuccess:
-			next = stageResult{exit: stageExitFailed, reason: turnFailure(res.Exit, err), lost: lost}
+			next = stageResult{exit: stageExitFailed, reason: turnFailure(res, err), lost: lost}
 		default:
-			choice.Tried = nil
+			choice.succeeded()
 			l.harnessWorked(s, choice.Active, begun)
 		}
 		settled := next.exit == stageExitDone && res.Exit == TurnSuccess && res.Settled

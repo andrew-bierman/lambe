@@ -128,6 +128,9 @@ type TurnResult struct {
 	// WakeAt is the earliest re-dispatch time for TurnDeferred turns;
 	// zero substitutes DefaultDeferHorizon.
 	WakeAt time.Time
+	// Outage marks a TurnDeferred turn that ended because the provider was
+	// down or unreachable. Nobody knows when it recovers, so WakeAt is ignored.
+	Outage bool
 }
 
 // GateEvaluator judges a settled turn. Green is the only path to done.
@@ -1557,7 +1560,7 @@ func (w *worker) runTurn(ctx, daemonCtx context.Context, s *session, spaces Work
 		return replay()
 	}
 
-	if res.Exit == TurnDeferred {
+	if l.defers(&s.failover, res) {
 		switched, until, reason := w.limitReached(s, &s.failover, wf.harnessChain(), res)
 		if switched {
 			return replay()
@@ -1568,11 +1571,11 @@ func (w *worker) runTurn(ctx, daemonCtx context.Context, s *session, spaces Work
 
 	if err != nil || res.Exit != TurnSuccess {
 		log.Info("turn failed, scheduling failure retry", "turn", s.turn, "error", err)
-		w.fail(s, turnFailure(res.Exit, err))
+		w.fail(s, turnFailure(res, err))
 		return true
 	}
 
-	s.failover.Tried = nil
+	s.failover.succeeded()
 	l.harnessWorked(s, s.failover.Active, begun)
 
 	if res.Settled && !l.SymphonyProfile {
@@ -1709,14 +1712,16 @@ func (w *worker) fail(s *session, reason string) {
 }
 
 // turnFailure describes an unsuccessful turn for its retry entry.
-func turnFailure(exit TurnExit, err error) string {
+func turnFailure(res TurnResult, err error) string {
 	switch {
 	case err != nil:
 		return "turn failed: " + err.Error()
-	case exit == TurnTimeout:
+	case res.Exit == TurnTimeout:
 		return "turn timed out"
-	case exit == TurnCanceled:
+	case res.Exit == TurnCanceled:
 		return "turn canceled"
+	case res.Exit == TurnDeferred:
+		return "provider down: " + res.Output
 	default:
 		return "turn failed"
 	}

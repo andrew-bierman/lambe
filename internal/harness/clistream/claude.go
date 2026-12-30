@@ -402,7 +402,9 @@ func (c *claude) result(f claudeFrame, now time.Time) update {
 			l.wakeAt = cmp.Or(c.standingReset(now), resetFromText(detail, now))
 		}
 		res.limit = l
+		return up
 	}
+	res.outage = harness.IsOutageStatus(f.APIErrorStatus) || (f.APIErrorStatus == 0 && (category == "server_error" || harness.IsOutageText(detail)))
 	return up
 }
 

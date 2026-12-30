@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -304,4 +305,29 @@ func FuzzDecode(f *testing.F) {
 			}
 		}
 	})
+}
+
+// TestOutages checks that only failures on the provider's side count as one.
+func TestOutages(t *testing.T) {
+	const claudeError = `{"type":"result","subtype":"success","is_error":true,"api_error_status":%s,"result":%q}`
+	for _, tt := range []struct {
+		name     string
+		protocol Protocol
+		frame    string
+		want     bool
+	}{
+		{"claude 500", ProtocolClaude, fmt.Sprintf(claudeError, "500", "API Error: 500 Internal server error"), true},
+		{"claude unreachable", ProtocolClaude, fmt.Sprintf(claudeError, "null", "API Error: Connection error."), true},
+		{"claude bad request", ProtocolClaude, fmt.Sprintf(claudeError, "400", "API Error: 400 mentions 503 Service Unavailable"), false},
+		{"claude limit", ProtocolClaude, fmt.Sprintf(claudeError, "429", "API Error: 429"), false},
+		{"agy 503", ProtocolAgy, `{"event":"result","result":{"status":"ERROR","error":"503 Service Unavailable"}}`, true},
+		{"agy other", ProtocolAgy, `{"event":"result","result":{"status":"ERROR","error":"tool crashed"}}`, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			res := lastResult(t, decodeAll(t, tt.protocol, []byte(tt.frame)))
+			if res.err == nil || res.outage != tt.want {
+				t.Fatalf("outage = %t, want %t (%v)", res.outage, tt.want, res.err)
+			}
+		})
+	}
 }

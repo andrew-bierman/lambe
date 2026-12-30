@@ -244,6 +244,8 @@ func (a *fakeAgent) Prompt(ctx context.Context, p acpsdk.PromptRequest) (acpsdk.
 		return acpsdk.PromptResponse{}, acpsdk.NewInternalError(map[string]string{"cause": "boom"})
 	case "rate-limit":
 		return acpsdk.PromptResponse{}, acpsdk.NewInternalError(map[string]string{"error": "HTTP 429 rate_limit_exceeded: too many requests"})
+	case "outage":
+		return acpsdk.PromptResponse{}, acpsdk.NewInternalError(map[string]string{"error": "503 Service Unavailable"})
 	case "rate-limit-reset":
 		return acpsdk.PromptResponse{}, acpsdk.NewInternalError(map[string]string{"error": "insufficient_quota: retry after 45s"})
 	case "permission":

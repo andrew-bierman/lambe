@@ -818,6 +818,16 @@ func TestPromptLimitSuspected(t *testing.T) {
 	}
 }
 
+func TestPromptProviderDown(t *testing.T) {
+	drv, _ := newDriver(t, "outage", nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	out, err := drv.Run(ctx, "meet an outage")
+	if err != nil || out.Kind != harness.OutcomeProviderDown || !out.Retryable || out.AttemptConsumed || out.Err == nil {
+		t.Fatalf("outcome = %+v, %v; want a retryable outage without AttemptConsumed", out, err)
+	}
+}
+
 // TestRunAfterCancelledRunStartsFreshAgent pins that a Run issued right after
 // a cancelled one never reuses the agent whose kill ladder was just claimed:
 // the dying process would consume the new run's attempt.
