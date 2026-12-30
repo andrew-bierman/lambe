@@ -95,6 +95,7 @@ type GitHubProject struct {
 	mu                   sync.Mutex
 	meta                 projectMeta
 	writeGen             uint64
+	pace                 readPace
 }
 
 type projectMeta struct {
@@ -202,6 +203,7 @@ func NewGitHubProject(cfg GitHubProjectConfig) (*GitHubProject, error) {
 		statusInReviewNorm:   normalizeGitHubStatus(cfg.StatusInReview),
 		statusNeedsHumanNorm: normalizeGitHubStatus(cfg.StatusNeedsHuman),
 		statusDoneNorm:       normalizeGitHubStatus(cfg.StatusDone),
+		pace:                 readPace{now: time.Now, targetFrom: ghPageSize + 1},
 	}, nil
 }
 
@@ -412,32 +414,64 @@ const ghProjectQuery = `query($owner: String!, $number: Int!, $statusField: Stri
   }
 }`
 
-func (p *GitHubProject) invalidateSnapshotLocked() {
+// invalidateItemLocked records a write to one board item: open snapshots are
+// dropped, and the reusable board must read that item again.
+func (p *GitHubProject) invalidateItemLocked(nodeID string) {
+	if nodeID == "" {
+		p.invalidateBoardLocked()
+		return
+	}
 	p.writeGen++
+	if p.pace.board != nil {
+		if p.pace.stale == nil {
+			p.pace.stale = map[string]bool{}
+		}
+		p.pace.stale[nodeID] = true
+	}
+}
+
+// invalidateBoardLocked records a write that may change which items the board
+// holds.
+func (p *GitHubProject) invalidateBoardLocked() {
+	p.writeGen++
+	p.pace.drop()
 }
 
 func (p *GitHubProject) readItemsFreshLocked(ctx context.Context) ([]projectItem, error) {
+	started := p.pace.now()
 	items, meta, err := p.readGraphQL(ctx)
 	if err == nil {
-		p.meta = meta
-		if snap := snapshotFromContext(ctx); snap != nil {
-			snap.set(p, p.writeGen, items, meta)
-		}
+		p.boardLandedLocked(ctx, started, items, meta)
 		return items, nil
+	}
+	if isRateLimit(err) {
+		// The item-list fallback draws on the same exhausted quota.
+		p.pace.refused()
+		return nil, fmt.Errorf("github project read failed: %w: %w", ErrRateLimited, err)
 	}
 	gqlErr := err
 	items, meta, fallbackErr := p.readItemListFallback(ctx)
 	if fallbackErr == nil {
-		p.meta = meta
-		if snap := snapshotFromContext(ctx); snap != nil {
-			snap.set(p, p.writeGen, items, meta)
-		}
+		p.boardLandedLocked(ctx, started, items, meta)
 		return items, nil
+	}
+	if isRateLimit(fallbackErr) {
+		p.pace.refused()
+		fallbackErr = fmt.Errorf("%w: %w", ErrRateLimited, fallbackErr)
 	}
 	return nil, fmt.Errorf("github project read failed: %w", errors.Join(
 		fmt.Errorf("graphql: %w", gqlErr),
 		fmt.Errorf("item-list: %w", fallbackErr),
 	))
+}
+
+// boardLandedLocked keeps a completed read for the snapshot in ctx and, when it
+// was slow, for later polls. Callers may modify items, so both get a copy.
+func (p *GitHubProject) boardLandedLocked(ctx context.Context, started time.Time, items []projectItem, meta projectMeta) {
+	p.meta = meta
+	entry := newSnapshotEntry(p, p.writeGen, items, meta)
+	p.pace.landed(started, entry)
+	snapshotFromContext(ctx).set(p, entry)
 }
 
 func (p *GitHubProject) readItemsCachedLocked(ctx context.Context) ([]projectItem, error) {
@@ -456,6 +490,13 @@ func (p *GitHubProject) findItemCachedLocked(ctx context.Context, id string) (*p
 			p.meta = entry.meta
 			return entry.findItem(id), nil
 		}
+	}
+	found, ok, err := p.readKnownLocked(ctx, []string{id})
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		return p.findItem(found, id), nil
 	}
 	items, err := p.readItemsFreshLocked(ctx)
 	if err != nil {

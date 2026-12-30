@@ -41,7 +41,7 @@ func ErrorCategory(err error) string {
 		return CategoryRace
 	case errors.Is(err, tracker.ErrNotOwner):
 		return CategoryLease
-	case errors.Is(err, tracker.ErrFrozen), errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+	case errors.Is(err, tracker.ErrFrozen), errors.Is(err, tracker.ErrRateLimited), errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		return CategoryUnavailable
 	default:
 		return CategoryUnknown

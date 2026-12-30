@@ -11,6 +11,8 @@ type readSnapshotKey struct{}
 type readSnapshot struct {
 	mu      sync.Mutex
 	cleared bool
+	// polling lets polls reuse a tracker's recent board; set at creation.
+	polling bool
 	entries map[*GitHubProject]*ghSnapshotEntry
 }
 
@@ -57,6 +59,20 @@ func WithReadSnapshot(ctx context.Context) context.Context {
 // pass finishes. If ctx already carries an active snapshot, ctx is returned
 // unchanged with a no-op release so the outer scope controls its lifetime.
 func WithReadSnapshotScope(ctx context.Context) (context.Context, func()) {
+	return withSnapshotScope(ctx, false)
+}
+
+// WithPollingSnapshotScope is WithReadSnapshotScope for a periodic pass that
+// looks for work. A board read that took seconds may also serve the polls that
+// follow it, for up to three times its duration and at most two minutes, and
+// polls pause while GitHub refuses reads for its rate limit. Lookups by issue
+// ID and every write still read their items as they are now. After a write
+// through the tracker, polls read the written items again before reusing.
+func WithPollingSnapshotScope(ctx context.Context) (context.Context, func()) {
+	return withSnapshotScope(ctx, true)
+}
+
+func withSnapshotScope(ctx context.Context, polling bool) (context.Context, func()) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -64,6 +80,7 @@ func WithReadSnapshotScope(ctx context.Context) (context.Context, func()) {
 		return ctx, func() {}
 	}
 	snap := &readSnapshot{
+		polling: polling,
 		entries: make(map[*GitHubProject]*ghSnapshotEntry),
 	}
 	return context.WithValue(ctx, readSnapshotKey{}, snap), snap.clear
@@ -88,6 +105,11 @@ func snapshotFromContext(ctx context.Context) *readSnapshot {
 	}
 	snap, _ := ctx.Value(readSnapshotKey{}).(*readSnapshot)
 	return snap
+}
+
+// allowsReuse reports whether polls sharing s may see an earlier pass's board.
+func (s *readSnapshot) allowsReuse() bool {
+	return s != nil && s.polling && !s.isCleared()
 }
 
 func (s *readSnapshot) isCleared() bool {
@@ -130,10 +152,8 @@ func (s *readSnapshot) getEntry(p *GitHubProject, gen uint64) (*ghSnapshotEntry,
 	return entry, true
 }
 
-func (s *readSnapshot) set(p *GitHubProject, gen uint64, items []projectItem, meta projectMeta) {
-	if s == nil {
-		return
-	}
+// newSnapshotEntry copies and indexes one board read.
+func newSnapshotEntry(p *GitHubProject, gen uint64, items []projectItem, meta projectMeta) *ghSnapshotEntry {
 	cloned := cloneProjectItems(items)
 	byPrimary := make(map[string]int, len(cloned)*2)
 	bySession := make(map[string]int, len(cloned))
@@ -153,12 +173,18 @@ func (s *readSnapshot) set(p *GitHubProject, gen uint64, items []projectItem, me
 		addIfAbsent(bySession, item.Meta[ghMetaAttemptSession], i)
 		addIfAbsent(bySession, item.Meta["lambe_session"], i)
 	}
-	entry := &ghSnapshotEntry{
+	return &ghSnapshotEntry{
 		gen:       gen,
 		items:     cloned,
 		meta:      cloneProjectMeta(meta),
 		byPrimary: byPrimary,
 		bySession: bySession,
+	}
+}
+
+func (s *readSnapshot) set(p *GitHubProject, entry *ghSnapshotEntry) {
+	if s == nil {
+		return
 	}
 	s.mu.Lock()
 	if !s.cleared {

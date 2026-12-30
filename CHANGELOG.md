@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An idle daemon on a large GitHub Project no longer rereads the whole board back to back, which could use up the account's API quota. A read that takes 2s or more serves the regular scans that follow for three times its duration, at most 2 minutes. Claims, writes, lookups of running tasks, `lambe act` and enqueue still read live; on a board of more than 100 items, lookups, claims and heartbeats read only the items concerned, and writing one does not reread the rest. While GitHub refuses reads for its rate limit, scans pause for 1 minute, then up to 10. (#243)
 - Retrying a stopped or escalated task keeps its workflow's `gate_dir` and run settings. In 0.25.0 the retried run was judged by the task store's default gates.
 - The Rex transport uses one session per call and ends it. It left one session behind on the remote host on every call, which could fill the host's session limit. A session whose local lambe is killed now ends itself, and a stalled result copy is retried.
 - `lambe act` and enqueue no longer wait forever behind ticks that outlast the tick interval, as on a large GitHub Project. An action reads the project once for its checks, and `lambe act` now waits 2m by default.
@@ -16,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `stateapi.actions` turns operator actions on separately from read access. It is off by default, so enabling the state API no longer lets a client add, retry or stop tasks.
 - `lambe global --json` lists the tasks waiting for a person in `needs_human` per queue, and state API `needs_human` items carry a `title`.
 - `lambe act add|retry|stop` runs those actions from the command line, on this machine or with `--host` on another over SSH or Rex. See [Operator actions](docs/REFERENCE.md#operator-actions).
 - `POST /api/v1/actions` adds, retries or stops one task (`abacus.action.v1`), with a preview, an idempotency key and an `actions.jsonl` audit log. See [the state API](docs/api/state-api.md#post-apiv1actions).

@@ -15,7 +15,10 @@ func (p *GitHubProject) loadItemFreshLocked(ctx context.Context, id string) (*pr
 	if err := p.validateTaskID(id); err != nil {
 		return nil, err
 	}
-	items, err := p.readItemsFreshLocked(ctx)
+	items, ok, err := p.readKnownLocked(ctx, []string{id})
+	if err == nil && !ok {
+		items, err = p.readItemsFreshLocked(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}

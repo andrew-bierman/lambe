@@ -133,7 +133,7 @@ func attemptsFromMeta(sessionID string, meta map[string]string) []Attempt {
 func (p *GitHubProject) ListAttempts(ctx context.Context) ([]Attempt, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	items, err := p.readItemsCachedLocked(ctx)
+	items, err := p.readItemsPolledLocked(ctx)
 	if err != nil {
 		return nil, err
 	}

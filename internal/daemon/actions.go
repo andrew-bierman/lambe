@@ -62,6 +62,9 @@ type loopControl interface {
 // throughout, so no tick runs between the eligibility check and the write.
 func (d *Daemon) act(ctx context.Context, req httpstate.ActionRequest, key string) (httpstate.ActionResponse, error) {
 	var empty httpstate.ActionResponse
+	if !d.config().StateAPI.Actions {
+		return empty, httpstate.NewActionError(httpstate.CodeUnsupported, "operator actions are off; set stateapi.actions: true")
+	}
 	if !d.awaitCycleLock(ctx) {
 		return empty, httpstate.NewActionError(httpstate.CodeDaemonUnavailable, "the daemon is busy; nothing was written")
 	}
