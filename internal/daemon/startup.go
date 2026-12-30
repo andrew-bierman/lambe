@@ -108,6 +108,7 @@ func (d *Daemon) startLoop(runCtx context.Context, primary tracker.Tracker, view
 	d.loop = b.loop
 	if d.opts.mux != nil {
 		b.loop.Budget = d.opts.mux.budget()
+		b.loop.Limits = &d.opts.mux.mux.limits
 		d.loaders = append(d.loaders, b.loader)
 		return orphans, nil
 	}

@@ -324,7 +324,8 @@ sub=$1; shift
 case $sub in
 new) while [ "$1" != -- ]; do shift; done; shift; "$@" >/dev/null 2>&1
   echo '{"session_id":"session:1","initial_windows":[{"block_ids":["block:1"]}]}';;
-cp) cp -r "${2#:}" "$3";;
+run) while [ "$1" != -- ]; do shift; done; shift; exec "$@";;
+cp) cp -r "${4#:}" "$5";;
 esac
 `
 )

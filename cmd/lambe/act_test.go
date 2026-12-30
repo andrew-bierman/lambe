@@ -72,7 +72,7 @@ func TestActForwardsToHostThroughNoisyProfile(t *testing.T) {
 	want := strings.Join([]string{
 		"act", "stop", "p-1", "--json", "--state-dir", filepath.Join(server.Home, "state"),
 		"--reason=" + hostile, "--expect-state=in_progress", "--via=~/via",
-		"--apply", "--idempotency-key=k-1", "--timeout=30s",
+		"--apply", "--idempotency-key=k-1", "--timeout=2m0s",
 	}, "\n") + "\n"
 	if string(args) != want {
 		t.Fatalf("remote args =\n%s\nwant\n%s", args, want)

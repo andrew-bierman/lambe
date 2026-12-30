@@ -103,11 +103,18 @@ type Model struct {
 	list        list.Model
 	filterTerms []filterTerm // parsed active filter, for match highlighting
 	detail      viewport.Model
+	detailKey   detailCacheKey
 	help        help.Model
 	spinner     spinner.Model
 
 	snapshot        daemon.LiveSnapshot
 	alive           bool
+	historyRev      uint64
+	historyKey      historyCacheKey
+	historyCached   [][]daemon.LiveRun
+	historyHeads    []daemon.LiveRun
+	historyCounts   map[string]int
+	historyByIssue  map[string][]daemon.LiveRun
 	err             error
 	missing         bool // the snapshot file does not exist
 	reader          *snapshotReader
@@ -245,6 +252,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Same file as the last poll: only the daemon's liveness can differ.
 			if m.alive != msg.alive {
 				m.alive = msg.alive
+				m.historyRev++
 				m.setRuns(m.visibleRuns())
 				m.refreshDetail(!m.showHistory && !m.showAttention && m.detail.AtBottom())
 			}
@@ -277,6 +285,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.snapshot.Runs, m.snapshot.History = runs, history
 		aliveChanged := m.alive != msg.alive
 		m.alive = msg.alive
+		if runsChanged || aliveChanged || historyChanged {
+			m.historyRev++
+		}
 		if runsChanged || aliveChanged || (m.showHistory && historyChanged) {
 			m.setRuns(m.visibleRuns())
 			m.refreshDetail(!m.showHistory && !m.showAttention && m.detail.AtBottom())
@@ -642,15 +653,61 @@ func (m *Model) dashboardView() string {
 // detailContent formats one run for the detail viewport.
 // oneLine collapses s to a single line without control bytes, for ids and
 // names that reach the screen unfiltered.
-func oneLine(s string) string { return strings.Join(strings.Fields(cleanTaskText(s)), " ") }
+func oneLine(s string) string {
+	if isCleanOneLine(s) {
+		return s
+	}
+	return strings.Join(strings.Fields(cleanTaskText(s)), " ")
+}
+
+// isCleanOneLine reports whether s is already clean printable ASCII with no
+// leading, trailing, or repeated spaces, avoiding allocations on the hot
+// render path.
+func isCleanOneLine(s string) bool {
+	if len(s) == 0 {
+		return true
+	}
+	if s[0] == ' ' || s[len(s)-1] == ' ' {
+		return false
+	}
+	prevSpace := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c >= 0x7f {
+			return false
+		}
+		if c == ' ' {
+			if prevSpace {
+				return false
+			}
+			prevSpace = true
+		} else {
+			prevSpace = false
+		}
+	}
+	return true
+}
 
 func cleanTaskText(s string) string {
+	if isCleanTaskASCII(s) {
+		return s
+	}
 	return strings.Map(func(r rune) rune {
 		if r != '\n' && r != '\u200c' && r != '\u200d' && (unicode.IsControl(r) || unicode.In(r, unicode.Cf)) {
 			return -1
 		}
 		return r
 	}, ansi.Strip(s))
+}
+
+func isCleanTaskASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < 0x20 && c != '\n') || c >= 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 func truncate(s string, limit int) string {

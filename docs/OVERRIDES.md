@@ -3,7 +3,7 @@
 Override files change how Lambe runs tasks (harness, model, hooks, gates,
 environment, timeouts) without editing the shared `WORKFLOW.md` or restarting
 the daemon. `fallback_harness` lists the harnesses to try when a provider
-limit stops the current one.
+limit stops the current one or it cannot start.
 
 ## Where settings come from
 
@@ -218,11 +218,57 @@ A task stays on the harness it switched to for the rest of the attempt. A new
 attempt, or a task waking from that deferral, picks from the start of the chain,
 so it returns to the primary once its limit has passed.
 
-Limits are tracked per task, and per harness and model: two models on one
-harness are separate entries. A fallback that repeats the primary harness
-without a model is ignored.
+Limits are tracked per harness and model: two models on one harness are
+separate entries. A fallback that repeats the primary harness without a model
+is ignored.
 
-The log lines are `harness limit reached; failing over` (with `from`, `to` and
+### Shared limits
+
+A limit that one task hits applies to every task of the daemon, in all of its
+stores. This also covers a daemon with a single harness and no fallback.
+
+- A new task starts on the first harness in its chain that is not known to be
+  limited, without starting an agent on the ones that are.
+- When every harness it could use is limited, a new task stays in the queue,
+  unclaimed. Other machines can still take it.
+- Lambe does not trust the reset time blindly, because you may have switched
+  accounts or bought credit. It lets one task try the limited harness after one
+  minute, then after 2, 4, 8 and every 15 minutes. The first turn that succeeds
+  opens the harness to all tasks again.
+
+Worker hosts are limited separately, as are tasks with different `env`
+settings, because they may use other accounts. Multi-stage workflows skip
+limited harnesses that have a fallback, but are always claimed. Shared limits
+are not saved, so restarting the daemon clears them.
+
+The log lines are `harness limited; new tasks will not start on it`, `trying a
+limited or failing harness with one task` and `harness works again; resuming dispatch to
+it`.
+
+### Harnesses that cannot start
+
+An agent that fails before it receives the prompt says nothing about the task:
+its program is missing or broken, or its login has expired. Lambe treats the
+harness as out for 15 minutes:
+
+- The run switches to the next harness in its chain, as it does for a limit,
+  without using up an attempt. When none is left the attempt fails and is
+  retried with the usual backoff.
+- New tasks of the same store skip the harness, or stay unclaimed in the queue
+  when they have no other. One task tries it after 1 minute, then after 2, 4 and
+  8. The first agent that starts opens it to all tasks again.
+
+Other stores are not affected, because a project's own agent settings can be the
+cause. A lost worker host is handled by [moving the run](MULTI-MACHINE.md), not
+by failover.
+
+The log lines are `harness cannot start; failing over`, `harness cannot start;
+new tasks will not start on it` and `harness starts again; resuming dispatch to
+it`.
+
+### What failover logs
+
+The log lines of a switch are `harness limit reached; failing over` (with `from`, `to` and
 `limited_until`), `fallback harness unavailable; skipping it` and `every harness
 in the fallback chain is limited; deferring`. The task's session
 checkpoint, under `sessions/` in the state directory, keeps the last 20 switches
@@ -230,10 +276,11 @@ in `failover.history`.
 
 ### Limits of failover
 
-- The `codex` and `acp` drivers never report a provider limit, so failover
-  cannot start from them. They can be fallbacks. Use `codex-app-server` for a
+- The `codex` and `acp` drivers never report a provider limit, so only a failure
+  to start makes them fail over. They can be fallbacks. Use `codex-app-server` for a
   Codex harness that can fail over.
-- Only a reported limit triggers failover. A CLI that waits silently for its
+- Only a reported limit or a failure to start triggers failover. An agent that
+  fails after it received the prompt uses up the attempt. A CLI that waits silently for its
   quota is stopped by the silence watchdog, which counts as a failed attempt.
 - `--symphony` does not use overrides or failover. It ignores the files and
   rejects the flags.

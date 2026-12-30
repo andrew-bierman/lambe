@@ -635,7 +635,7 @@ flags:
   --idempotency-key KEY   required with --apply; reuse it to resend
   --expect-state S        refuse unless the task is in this state
   --via LABEL             label recorded in the audit line
-  --timeout DURATION      longest wait (default 30s)
+  --timeout DURATION      longest wait (default 2m0s)
   --config FILE           ` + configFlagHelp + `
   --json                  print abacus.action.v1 JSON
 

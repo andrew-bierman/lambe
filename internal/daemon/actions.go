@@ -69,6 +69,10 @@ func (d *Daemon) act(ctx context.Context, req httpstate.ActionRequest, key strin
 	if d.runCtx.Err() != nil {
 		return empty, httpstate.NewActionError(httpstate.CodeDaemonUnavailable, "the daemon is stopping")
 	}
+	// The checks share one tracker read, which can take tens of seconds on a
+	// large GitHub Project. A write still invalidates it.
+	ctx, release := tracker.WithReadSnapshotScope(ctx)
+	defer release()
 	if !req.Apply() {
 		resp, err := d.plan(ctx, req)
 		return resp, err
@@ -202,6 +206,8 @@ func (d *Daemon) write(ctx context.Context, req httpstate.ActionRequest, key, re
 		err = parker.Unpark(ctx, req.Issue, receiptID)
 	}
 	switch {
+	case errors.Is(err, tracker.ErrNoParkStatus):
+		return httpstate.NewActionError(httpstate.CodeUnsupported, err.Error())
 	case errors.Is(err, tracker.ErrNotOwner):
 		return httpstate.NewActionError(httpstate.CodeNotOwner, err.Error())
 	case errors.Is(err, tracker.ErrLostRace):
@@ -304,6 +310,13 @@ func (d *Daemon) plan(ctx context.Context, req httpstate.ActionRequest) (httpsta
 		}
 		resp.StateAfter = tracker.StatusNeedsHuman.String()
 		resp.Effects = []string{"park as needs-human"}
+		if board, ok := d.primary.(interface{ ParkStatus() (string, error) }); ok {
+			status, err := board.ParkStatus()
+			if err != nil {
+				return refuse(httpstate.CodeUnsupported, err.Error())
+			}
+			resp.Effects = append(resp.Effects, fmt.Sprintf("set the board status to %q", status))
+		}
 		if issue.Status == tracker.StatusInProgress {
 			resp.Effects = append(resp.Effects, "cancel the running agent on the next tick; workspace kept")
 		}

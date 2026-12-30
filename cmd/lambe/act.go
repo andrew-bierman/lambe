@@ -88,7 +88,9 @@ func parseAct(args []string) (actCall, error) {
 	flags.StringVar(&call.key, "idempotency-key", "", "key for a replay-safe apply")
 	flags.StringVar(&call.req.ExpectState, "expect-state", "", "required current state")
 	flags.StringVar(&call.req.Via, "via", "", "label for the audit line")
-	flags.DurationVar(&call.timeout, "timeout", 30*time.Second, "longest wait")
+	// A large GitHub Project takes tens of seconds to read, and an action
+	// also waits for the running tick.
+	flags.DurationVar(&call.timeout, "timeout", 2*time.Minute, "longest wait")
 	flags.StringVar(&call.configFile, "config", "", configFlagHelp)
 	flags.BoolVar(&call.asJSON, "json", false, "print JSON")
 	// Flags may come before or after the verb and the ID.

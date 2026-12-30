@@ -136,7 +136,6 @@ type stagePass struct {
 // every stage has completed, the run's own gates judge the result, exactly as
 // they judge a settled single-stage run.
 func (w *worker) runStages(ctx, daemonCtx context.Context, s *session, nextAttempt bool, spaces Workspaces, ws *Workspace, log *slog.Logger) {
-	l := w.loop
 	order, err := StageOrder(s.wf.Stages)
 	if err != nil {
 		spaces.RunAfterRun(daemonCtx, ws.Dir, s.wf.Hooks)
@@ -166,7 +165,7 @@ func (w *worker) runStages(ctx, daemonCtx context.Context, s *session, nextAttem
 		w.fail(s, p.failure(byExit[stageExitFailed]))
 	case w.interrupted:
 		// Before an escalation: that needs a live context to release the claim.
-		w.schedule(s, RetryContinuation, l.ContinuationDelay)
+		w.postpone(s, RetryContinuation)
 	case len(byExit[stageExitEscalated]) > 0:
 		w.settling.Store(true)
 		w.terminal(ctx, s, "gate escalation")
@@ -174,7 +173,7 @@ func (w *worker) runStages(ctx, daemonCtx context.Context, s *session, nextAttem
 		first := slices.MinFunc(byExit[stageExitDeferred], func(a, b stageResult) int { return a.until.Compare(b.until) })
 		w.deferRun(ctx, s, first.until, fmt.Sprintf("stage %q: %s", first.id, first.reason), log)
 	case !p.completed(p.order):
-		w.schedule(s, RetryContinuation, l.ContinuationDelay)
+		w.postpone(s, RetryContinuation)
 	default:
 		w.evaluateGate(ctx, s, p.finalOutput(), log)
 	}
@@ -398,6 +397,9 @@ func (p *stagePass) prompt(ctx context.Context, stage Stage, log *slog.Logger) (
 	for {
 		before := p.get(id)
 		choice, turn := before.Failover.clone(), before.Turn
+		if len(chain) > 1 && choice.selecting() {
+			l.admitHarness(s, &choice, chain, s.host, time.Now())
+		}
 		if choice.selectHarness(chain, time.Now(), l.harnessAvailable) {
 			turn = 0 // another harness cannot continue the conversation
 		}
@@ -419,8 +421,12 @@ func (p *stagePass) prompt(ctx context.Context, stage Stage, log *slog.Logger) (
 			log.Error("checkpoint failed; not prompting agent", "error", err)
 			return paused, false
 		}
+		begun := time.Now()
 		res, err := l.Runner.RunTurn(ctx, TurnRequest{
 			RecordThread: func(thread, backend string) error {
+				if turn == 1 { // later turns reuse the stage's agent
+					l.harnessStarted(s, choice.Active)
+				}
 				return p.update(id, func(run *stageRun) { run.Thread, run.ThreadHarness = thread, backend })
 			},
 			RecordAgent: func(pgid int) error {
@@ -452,6 +458,8 @@ func (p *stagePass) prompt(ctx context.Context, stage Stage, log *slog.Logger) (
 		case ctx.Err() != nil, rewind, errors.Is(err, proc.ErrBindingUnavailable):
 			// Interrupted, or the agent never received the prompt.
 			next = paused
+		case errors.Is(err, ErrHarnessStart) && p.w.startFailed(s, &choice, chain, err):
+			rewind = true
 		case res.Exit == TurnDeferred:
 			switched, until, reason := p.w.limitReached(s, &choice, chain, res)
 			rewind = switched
@@ -462,6 +470,7 @@ func (p *stagePass) prompt(ctx context.Context, stage Stage, log *slog.Logger) (
 			next = stageResult{exit: stageExitFailed, reason: turnFailure(res.Exit, err), lost: lost}
 		default:
 			choice.Tried = nil
+			l.harnessWorked(s, choice.Active, begun)
 		}
 		settled := next.exit == stageExitDone && res.Exit == TurnSuccess && res.Settled
 		err = p.update(id, func(run *stageRun) {
