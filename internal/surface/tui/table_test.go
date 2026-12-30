@@ -175,3 +175,136 @@ func TestViewCountsAndWorkflowLabelCacheParity(t *testing.T) {
 		t.Fatalf("multi workflowLabel = %q, want %q", got, "2 workflows")
 	}
 }
+
+func TestPadASCIIAndStyled(t *testing.T) {
+	tests := []struct {
+		name  string
+		s     string
+		width int
+		right bool
+		want  string
+	}{
+		{"ascii short", "ab", 4, false, "ab  "},
+		{"ascii short right", "ab", 4, true, "  ab"},
+		{"ascii exact", "abcd", 4, false, "abcd"},
+		{"ascii too long", "abcdef", 4, false, "abc…"},
+		{"zero width", "ab", 0, false, ""},
+		{"negative width", "ab", -1, false, ""},
+		{"unicode short", "hé", 4, false, "hé  "},
+		{"unicode too long", "héllo", 3, false, "hé…"},
+	}
+	for _, tt := range tests {
+		if got := pad(tt.s, tt.width, tt.right); got != tt.want {
+			t.Errorf("%s: pad(%q,%d,%v) = %q, want %q", tt.name, tt.s, tt.width, tt.right, got, tt.want)
+		}
+	}
+	// Styled input: visible width is what counts, escapes must survive.
+	styled := lipgloss.NewStyle().Bold(true).Render("hi")
+	if got := pad(styled, 4, false); ansi.Strip(got) != "hi  " || lipgloss.Width(got) != 4 {
+		t.Errorf("styled pad = %q (width %d), want visible %q", got, lipgloss.Width(got), "hi  ")
+	}
+}
+
+func TestFitLinesASCIIAndStyled(t *testing.T) {
+	got := fitLines([]string{"abcdef", "hi", ""}, 4, 3)
+	if got != "abcd\nhi  \n    " {
+		t.Fatalf("fitLines = %q, want %q", got, "abcd\nhi  \n    ")
+	}
+	// Height clamp: extra lines dropped, missing lines blank-padded.
+	if got := fitLines([]string{"a", "b", "c"}, 2, 2); got != "a \nb " {
+		t.Fatalf("clamped fitLines = %q", got)
+	}
+	if got := fitLines(nil, 3, 2); got != "   \n   " {
+		t.Fatalf("empty fitLines = %q", got)
+	}
+	styled := lipgloss.NewStyle().Bold(true).Render("hi")
+	if got := fitLines([]string{styled}, 4, 1); ansi.Strip(got) != "hi  " || lipgloss.Width(got) != 4 {
+		t.Fatalf("styled fitLines = %q (width %d)", got, lipgloss.Width(got))
+	}
+	if got := fitLines([]string{"x"}, 0, 1); got != "" {
+		t.Fatalf("zero-width fitLines = %q", got)
+	}
+}
+
+func TestCellASCIIFastPathAndExactFill(t *testing.T) {
+	m := at(New(""), frozenClock(t))
+	base := lipgloss.NewStyle()
+	// No filter terms: ASCII text is padded without re-parsing.
+	if got := m.cell("abc", 6, base, fID); ansi.Strip(got) != "abc   " || lipgloss.Width(got) != 6 {
+		t.Fatalf("cell ascii = %q (width %d)", got, lipgloss.Width(got))
+	}
+	// Exact fill: no trailing gap render, visible output is just the text.
+	if got := m.cell("abcd", 4, base, fID); ansi.Strip(got) != "abcd" || lipgloss.Width(got) != 4 {
+		t.Fatalf("cell exact fill = %q (width %d)", got, lipgloss.Width(got))
+	}
+	// Over-long ASCII truncates with an ellipsis.
+	if got := m.cell("abcdef", 4, base, fID); ansi.Strip(got) != "abc…" {
+		t.Fatalf("cell truncate = %q", got)
+	}
+	// With a matching filter term, the hit is highlighted and width still holds.
+	m.filterTerms = parseFilter("abc")
+	if got := m.cell("abcdef", 6, base, fTitle); ansi.Strip(got) != "abcdef" || lipgloss.Width(got) != 6 {
+		t.Fatalf("cell highlighted = %q (width %d)", got, lipgloss.Width(got))
+	}
+	// Exact fill with a filter term: no gap, still highlighted.
+	if got := m.cell("abcd", 4, base, fTitle); ansi.Strip(got) != "abcd" || lipgloss.Width(got) != 4 {
+		t.Fatalf("cell exact-fill highlighted = %q (width %d)", got, lipgloss.Width(got))
+	}
+	// Non-ASCII text takes the width-aware path.
+	if got := m.cell("héllo", 4, base, fTitle); lipgloss.Width(got) != 4 {
+		t.Fatalf("cell unicode width = %d, want 4: %q", lipgloss.Width(got), got)
+	}
+}
+
+func TestIDWidthCacheInvalidatesOnSetRuns(t *testing.T) {
+	now := frozenClock(t)
+	m := at(New(""), now)
+	m.setRuns([]daemon.LiveRun{{Progress: symphony.Progress{IssueID: "a-1"}}})
+	if got := m.idWidth(); got != 3 {
+		t.Fatalf("idWidth short = %d, want 3", got)
+	}
+	// Same length, different head: cache must not serve the stale width.
+	m.setRuns([]daemon.LiveRun{{Progress: symphony.Progress{IssueID: "longer-id-1"}}})
+	if got := m.idWidth(); got != len("longer-id-1") {
+		t.Fatalf("idWidth after setRuns = %d, want %d", got, len("longer-id-1"))
+	}
+	// Shrinking back must also recompute (not stick on the long value).
+	m.setRuns([]daemon.LiveRun{{Progress: symphony.Progress{IssueID: "b-2"}}})
+	if got := m.idWidth(); got != 3 {
+		t.Fatalf("idWidth shrunk = %d, want 3", got)
+	}
+	// Empty list: width 0, and a following non-empty list recomputes.
+	m.setRuns(nil)
+	if got := m.idWidth(); got != 0 {
+		t.Fatalf("idWidth empty = %d, want 0", got)
+	}
+	m.setRuns([]daemon.LiveRun{{Progress: symphony.Progress{IssueID: "x-12345"}}})
+	if got := m.idWidth(); got != len("x-12345") {
+		t.Fatalf("idWidth after empty = %d, want %d", got, len("x-12345"))
+	}
+}
+
+func TestWorkflowLabelSameLengthDifferentContent(t *testing.T) {
+	now := frozenClock(t)
+	m := at(New(""), now)
+	send := func(wf string) string {
+		m.Update(snapshotMsg{snapshot: daemon.LiveSnapshot{
+			UpdatedAt: now,
+			Runs:      []daemon.LiveRun{{Progress: symphony.Progress{IssueID: "a", Workflow: wf}}},
+		}, alive: true})
+		return m.workflowLabel()
+	}
+	if got := send("wf-one"); got != "wf-one" {
+		t.Fatalf("first label = %q", got)
+	}
+	// Same length (1 run), different workflow: must not serve the cached label.
+	if got := send("wf-two"); got != "wf-two" {
+		t.Fatalf("same-length label = %q, want %q", got, "wf-two")
+	}
+	if got := send("wf-two"); got != "wf-two" {
+		t.Fatalf("repeat label = %q", got)
+	}
+	if got := send(""); got != "" {
+		t.Fatalf("empty workflow label = %q, want empty", got)
+	}
+}

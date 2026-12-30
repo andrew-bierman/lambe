@@ -121,12 +121,14 @@ func fitSegments(segs []fitSegment, gap string, width int) string {
 	remaining := len(segs)
 	for remaining > 1 && totalW > width {
 		worst := -1
+		worstRank := 0
 		for i, s := range segs {
 			if dropped[i] {
 				continue
 			}
-			if worst < 0 || s.rank >= segs[worst].rank {
+			if worst < 0 || s.rank >= worstRank {
 				worst = i
+				worstRank = s.rank
 			}
 		}
 		dropped[worst] = true
