@@ -29,13 +29,13 @@ const actUsage = "usage: lambe act add|retry|stop ID [--workflow NAME] [--reason
 var errActFailed = errors.New("action failed")
 
 type actCall struct {
-	req                  httpstate.ActionRequest
-	key                  string
-	host, instance       string
-	configFile           string
-	stateDirs            []string
-	timeout              time.Duration
-	asJSON, stateDirsSet bool
+	req            httpstate.ActionRequest
+	key            string
+	host, instance string
+	configFile     string
+	stateDirs      []string
+	timeout        time.Duration
+	asJSON         bool
 }
 
 // runAct previews or applies one operator action, here or on another host.

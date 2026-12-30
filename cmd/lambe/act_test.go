@@ -131,7 +131,7 @@ func serveActions(t *testing.T, stateDir, instance string) {
 	srv.Listener = ln
 	srv.Start()
 	t.Cleanup(srv.Close)
-	body, err := json.Marshal(stateapi.Descriptor{SchemaVersion: 1, Instance: instance, Addr: ln.Addr().String(), BearerToken: "secret"})
+	body, err := json.Marshal(stateapi.Descriptor{SchemaVersion: 1, Instance: instance, Addr: ln.Addr().String(), BearerToken: "secret"}) //nolint:gosec // G117: fixture token
 	if err != nil {
 		t.Fatal(err)
 	}
