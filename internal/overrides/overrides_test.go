@@ -343,3 +343,31 @@ func TestInvalidFileFailsStartup(t *testing.T) {
 		t.Fatalf("Load = %v, want an error naming %s", err, path)
 	}
 }
+
+func TestMatchProjectBareNameSymlinkAndEmptyMap(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	realDir := filepath.Join(root, "real-name")
+	if err := os.Mkdir(realDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(root, "alias-name")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+
+	// Empty project map short-circuits cleanly.
+	if k, s := matchProject(nil, linkDir); k != "" || s != nil {
+		t.Fatalf("matchProject(nil) = (%q, %v), want empty", k, s)
+	}
+
+	// Bare-name fast path matches symlink basename first, then resolved basename.
+	aliasScope := &Scope{Settings: &Settings{}}
+	realScope := &Scope{Settings: &Settings{}}
+	if k, s := matchProject(map[string]*Scope{"alias-name": aliasScope, "real-name": realScope}, linkDir); k != "alias-name" || s != aliasScope {
+		t.Fatalf("bare symlink match = (%q, %v), want alias-name", k, s)
+	}
+	if k, s := matchProject(map[string]*Scope{"real-name": realScope}, linkDir); k != "real-name" || s != realScope {
+		t.Fatalf("bare symlink fallback = (%q, %v), want real-name", k, s)
+	}
+}

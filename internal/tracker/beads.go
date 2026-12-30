@@ -1,7 +1,7 @@
 package tracker
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -21,10 +22,11 @@ type Beads struct {
 	t     Transport
 	actor string
 
-	flushMu sync.Mutex // serializes FlushWrites so no batch is applied twice
+	flushMu  sync.Mutex // serializes FlushWrites so no batch is applied twice
+	prefixMu sync.Mutex // serializes first issue_prefix fetch without blocking b.mu
+	prefix   atomic.Pointer[string]
 
 	mu      sync.Mutex
-	prefix  string
 	pending []BatchOp
 }
 
@@ -51,13 +53,17 @@ type issueJSON struct {
 }
 
 func (j issueJSON) toIssue() Issue {
+	return decodeIssue(&j)
+}
+
+func decodeIssue(j *issueJSON) Issue {
 	meta := make(map[string]string, len(j.Metadata))
 	for k, v := range j.Metadata {
 		meta[k] = metadataString(v)
 	}
 	labels := make([]string, len(j.Labels))
 	for i, label := range j.Labels {
-		labels[i] = strings.ToLower(strings.TrimSpace(label))
+		labels[i] = normalizeBeadLabel(label)
 	}
 	return Issue{
 		ID:           j.ID,
@@ -77,6 +83,25 @@ func (j issueJSON) toIssue() Issue {
 	}
 }
 
+// normalizeBeadLabel trims and lowercases a bead label, avoiding allocations
+// for the common case of already-normalized ASCII labels.
+func normalizeBeadLabel(label string) string {
+	n := len(label)
+	if n == 0 {
+		return ""
+	}
+	if label[0] <= ' ' || label[n-1] <= ' ' {
+		return strings.ToLower(strings.TrimSpace(label))
+	}
+	for i := range n {
+		c := label[i]
+		if (c >= 'A' && c <= 'Z') || c >= 0x80 {
+			return strings.ToLower(strings.TrimSpace(label))
+		}
+	}
+	return label
+}
+
 // metadataString renders a decoded metadata value losslessly. bd returns
 // numbers as JSON floats; plain %v formatting turns large integers (real
 // process-group ids are typically >= 1e6) into scientific notation like
@@ -84,6 +109,8 @@ func (j issueJSON) toIssue() Issue {
 // the pgid binding. Integral floats below 1e15 render as plain integers.
 func metadataString(v any) string {
 	switch n := v.(type) {
+	case string:
+		return n
 	case float64:
 		if n == math.Trunc(n) && math.Abs(n) < 1e15 {
 			return strconv.FormatInt(int64(n), 10)
@@ -132,20 +159,35 @@ func (b *Beads) Capabilities(ctx context.Context) (Capabilities, error) {
 // parseBdVersion pulls major and minor from strings like
 // "bd version 1.3.4 (7ef2fd05e)".
 func parseBdVersion(s string) (int, int, bool) {
-	parts := strings.Split(bdVersionField(s), ".")
-	if len(parts) < 2 {
+	majStr, rest, ok := strings.Cut(bdVersionField(s), ".")
+	if !ok {
 		return 0, 0, false
 	}
-	maj, err1 := strconv.Atoi(parts[0])
-	minor, err2 := strconv.Atoi(parts[1])
+	minStr, _, _ := strings.Cut(rest, ".")
+	maj, err1 := strconv.Atoi(majStr)
+	minor, err2 := strconv.Atoi(minStr)
 	return maj, minor, err1 == nil && err2 == nil
 }
 
 func bdVersionField(s string) string {
-	fields := strings.Fields(s)
-	for i := 0; i < len(fields)-1; i++ {
-		if fields[i] == "version" {
-			return fields[i+1]
+	for len(s) > 0 {
+		s = strings.TrimLeft(s, " \t\r\n\v\f")
+		if s == "" {
+			return ""
+		}
+		i := 0
+		for i < len(s) && s[i] != ' ' && s[i] != '\t' && s[i] != '\r' && s[i] != '\n' && s[i] != '\v' && s[i] != '\f' {
+			i++
+		}
+		tok := s[:i]
+		s = s[i:]
+		if tok == "version" {
+			s = strings.TrimLeft(s, " \t\r\n\v\f")
+			j := 0
+			for j < len(s) && s[j] != ' ' && s[j] != '\t' && s[j] != '\r' && s[j] != '\n' && s[j] != '\v' && s[j] != '\f' {
+				j++
+			}
+			return s[:j]
 		}
 	}
 	return ""
@@ -174,9 +216,9 @@ func decodeIssues(res Result) ([]Issue, error) {
 	if err := json.Unmarshal(res.Data, &rows); err != nil {
 		return nil, err
 	}
-	issues := make([]Issue, 0, len(rows))
-	for _, r := range rows {
-		issues = append(issues, r.toIssue())
+	issues := make([]Issue, len(rows))
+	for i := range rows {
+		issues[i] = decodeIssue(&rows[i])
 	}
 	return issues, nil
 }
@@ -234,7 +276,8 @@ func (b *Beads) Claim(ctx context.Context, id string) (Issue, error) {
 // exit code.
 func claimsRace(err error) bool {
 	var exitErr *ExitError
-	return errors.As(err, &exitErr) && strings.Contains(exitErr.Stderr+exitErr.Stdout, "already claimed by")
+	return errors.As(err, &exitErr) &&
+		(strings.Contains(exitErr.Stderr, "already claimed by") || strings.Contains(exitErr.Stdout, "already claimed by"))
 }
 
 // Release implements Tracker. The release is guarded by our own identity so
@@ -278,15 +321,55 @@ func (b *Beads) Heartbeat(ctx context.Context, id string) error {
 	return fmt.Errorf("heartbeat %s: %w", id, err)
 }
 
+var lostClaimPhrases = [...]string{"already claimed by", "not claimable", "not owner"}
+
+// containsFoldASCII reports whether s contains lowerSubstr (lowercase ASCII)
+// using case-insensitive ASCII matching without allocating.
+func containsFoldASCII(s, lowerSubstr string) bool {
+	n := len(lowerSubstr)
+	if n == 0 {
+		return true
+	}
+	if len(s) < n {
+		return false
+	}
+	firstLower := lowerSubstr[0]
+	firstUpper := firstLower
+	if firstLower >= 'a' && firstLower <= 'z' {
+		firstUpper = firstLower - ('a' - 'A')
+	}
+	limit := len(s) - n
+	for i := 0; i <= limit; i++ {
+		c := s[i]
+		if c != firstLower && c != firstUpper {
+			continue
+		}
+		matched := true
+		for j := 1; j < n; j++ {
+			sc := s[i+j]
+			if sc >= 'A' && sc <= 'Z' {
+				sc += 'a' - 'A'
+			}
+			if sc != lowerSubstr[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
 // lostClaim recognizes bd's two refusals to extend a lease: another actor
 // holds the claim, or the issue is no longer in progress. It matches whole
 // phrases because every bd error repeats the issue id, and a false match
 // kills a healthy agent: "claim" alone matches an id like hq-claim-9, and
 // "lease" alone matches "release" and "please retry".
 func lostClaim(text string) bool {
-	text = strings.ToLower(text)
-	for _, phrase := range []string{"already claimed by", "not claimable", "not owner"} {
-		if strings.Contains(text, phrase) {
+	for _, phrase := range lostClaimPhrases {
+		if containsFoldASCII(text, phrase) {
 			return true
 		}
 	}
@@ -372,15 +455,22 @@ func (b *Beads) Events(ctx context.Context, since int64) ([]Event, error) {
 		return nil, fmt.Errorf("read events: %w", err)
 	}
 	var events []Event
-	sc := bufio.NewScanner(strings.NewReader(string(res.Raw)))
-	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || !strings.HasPrefix(line, "{") {
+	raw := res.Raw
+	for len(raw) > 0 {
+		var line []byte
+		if idx := bytes.IndexByte(raw, '\n'); idx >= 0 {
+			line = raw[:idx]
+			raw = raw[idx+1:]
+		} else {
+			line = raw
+			raw = nil
+		}
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 || line[0] != '{' {
 			continue // bd prints human notes alongside the records
 		}
 		var r eventJSON
-		if err := json.Unmarshal([]byte(line), &r); err != nil {
+		if err := json.Unmarshal(line, &r); err != nil {
 			return nil, fmt.Errorf("decode event line %q: %w", line, err)
 		}
 		at, err := time.Parse(time.RFC3339, r.TS)
@@ -388,9 +478,6 @@ func (b *Beads) Events(ctx context.Context, since int64) ([]Event, error) {
 			return nil, fmt.Errorf("decode event %d timestamp: %w", r.Seq, err)
 		}
 		events = append(events, Event{Seq: r.Seq, At: at, Op: r.Op, IssueID: r.IssueID, Actor: r.Actor})
-	}
-	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("scan events: %w", err)
 	}
 	return events, nil
 }
@@ -422,10 +509,13 @@ func asTruncated(err error) *TruncatedError {
 // issuePrefix returns (and caches) the tracker's issue id prefix so pinned
 // creates can compose prefix-qualified ids.
 func (b *Beads) issuePrefix(ctx context.Context) (string, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.prefix != "" {
-		return b.prefix, nil
+	if p := b.prefix.Load(); p != nil {
+		return *p, nil
+	}
+	b.prefixMu.Lock()
+	defer b.prefixMu.Unlock()
+	if p := b.prefix.Load(); p != nil {
+		return *p, nil
 	}
 	p, err := b.t.ConfigGet(ctx, "issue_prefix")
 	if err != nil {
@@ -434,7 +524,7 @@ func (b *Beads) issuePrefix(ctx context.Context) (string, error) {
 	if p == "" {
 		return "", fmt.Errorf("tracker reported empty issue_prefix")
 	}
-	b.prefix = p
+	b.prefix.Store(&p)
 	return p, nil
 }
 
@@ -531,22 +621,24 @@ func attemptFromIssue(issue Issue) (Attempt, bool) {
 // issue when the transport shells out.
 func GroupAttempts(records []Issue) map[string][]Attempt {
 	grouped := make(map[string][]Attempt, len(records))
-	for _, issue := range records {
-		a, ok := attemptFromIssue(issue)
+	for i := range records {
+		a, ok := attemptFromIssue(records[i])
 		if !ok {
 			continue
 		}
 		grouped[a.SessionID] = append(grouped[a.SessionID], a)
 	}
 	for _, list := range grouped {
-		sort.Slice(list, func(i, j int) bool { return list[i].Number < list[j].Number })
+		if len(list) > 1 {
+			sort.Slice(list, func(i, j int) bool { return list[i].Number < list[j].Number })
+		}
 	}
 	return grouped
 }
 
 // attemptKey builds the pinned-id key for one attempt record.
 func attemptKey(sessionID string, number int) string {
-	return fmt.Sprintf("att-%s-%d", sessionID, number)
+	return "att-" + sessionID + "-" + strconv.Itoa(number)
 }
 
 // knownAttempts remembers attempt bead ids this process has created or
@@ -735,7 +827,13 @@ func (b *Beads) FlushWrites(ctx context.Context) error {
 		return fmt.Errorf("flush writes: %w", err)
 	}
 	b.mu.Lock()
-	b.pending = b.pending[len(pending):]
+	remaining := copy(b.pending, b.pending[len(pending):])
+	clear(b.pending[remaining:])
+	if remaining == 0 && cap(b.pending) > 64 {
+		b.pending = nil
+	} else {
+		b.pending = b.pending[:remaining]
+	}
 	b.mu.Unlock()
 	return nil
 }
@@ -751,34 +849,34 @@ func (b *Beads) BufferedWrites() int {
 // decodeOneIssue accepts the single bead or single-element array shapes bd
 // uses across create, update, claim, and show.
 func decodeOneIssue(data json.RawMessage) (Issue, error) {
-	trimmed := strings.TrimSpace(string(data))
-	if trimmed == "" {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
 		return Issue{}, fmt.Errorf("empty issue payload")
 	}
 	if trimmed[0] == '[' {
 		var rows []issueJSON
-		if err := json.Unmarshal(data, &rows); err != nil {
+		if err := json.Unmarshal(trimmed, &rows); err != nil {
 			return Issue{}, err
 		}
 		if len(rows) != 1 {
 			return Issue{}, fmt.Errorf("expected one issue, got %d", len(rows))
 		}
-		return identified(rows[0])
+		return identified(&rows[0])
 	}
 	var row issueJSON
-	if err := json.Unmarshal(data, &row); err != nil {
+	if err := json.Unmarshal(trimmed, &row); err != nil {
 		return Issue{}, err
 	}
-	return identified(row)
+	return identified(&row)
 }
 
 // identified rejects a reply that decodes but names no issue (null, {}, or
 // an unrelated object), which would otherwise pass as a successful write.
-func identified(row issueJSON) (Issue, error) {
+func identified(row *issueJSON) (Issue, error) {
 	if row.ID == "" {
 		return Issue{}, fmt.Errorf("issue payload has no id")
 	}
-	return row.toIssue(), nil
+	return decodeIssue(row), nil
 }
 
 // exitText concatenates a failed command's output for message-based
