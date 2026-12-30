@@ -28,6 +28,7 @@ import (
 	"github.com/andrew-bierman/lambe/internal/logging"
 	"github.com/andrew-bierman/lambe/internal/mcp"
 	"github.com/andrew-bierman/lambe/internal/proc"
+	"github.com/andrew-bierman/lambe/internal/remote"
 	"github.com/andrew-bierman/lambe/internal/symphony"
 	"github.com/andrew-bierman/lambe/internal/tracker"
 	"github.com/andrew-bierman/lambe/internal/worker"
@@ -467,7 +468,19 @@ func (r *harnessRunner) open(ctx context.Context, req symphony.TurnRequest) (*su
 	if err != nil && sd.remote != nil {
 		err = r.failBeforePrompt(ctx, req.SessionID, sd, err, false)
 	}
-	return sd, err
+	return sd, r.startFailure(ctx, err)
+}
+
+// startFailure marks err as the harness's fault, so that the loop can fail
+// over, unless something else kept the agent from starting: shutdown, a lost
+// conversation or host, or a process record that could not be saved. The
+// Symphony profile has no failover and keeps the plain error.
+func (r *harnessRunner) startFailure(ctx context.Context, err error) error {
+	if err == nil || ctx.Err() != nil || r.workflow != nil || threadUnavailable(err) ||
+		errors.Is(err, remote.ErrUnreachable) || errors.Is(err, proc.ErrBindingUnavailable) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", symphony.ErrHarnessStart, err)
 }
 
 // driverFor returns the supervised driver for the session, constructing
@@ -500,7 +513,7 @@ func (r *harnessRunner) driverFor(ctx context.Context, req symphony.TurnRequest)
 		if agent != nil {
 			_, _ = agent.stop(ctx)
 		}
-		return nil, err
+		return nil, r.startFailure(ctx, err)
 	}
 	sd := newSupervisedDriver(drv)
 	sd.host, sd.remote = req.Host, agent

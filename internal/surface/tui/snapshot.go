@@ -31,21 +31,61 @@ func (m *Model) visibleRuns() []daemon.LiveRun {
 	return m.runsFor(m.showHistory, m.showAttention)
 }
 
+// historyCacheKey detects snapshot or liveness changes so history grouping is
+// computed once per snapshot instead of on every render frame.
+type historyCacheKey struct {
+	valid     bool
+	alive     bool
+	rev       uint64
+	updatedAt time.Time
+	runsLen   int
+	histLen   int
+	runsPtr   *daemon.LiveRun
+	histPtr   *daemon.LiveRun
+}
+
+func (m *Model) currentHistoryCacheKey() historyCacheKey {
+	k := historyCacheKey{
+		valid:     true,
+		alive:     m.alive,
+		rev:       m.historyRev,
+		updatedAt: m.snapshot.UpdatedAt,
+		runsLen:   len(m.snapshot.Runs),
+		histLen:   len(m.snapshot.History),
+	}
+	if len(m.snapshot.Runs) > 0 {
+		k.runsPtr = &m.snapshot.Runs[0]
+	}
+	if len(m.snapshot.History) > 0 {
+		k.histPtr = &m.snapshot.History[0]
+	}
+	return k
+}
+
 // runsFor returns the runs of one dashboard view (queue, attention or history).
 func (m *Model) runsFor(showHistory, showAttention bool) []daemon.LiveRun {
 	if !showHistory {
 		if !showAttention && len(m.upcoming) == 0 {
 			return m.snapshot.Runs
 		}
-		runs := make([]daemon.LiveRun, 0, len(m.snapshot.Runs)+len(m.upcoming))
-		seen := make(map[string]bool, len(m.snapshot.Runs))
+		capHint := len(m.snapshot.Runs) + len(m.upcoming)
+		if showAttention {
+			capHint = min(capHint, 16)
+		}
+		runs := make([]daemon.LiveRun, 0, capHint)
+		var seen map[string]bool
+		if len(m.upcoming) > 0 {
+			seen = make(map[string]bool, len(m.snapshot.Runs))
+		}
 		stall := time.Duration(0) // a stopped daemon's rows are history, never stalled
 		if m.alive {
 			stall = stallAfter
 		}
 		now := m.clock()
 		for _, run := range m.snapshot.Runs {
-			seen[run.IssueID] = true
+			if seen != nil {
+				seen[run.IssueID] = true
+			}
 			if _, attention := daemon.NeedsAttention(run, now, stall); !showAttention || attention {
 				runs = append(runs, run)
 			}
@@ -57,12 +97,8 @@ func (m *Model) runsFor(showHistory, showAttention bool) []daemon.LiveRun {
 		}
 		return runs
 	}
-	groups := m.historyGroups()
-	heads := make([]daemon.LiveRun, len(groups))
-	for i, g := range groups {
-		heads[i] = g[0]
-	}
-	return heads
+	m.ensureHistoryCache()
+	return m.historyHeads
 }
 
 // historyAttempts is every history entry, archived and terminal, ungrouped.
@@ -76,12 +112,34 @@ func (m *Model) historyAttempts() []daemon.LiveRun {
 	return history
 }
 
+func (m *Model) ensureHistoryCache() {
+	key := m.currentHistoryCacheKey()
+	if m.historyKey == key {
+		return
+	}
+	groups := daemon.GroupHistory(m.historyAttempts(), func(r daemon.LiveRun) daemon.AttemptKey {
+		return daemon.AttemptKey{Issue: r.IssueID, Attempt: r.Attempt, Phase: r.Phase, At: r.UpdatedAt}
+	})
+	heads := make([]daemon.LiveRun, len(groups))
+	counts := make(map[string]int, len(groups))
+	byIssue := make(map[string][]daemon.LiveRun, len(groups))
+	for i, g := range groups {
+		heads[i] = g[0]
+		counts[g[0].IssueID] = len(g)
+		byIssue[g[0].IssueID] = g
+	}
+	m.historyKey = key
+	m.historyCached = groups
+	m.historyHeads = heads
+	m.historyCounts = counts
+	m.historyByIssue = byIssue
+}
+
 // historyGroups groups the history per issue (see daemon.GroupHistory): one
 // group per issue, headline attempt first, newest group first.
 func (m *Model) historyGroups() [][]daemon.LiveRun {
-	return daemon.GroupHistory(m.historyAttempts(), func(r daemon.LiveRun) daemon.AttemptKey {
-		return daemon.AttemptKey{Issue: r.IssueID, Attempt: r.Attempt, Phase: r.Phase, At: r.UpdatedAt}
-	})
+	m.ensureHistoryCache()
+	return m.historyCached
 }
 
 // setRuns replaces the list contents while preserving the selected issue.
@@ -89,10 +147,8 @@ func (m *Model) setRuns(runs []daemon.LiveRun) {
 	items := make([]list.Item, len(runs))
 	var counts map[string]int
 	if m.showHistory {
-		counts = map[string]int{}
-		for _, g := range m.historyGroups() {
-			counts[g[0].IssueID] = len(g)
-		}
+		m.ensureHistoryCache()
+		counts = m.historyCounts
 	}
 	for i, run := range runs {
 		items[i] = runItem{run: run, live: m.alive, attempts: counts[run.IssueID], now: m.clock}

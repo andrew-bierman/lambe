@@ -94,11 +94,9 @@ func (l *Loop) start(ctx context.Context, s *session, kind RetryKind, host strin
 				defer l.Budget.Release()
 			}
 			close(w.done)
-			if l.SymphonyProfile {
-				select {
-				case l.wakeups <- struct{}{}:
-				default:
-				}
+			select {
+			case l.wakeups <- struct{}{}:
+			default:
 			}
 		}()
 		w.run(workerCtx, ctx, kind, logging.WithIssue(l.Log, s.issue.ID))
@@ -164,7 +162,7 @@ func (l *Loop) collect(ctx context.Context) {
 					delete(l.sessions, id)
 				} else {
 					l.sessions[id] = w.session
-					l.retries.Add(Retry{IssueID: id, Kind: RetryContinuation, At: time.Now().Add(l.ContinuationDelay)})
+					l.retries.Add(Retry{IssueID: id, Kind: RetryContinuation, At: time.Now().Add(l.ContinuationDelay), AwaitTick: true})
 				}
 			default:
 				l.sessions[id] = w.session

@@ -614,9 +614,13 @@ func (d *Daemon) startTicks(runCtx context.Context) <-chan struct{} {
 				return d.workflow.Current().PollInterval
 			}, retries, d.tickCycle)
 		} else {
-			runTicks(runCtx, func() time.Duration {
+			events := tickEvents{nextAt: d.nextEvent, cycle: d.eventCycle}
+			if loop, ok := d.loop.(*symphony.Loop); ok {
+				events.wakeups = loop.Wakeups()
+			}
+			runEventTicks(runCtx, func() time.Duration {
 				return time.Duration(d.config().Supervisor.TickSeconds) * time.Second
-			}, d.tickCycle)
+			}, d.tickCycle, events)
 		}
 		wake.Wait()
 	}()
@@ -905,6 +909,33 @@ func (d *Daemon) tickCycle(ctx context.Context) {
 	d.cycle(ctx, "tick", false)
 }
 
+// eventCycle follows up on a finished worker or a due retry between ticks.
+func (d *Daemon) eventCycle(ctx context.Context) {
+	d.runCycle(ctx, "event", cycleEvent)
+}
+
+// nextEvent is when the last cycle's schedule needs an event cycle, or zero.
+func (d *Daemon) nextEvent() time.Time {
+	if last := d.outcome.Load(); last != nil {
+		return last.eventAt()
+	}
+	return time.Time{}
+}
+
+// cycleKind says what a cycle is for.
+type cycleKind int
+
+const (
+	cycleRegular   cycleKind = iota
+	cycleImmediate           // requested: always pushes and refreshes the report
+	cycleEvent               // only advances the loop's own work
+)
+
+// advancer is the loop's short path for event cycles.
+type advancer interface {
+	Advance(ctx context.Context) error
+}
+
 // cycle runs one pull → tick → flush → push → report sequence; it is the
 // shared body of the tick loop and the poke path, with prefix ("tick" or
 // "poke") labeling its log lines. immediate marks the poke path: its push
@@ -915,6 +946,17 @@ func (d *Daemon) tickCycle(ctx context.Context) {
 // execution, whose runner owns the turn and silence deadlines. Every failure
 // is logged with its category and the daemon keeps running.
 func (d *Daemon) cycle(ctx context.Context, prefix string, immediate bool) {
+	kind := cycleRegular
+	if immediate {
+		kind = cycleImmediate
+	}
+	d.runCycle(ctx, prefix, kind)
+}
+
+// runCycle is cycle for any kind. An event cycle keeps the pull, because it
+// may claim work, but runs Loop.Advance and leaves the report alone.
+func (d *Daemon) runCycle(ctx context.Context, prefix string, kind cycleKind) {
+	immediate := kind == cycleImmediate
 	d.cycleMu.Lock()
 	defer d.cycleMu.Unlock()
 	if ctx.Err() != nil {
@@ -935,13 +977,17 @@ func (d *Daemon) cycle(ctx context.Context, prefix string, immediate bool) {
 	if d.loop != nil {
 		d.applyLabels()
 		d.opts.Overrides.Refresh()
-		err := d.loop.Tick(cycleCtx)
+		started, step := time.Now(), d.loop.Tick
+		if loop, ok := d.loop.(advancer); ok && kind == cycleEvent {
+			step = loop.Advance
+		}
+		err := step(cycleCtx)
 		if err != nil {
 			d.log.Warn(prefix+": tick failed, continuing",
 				"category", ErrorCategory(err), "error", err)
 		}
 		if loop, ok := d.loop.(interface{ Activity() symphony.Activity }); ok {
-			d.outcome.Store(&tickOutcome{Activity: loop.Activity(), err: err})
+			d.outcome.Store(&tickOutcome{Activity: loop.Activity(), started: started, err: err})
 		}
 	}
 	wctx, wcancel := context.WithTimeout(cycleCtx, d.cycleBound())
@@ -970,6 +1016,9 @@ func (d *Daemon) cycle(ctx context.Context, prefix string, immediate bool) {
 	if d.opts.mux != nil && !d.config().StateAPI.Enable {
 		return // nothing else reads the cached report
 	}
+	if kind == cycleEvent {
+		return
+	}
 	if immediate || d.tickCount.Add(1)%reportRefreshTicks == 1 {
 		d.refreshReport(ctx)
 	}
@@ -990,7 +1039,19 @@ func (d *Daemon) applyLabels() {
 // tickOutcome is what one completed cycle reported.
 type tickOutcome struct {
 	symphony.Activity
-	err error
+	started time.Time
+	err     error
+}
+
+// eventAt is when the loop's schedule asks for an event cycle, or zero. Work
+// that was already due when the cycle started is waiting for something else,
+// such as a host, and stays with the regular ticks; so does everything after
+// a failed cycle. A starved store is woken by the worker budget.
+func (o *tickOutcome) eventAt() time.Time {
+	if o.err != nil || o.Starved || !o.AdvanceAt.After(o.started) {
+		return time.Time{}
+	}
+	return o.AdvanceAt
 }
 
 // holdsNoClaims reports that the last cycle succeeded and left no claim to

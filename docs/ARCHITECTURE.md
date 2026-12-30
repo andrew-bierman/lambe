@@ -37,6 +37,12 @@ lambe run
   surfaces read the same state: status, logs/tui, MCP, Rex, HTTP state API
 ```
 
+The first tick runs at startup. Between ticks the loop reacts to its own
+events: when an agent finishes or a retry comes due, `Loop.Advance` collects
+the worker, starts due retries and fills free slots, at most once per second.
+Formula triggers, recovery, reconciliation of running agents, and retries
+after a gate or infrastructure error stay on the tick.
+
 With `multiplex.enable`, `daemon.Mux` runs one such daemon per task store in a
 single process. It replaces their tick loops with one scheduler, which scans a
 store when it is busy, due, or its database changed, and it shares one worker

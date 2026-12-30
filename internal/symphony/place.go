@@ -233,7 +233,7 @@ func (w *worker) run(ctx, daemonCtx context.Context, kind RetryKind, log *slog.L
 		// A restarted daemon must not judge a workspace an old agent can still change.
 		if err := l.stopRemoteAgent(ctx, s, remoteStopTimeout); err != nil {
 			log.Warn("gate held: worker host not ready", "host", s.host, "error", err)
-			w.schedule(s, RetryGate, l.ContinuationDelay)
+			w.postpone(s, RetryGate)
 			return
 		}
 		s.agentLive = true
