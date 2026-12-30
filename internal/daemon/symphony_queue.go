@@ -2,8 +2,8 @@ package daemon
 
 import (
 	"context"
-	"strings"
 
+	"github.com/andrew-bierman/lambe/internal/symphony"
 	"github.com/andrew-bierman/lambe/internal/tracker"
 )
 
@@ -41,7 +41,7 @@ func containsRequiredLabels(labels, requiredLabels []string) bool {
 	for _, required := range requiredLabels {
 		matched := false
 		for _, label := range labels {
-			if equalTrimLower(label, required) {
+			if symphony.EqualTrimLower(label, required) {
 				matched = true
 				break
 			}
@@ -51,28 +51,4 @@ func containsRequiredLabels(labels, requiredLabels []string) bool {
 		}
 	}
 	return true
-}
-
-func equalTrimLower(raw, lower string) bool {
-	trimmed := strings.TrimSpace(raw)
-	if len(trimmed) == len(lower) {
-		ascii := true
-		for i := range len(trimmed) {
-			a, b := trimmed[i], lower[i]
-			if a >= 0x80 || b >= 0x80 {
-				ascii = false
-				break
-			}
-			if a >= 'A' && a <= 'Z' {
-				a += 'a' - 'A'
-			}
-			if a != b {
-				return false
-			}
-		}
-		if ascii {
-			return true
-		}
-	}
-	return strings.ToLower(trimmed) == lower
 }

@@ -54,9 +54,9 @@ func (l *Loop) stateLists() ([]tracker.State, []tracker.State) {
 	return active, terminal
 }
 
-// equalTrimLower reports whether strings.ToLower(strings.TrimSpace(raw)) == lower
+// EqualTrimLower reports whether strings.ToLower(strings.TrimSpace(raw)) == lower
 // without allocating in the common ASCII case.
-func equalTrimLower(raw, lower string) bool {
+func EqualTrimLower(raw, lower string) bool {
 	trimmed := strings.TrimSpace(raw)
 	if len(trimmed) == len(lower) {
 		ascii := true
@@ -86,7 +86,7 @@ func stateContains(states []tracker.State, state tracker.State) bool {
 		return false
 	}
 	for _, s := range states {
-		if equalTrimLower(string(s), key) {
+		if EqualTrimLower(string(s), key) {
 			return true
 		}
 	}
@@ -125,7 +125,7 @@ func (l *Loop) issueDisposition(issue tracker.Issue, exists bool) issueDispositi
 		for _, required := range l.Loader.Current().RequiredLabels {
 			matched := false
 			for _, label := range issue.Labels {
-				if equalTrimLower(label, required) {
+				if EqualTrimLower(label, required) {
 					matched = true
 					break
 				}

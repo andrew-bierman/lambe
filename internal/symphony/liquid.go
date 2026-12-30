@@ -53,6 +53,9 @@ var (
 
 	liquidTemplateCacheMu sync.RWMutex
 	liquidTemplateCache   = make(map[string]*liquid.Template)
+	// liquidTemplateCacheOrder records insertion order so eviction drops
+	// the oldest entry instead of clearing the whole cache.
+	liquidTemplateCacheOrder []string
 
 	nullableIssueKeys = [...]string{
 		"description", "branch_name", "url", "assignee_id", "created_at", "updated_at",
@@ -71,12 +74,24 @@ func parseLiquid(body string) (*liquid.Template, error) {
 		return nil, fmt.Errorf("template_parse_error: %w", parseErr)
 	}
 	liquidTemplateCacheMu.Lock()
-	if len(liquidTemplateCache) >= maxLiquidTemplateCache {
-		clear(liquidTemplateCache)
+	if _, ok := liquidTemplateCache[body]; !ok {
+		for len(liquidTemplateCache) >= maxLiquidTemplateCache {
+			delete(liquidTemplateCache, liquidTemplateCacheOrder[0])
+			liquidTemplateCacheOrder = liquidTemplateCacheOrder[1:]
+		}
+		liquidTemplateCache[body] = parsed
+		liquidTemplateCacheOrder = append(liquidTemplateCacheOrder, body)
 	}
-	liquidTemplateCache[body] = parsed
 	liquidTemplateCacheMu.Unlock()
 	return parsed, nil
+}
+
+// resetLiquidTemplateCache empties the template cache. Tests only.
+func resetLiquidTemplateCache() {
+	liquidTemplateCacheMu.Lock()
+	clear(liquidTemplateCache)
+	liquidTemplateCacheOrder = nil
+	liquidTemplateCacheMu.Unlock()
 }
 
 func renderLiquid(body string, bindings liquid.Bindings) (string, error) {

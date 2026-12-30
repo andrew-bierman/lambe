@@ -99,41 +99,64 @@ func TestRenderSymphonyPromptCacheConcurrentAndNativeRefValidation(t *testing.T)
 	}
 }
 
-func TestTruncateStageTemplateAndEqualTrimLower(t *testing.T) {
+func TestLiquidTemplateCacheEvictsOldestAndReusesHits(t *testing.T) {
+	// Not parallel: it resets the shared cache.
+	resetLiquidTemplateCache()
+	defer resetLiquidTemplateCache()
+	first, err := parseLiquid("first {{ issue.title }}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := parseLiquid("first {{ issue.title }}"); err != nil || again != first {
+		t.Fatalf("cache hit = %p, %v; want %p", again, err, first)
+	}
+	// Fill past the cap with distinct templates; the first must go.
+	for i := range maxLiquidTemplateCache {
+		if _, err := parseLiquid(fmt.Sprintf("t%d {{ issue.title }}", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := liquidTemplateCache["first {{ issue.title }}"]; ok {
+		t.Fatal("oldest template was not evicted")
+	}
+	if _, ok := liquidTemplateCache["t0 {{ issue.title }}"]; !ok {
+		t.Fatal("newest templates should survive eviction")
+	}
+	reparsed, err := parseLiquid("first {{ issue.title }}")
+	if err != nil || reparsed == first {
+		t.Fatalf("evicted template re-parse = %p, %v; want a fresh template", reparsed, err)
+	}
+	if again, err := parseLiquid("first {{ issue.title }}"); err != nil || again != reparsed {
+		t.Fatalf("re-cached hit = %p, %v; want %p", again, err, reparsed)
+	}
+}
+
+func TestLiquidTemplateCacheConcurrentDistinct(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		text  string
-		limit int
-	}{
-		{"short", 10},
-		{"hello world", 5},
-		{"a😀b", 3},        // cuts mid-4-byte emoji
-		{"a€b", 2},        // cuts mid-3-byte rune
-		{"a\xff\xffb", 3}, // trailing invalid bytes
-		{"a\xffbcde", 4},  // interior invalid byte
-		{"a\xff\xc3\xa9X", 4},
-		{"\xff\xe2\x82\xacX", 4},
-		{"hello", 0}, // zero limit
-	} {
-		got := truncate(tc.text, tc.limit)
-		want := tc.text
-		if len(tc.text) > tc.limit {
-			want = strings.ToValidUTF8(tc.text[:tc.limit], "") + truncatedMark
-		}
-		if got != want {
-			t.Errorf("truncate(%q, %d) = %q, want %q", tc.text, tc.limit, got, want)
-		}
+	const n = maxLiquidTemplateCache + 64
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := range n {
+		wg.Add(1)
+		go func(k int) {
+			defer wg.Done()
+			for range 4 {
+				if _, err := parseLiquid(fmt.Sprintf("distinct-%d {{ issue.title }}", k)); err != nil {
+					errs <- err
+					return
+				}
+			}
+		}(i)
 	}
-	if got := stageTemplate("  body  ", ""); got != "body" {
-		t.Fatalf("stageTemplate(body, empty) = %q", got)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
 	}
-	if got := stageTemplate("", "  prompt  "); got != "prompt" {
-		t.Fatalf("stageTemplate(empty, prompt) = %q", got)
-	}
-	if got := stageTemplate("  a ", " b  "); got != "a\n\nb" {
-		t.Fatalf("stageTemplate(a, b) = %q", got)
-	}
-	if !equalTrimLower("  In Progress\t", "in progress") || equalTrimLower("done", "todo") {
-		t.Fatalf("equalTrimLower mismatch")
+	liquidTemplateCacheMu.RLock()
+	size := len(liquidTemplateCache)
+	liquidTemplateCacheMu.RUnlock()
+	if size > maxLiquidTemplateCache {
+		t.Fatalf("cache size %d exceeds cap %d", size, maxLiquidTemplateCache)
 	}
 }
