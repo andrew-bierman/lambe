@@ -116,7 +116,21 @@ func ContainsFoldASCII(s, lowerSubstr string) bool {
 	return false
 }
 
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
 func containsAnyFoldASCII(s string, keywords []string) bool {
+	// Case-insensitive regexes also fold Unicode runes, so the ASCII keyword
+	// fast path is only exact for ASCII text.
+	if !isASCII(s) {
+		return true
+	}
 	for _, kw := range keywords {
 		if ContainsFoldASCII(s, kw) {
 			return true

@@ -79,12 +79,21 @@ func (c *LimitClassifier) Classify(text string) float64 {
 	if text == "" {
 		return 0
 	}
+	ascii := true
+	for i := 0; i < len(text); i++ {
+		if text[i] >= 0x80 {
+			ascii = false
+			break
+		}
+	}
 	best := 0.0
 	for _, p := range c.patterns {
 		if p.weight <= best {
 			continue
 		}
-		if p.keyword != "" && !harness.ContainsFoldASCII(text, p.keyword) {
+		// Case-insensitive regexes also fold Unicode runes, so the ASCII
+		// keyword fast path is only exact for ASCII text.
+		if p.keyword != "" && ascii && !harness.ContainsFoldASCII(text, p.keyword) {
 			continue
 		}
 		if p.re.MatchString(text) {

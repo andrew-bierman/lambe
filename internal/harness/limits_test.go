@@ -30,6 +30,7 @@ func TestClassifyLimitText(t *testing.T) {
 		{"overloaded error", "API returned overloaded_error", true, time.Time{}},
 		{"model capacity", "Model is at capacity; try again in 1h 15m", true, now.Add(75 * time.Minute)},
 		{"unix pipe reset", "Usage limit reached|1780318800", true, time.Date(2026, 6, 1, 13, 0, 0, 0, time.UTC)},
+		{"unicode fold request limit", "too many reque\u017fts", true, time.Time{}},
 		{"local disk quota ignored", "write /workspace/out: disk quota exceeded", false, time.Time{}},
 		{"normal error ignored", "command exited with status 1", false, time.Time{}},
 		{"empty text ignored", "", false, time.Time{}},
