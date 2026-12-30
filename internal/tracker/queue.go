@@ -2,6 +2,7 @@ package tracker
 
 import (
 	"context"
+	"slices"
 	"strings"
 )
 
@@ -76,6 +77,9 @@ func FilterReadinessRows(ctx context.Context, tr Tracker, rows []ReadinessRow, e
 			ids = append(ids, row.ID)
 		}
 	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
 	records, err := tr.Dispatchable(ctx, DispatchQuery{IDs: ids})
 	if err != nil {
 		return nil, err
@@ -83,6 +87,13 @@ func FilterReadinessRows(ctx context.Context, tr Tracker, rows []ReadinessRow, e
 	byID := make(map[string]Issue, len(records))
 	for _, issue := range records {
 		byID[issue.ID] = issue
+	}
+	var anySet map[string]struct{}
+	if len(anyLabels) > 4 {
+		anySet = make(map[string]struct{}, len(anyLabels))
+		for _, route := range anyLabels {
+			anySet[route] = struct{}{}
+		}
 	}
 	out := rows[:0]
 	for _, row := range rows {
@@ -92,7 +103,7 @@ func FilterReadinessRows(ctx context.Context, tr Tracker, rows []ReadinessRow, e
 			// unverifiable row is never served.
 			continue
 		}
-		keep, blocked, reason := laneVerdict(IssueLabels(issue), every, anyLabels)
+		keep, blocked, reason := laneVerdict(IssueLabels(issue), every, anyLabels, anySet)
 		if !keep {
 			continue
 		}
@@ -108,18 +119,32 @@ func FilterReadinessRows(ctx context.Context, tr Tracker, rows []ReadinessRow, e
 // laneVerdict applies the label lanes to one issue's labels. keep reports
 // whether the issue belongs to any configured lane; blocked and reason
 // carry the ambiguity verdict for an issue the dispatcher would refuse.
-func laneVerdict(issueLabels, every, anyLabels []string) (keep, blocked bool, reason string) {
+func laneVerdict(issueLabels, every, anyLabels []string, anySet map[string]struct{}) (keep, blocked bool, reason string) {
 	if len(anyLabels) > 0 {
+		var firstMatch string
 		var matched []string
+		count := 0
 		for _, label := range issueLabels {
-			for _, route := range anyLabels {
-				if label == route {
-					matched = append(matched, label)
-					break
-				}
+			var hit bool
+			if anySet != nil {
+				_, hit = anySet[label]
+			} else {
+				hit = slices.Contains(anyLabels, label)
 			}
+			if !hit {
+				continue
+			}
+			switch count {
+			case 0:
+				firstMatch = label
+			case 1:
+				matched = []string{firstMatch, label}
+			default:
+				matched = append(matched, label)
+			}
+			count++
 		}
-		switch len(matched) {
+		switch count {
 		case 0:
 			return false, false, ""
 		case 1:
@@ -129,12 +154,23 @@ func laneVerdict(issueLabels, every, anyLabels []string) (keep, blocked bool, re
 		}
 	}
 	if len(every) > 0 {
-		seen := make(map[string]bool, len(issueLabels))
+		if len(issueLabels) == 0 {
+			return false, false, ""
+		}
+		if len(issueLabels) <= 8 {
+			for _, label := range every {
+				if !slices.Contains(issueLabels, label) {
+					return false, false, ""
+				}
+			}
+			return true, false, ""
+		}
+		seen := make(map[string]struct{}, len(issueLabels))
 		for _, label := range issueLabels {
-			seen[label] = true
+			seen[label] = struct{}{}
 		}
 		for _, label := range every {
-			if !seen[label] {
+			if _, ok := seen[label]; !ok {
 				return false, false, ""
 			}
 		}

@@ -369,24 +369,69 @@ func normalizeState(state string) string {
 	return strings.ToLower(strings.TrimSpace(state))
 }
 
+var (
+	utf8BOM     = []byte("\ufeff")
+	crlfBytes   = []byte("\r\n")
+	lfBytes     = []byte("\n")
+	frontDash   = []byte("---")
+	frontEllips = []byte("...")
+)
+
+func normalizeCRLFBytes(b []byte) []byte {
+	if !bytes.Contains(b, crlfBytes) {
+		return b
+	}
+	return bytes.ReplaceAll(b, crlfBytes, lfBytes)
+}
+
+func nextRawLine(b []byte, pos int) (line []byte, next int, hasNL bool) {
+	if i := bytes.IndexByte(b[pos:], '\n'); i >= 0 {
+		end := pos + i
+		next = end + 1
+		if end > pos && b[end-1] == '\r' {
+			end--
+		}
+		return b[pos:end], next, true
+	}
+	return b[pos:], len(b), false
+}
+
 // splitFrontMatter separates the optional leading YAML front matter from
 // the body. Front matter is the block between an opening line of --- and a
 // closing line of --- or .... A UTF-8 byte order mark and trailing blanks on
 // a delimiter are ignored: reading either as "no front matter" would send the
 // configuration to the agent as its prompt.
 func splitFrontMatter(content []byte) (front, body []byte, err error) {
-	content = bytes.TrimPrefix(content, []byte("\ufeff"))
-	text := strings.ReplaceAll(string(content), "\r\n", "\n")
-	lines := strings.Split(text, "\n")
-	if strings.TrimRight(lines[0], " \t") != "---" {
+	content = bytes.TrimPrefix(content, utf8BOM)
+	first, pos, hasNL := nextRawLine(content, 0)
+	if !bytes.Equal(bytes.TrimRight(first, " \t"), frontDash) {
 		return nil, content, nil
 	}
-	for i := 1; i < len(lines); i++ {
-		if line := strings.TrimRight(lines[i], " \t"); line == "---" || line == "..." {
-			front = []byte(strings.Join(lines[1:i], "\n"))
-			body = []byte(strings.Join(lines[i+1:], "\n"))
+	if !hasNL {
+		return nil, nil, fmt.Errorf("%w: WORKFLOW.md: unterminated front matter", ErrWorkflowParse)
+	}
+	frontStart := pos
+	for pos <= len(content) {
+		lineStart := pos
+		line, next, lineHasNL := nextRawLine(content, pos)
+		trimmed := bytes.TrimRight(line, " \t")
+		if bytes.Equal(trimmed, frontDash) || bytes.Equal(trimmed, frontEllips) {
+			if lineStart > frontStart {
+				frontEnd := lineStart - 1
+				if frontEnd > frontStart && content[frontEnd-1] == '\r' {
+					frontEnd--
+				}
+				front = normalizeCRLFBytes(content[frontStart:frontEnd])
+			}
+			if lineHasNL {
+				body = normalizeCRLFBytes(content[next:])
+			}
 			return front, body, nil
 		}
+		if !lineHasNL {
+			break
+		}
+		pos = next
 	}
 	return nil, nil, fmt.Errorf("%w: WORKFLOW.md: unterminated front matter", ErrWorkflowParse)
 }
@@ -466,35 +511,58 @@ func ExpandEnv(s string, env EnvLookup) (string, error) {
 
 // expandEnv performs $VAR resolution over one string.
 func expandEnv(s string, env EnvLookup, trackerSecrets []string) (string, error) {
+	if strings.IndexByte(s, '$') < 0 {
+		return s, nil
+	}
+	matches := envToken.FindAllStringSubmatchIndex(s, -1)
+	if len(matches) == 0 {
+		return s, nil
+	}
 	var missing []string
 	var blocked []string
-	out := envToken.ReplaceAllStringFunc(s, func(m string) string {
-		groups := envToken.FindStringSubmatch(m)
-		name, def := groups[1], groups[3]
-		if name == "" {
-			name = groups[4]
-			def = ""
+	var b strings.Builder
+	b.Grow(len(s))
+	last := 0
+	for _, idx := range matches {
+		b.WriteString(s[last:idx[0]])
+		last = idx[1]
+		var name, def string
+		hasDef := false
+		if idx[2] >= 0 {
+			name = s[idx[2]:idx[3]]
+			if idx[4] >= 0 {
+				hasDef = true
+				if idx[6] >= 0 {
+					def = s[idx[6]:idx[7]]
+				}
+			}
+		} else if idx[8] >= 0 {
+			name = s[idx[8]:idx[9]]
 		}
 		if slices.Contains(trackerSecrets, name) {
 			blocked = append(blocked, name)
-			return m
+			b.WriteString(s[idx[0]:idx[1]])
+			continue
 		}
 		if val, ok := env(name); ok {
-			return val
+			b.WriteString(val)
+			continue
 		}
-		if groups[2] != "" {
-			return def // ${VAR:-default}
+		if hasDef {
+			b.WriteString(def) // ${VAR:-default}
+			continue
 		}
 		missing = append(missing, name)
-		return m
-	})
+		b.WriteString(s[idx[0]:idx[1]])
+	}
+	b.WriteString(s[last:])
 	if len(blocked) > 0 {
 		return "", fmt.Errorf("WORKFLOW.md: tracker credentials must be read from the adapter environment, not interpolated: %s", strings.Join(blocked, ", "))
 	}
 	if len(missing) > 0 {
 		return "", fmt.Errorf("WORKFLOW.md: unset environment variable %q without default", strings.Join(missing, ", "))
 	}
-	return out, nil
+	return b.String(), nil
 }
 
 // hashContent returns the hex sha256 of the file content, used as the
@@ -521,7 +589,11 @@ var filters = map[string]func(string) string{
 // An unknown variable or filter is a hard error — rendering never silently
 // produces empty output.
 func render(tpl string, vars map[string]any) (string, error) {
+	if !strings.Contains(tpl, "{{") {
+		return tpl, nil
+	}
 	var b strings.Builder
+	b.Grow(len(tpl))
 	for {
 		loc := templateToken.FindStringSubmatchIndex(tpl)
 		if loc == nil {
@@ -560,9 +632,10 @@ func render(tpl string, vars map[string]any) (string, error) {
 // the key's value is returned — this lets {{ issue }} render the issue title
 // while {{ issue.identifier }} traverses normally.
 func resolveVar(vars map[string]any, name string) (any, error) {
-	parts := strings.Split(name, ".")
 	var current any = vars
-	for i, part := range parts {
+	rest := name
+	for {
+		part, after, hasMore := strings.Cut(rest, ".")
 		m, ok := current.(map[string]any)
 		if !ok {
 			return nil, fmt.Errorf("unknown template variable %q", name)
@@ -571,18 +644,19 @@ func resolveVar(vars map[string]any, name string) (any, error) {
 		if !ok {
 			return nil, fmt.Errorf("unknown template variable %q", name)
 		}
-		// Bare variable name that resolved to a map: if the map has a key
-		// matching the variable's root name, treat that as the string value
-		// for backward compatibility (e.g. {{ issue }} == {{ issue.issue }}).
-		if i == len(parts)-1 {
+		if !hasMore {
+			// Bare variable name that resolved to a map: if the map has a key
+			// matching the variable's root name, treat that as the string value
+			// for backward compatibility (e.g. {{ issue }} == {{ issue.issue }}).
 			if inner, ok := current.(map[string]any); ok {
 				if self, ok := inner[part]; ok {
 					return self, nil
 				}
 			}
+			return current, nil
 		}
+		rest = after
 	}
-	return current, nil
 }
 
 // RenderPrompt renders the WORKFLOW.md body over the spec-mandated issue

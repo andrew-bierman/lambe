@@ -68,10 +68,11 @@ func (h *host) overloaded() bool {
 // Pool places runs on the daemon's machine and its worker hosts. It
 // implements symphony.HostPool and is safe for concurrent use.
 type Pool struct {
-	opts  Options
-	mu    sync.Mutex
-	hosts []*host // the daemon's machine first, then configuration order
-	slots map[string]*host
+	opts   Options
+	mu     sync.Mutex
+	hosts  []*host // the daemon's machine first, then configuration order
+	byName map[string]*host
+	slots  map[string]*host
 }
 
 var _ symphony.HostPool = (*Pool)(nil)
@@ -91,16 +92,27 @@ func NewPool(opts Options) *Pool {
 	if opts.Worker.ProbeTimeout <= 0 {
 		opts.Worker.ProbeTimeout = defaultProbeTimeout
 	}
-	p := &Pool{opts: opts, slots: map[string]*host{}}
-	p.hosts = append(p.hosts, &host{
+	p := &Pool{
+		opts:   opts,
+		hosts:  make([]*host, 0, len(opts.Hosts)+1),
+		byName: make(map[string]*host, len(opts.Hosts)+1),
+		slots:  map[string]*host{},
+	}
+	local := &host{
 		name: symphony.LocalHost, label: opts.Machine, capabilities: opts.Capabilities,
 		limit: opts.Worker.LocalMaxConcurrent, online: true, known: true,
-	})
+	}
+	p.hosts = append(p.hosts, local)
+	p.byName[local.name] = local
 	for _, cfg := range opts.Hosts {
-		p.hosts = append(p.hosts, &host{
+		h := &host{
 			name: cfg.Name, label: cfg.Name, capabilities: cfg.Capabilities,
 			cfg: cfg, limit: max(1, cfg.MaxConcurrent),
-		})
+		}
+		p.hosts = append(p.hosts, h)
+		if _, exists := p.byName[h.name]; !exists {
+			p.byName[h.name] = h
+		}
 	}
 	return p
 }
@@ -124,12 +136,7 @@ func (p *Pool) Eligible(labels []string) bool {
 }
 
 func (p *Pool) find(name string) *host {
-	for _, h := range p.hosts {
-		if h.name == name {
-			return h
-		}
-	}
-	return nil
+	return p.byName[name]
 }
 
 // Reserve implements symphony.HostPool. Work already placed on the daemon's
@@ -141,12 +148,12 @@ func (p *Pool) Reserve(req symphony.HostRequest) (string, error) {
 }
 
 func (p *Pool) reserve(id string, req symphony.HostRequest) (string, error) {
+	rules := ParseRules(Labels(req.Issue))
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if h := p.slots[id]; h != nil {
 		return h.name, nil
 	}
-	rules := ParseRules(Labels(req.Issue))
 	take := func(h *host) (string, error) {
 		h.active++
 		p.slots[id] = h
