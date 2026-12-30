@@ -729,3 +729,85 @@ func TestReviewProcessEnvCannotBeOverridden(t *testing.T) {
 		t.Errorf("extra env dropped: %v", env)
 	}
 }
+
+func TestLoadHeadContractsBatchesSubdirDeduplicatesAndRejectsTree(t *testing.T) {
+	dir := reviewRepo(t, map[string]string{
+		"REVIEW.md":      "root review\n",
+		"docs/POLICY.md": "nested policy\nwithout trailing newline",
+		"WORKFLOW.md":    "workflow body\n",
+		"docs/EXTRA.md":  "extra\n",
+	})
+	contracts, err := LoadHeadContracts(context.Background(), dir, []string{"REVIEW.md", "docs/POLICY.md", "REVIEW.md", "WORKFLOW.md"})
+	if err != nil {
+		t.Fatalf("LoadHeadContracts: %v", err)
+	}
+	if len(contracts.Files) != 3 {
+		t.Fatalf("files = %d, want 3 deduplicated files", len(contracts.Files))
+	}
+	if contracts.Files[0].Path != "REVIEW.md" || contracts.Files[1].Path != "docs/POLICY.md" || contracts.Files[2].Path != "WORKFLOW.md" {
+		t.Fatalf("unexpected file order: %+v", contracts.Files)
+	}
+	if contracts.Files[1].Content != "nested policy\nwithout trailing newline" {
+		t.Fatalf("subdir file content = %q", contracts.Files[1].Content)
+	}
+	if _, err := LoadHeadContracts(context.Background(), dir, []string{"docs"}); !errors.Is(err, ErrReviewContractMissing) {
+		t.Fatalf("directory path error = %v, want ErrReviewContractMissing", err)
+	}
+}
+
+func TestParseReviewResultHandlesStrayQuotesAndLinearLargeInput(t *testing.T) {
+	cases := []struct {
+		name        string
+		output      string
+		wantVerdict ReviewVerdict
+		wantSummary string
+	}{
+		{
+			name:        "unmatched quote in prose before json",
+			output:      "User's \"draft note without closing quote\n{\"verdict\":\"pass\",\"summary\":\"ok\"}",
+			wantVerdict: ReviewPass,
+			wantSummary: "ok",
+		},
+		{
+			name:        "unclosed brace and stray quote on earlier line",
+			output:      "diff { stray \"quote\n{\"verdict\":\"fail\",\"summary\":\"found bug\",\"findings\":[\"fix it\"]}",
+			wantVerdict: ReviewFail,
+			wantSummary: "found bug",
+		},
+		{
+			name:        "braces inside json string values",
+			output:      `log {"verdict":"pass","summary":"handles } and { safely"}`,
+			wantVerdict: ReviewPass,
+			wantSummary: "handles } and { safely",
+		},
+		{
+			name:        "many unclosed braces before verdict",
+			output:      strings.Repeat("{ ", 40_000) + "\n{\"verdict\":\"pass\",\"summary\":\"linear\"}",
+			wantVerdict: ReviewPass,
+			wantSummary: "linear",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseReviewResult(tc.output)
+			if err != nil {
+				t.Fatalf("ParseReviewResult: %v", err)
+			}
+			if got.Verdict != tc.wantVerdict || got.Summary != tc.wantSummary {
+				t.Fatalf("got = %+v, want %q / %q", got, tc.wantVerdict, tc.wantSummary)
+			}
+		})
+	}
+}
+
+func TestRunnerZeroValuePinDoesNotPanic(t *testing.T) {
+	dir := t.TempDir()
+	r := &Runner{Dir: dir}
+	if err := r.Pin("rev-1"); err != nil {
+		t.Fatalf("Pin on zero-value Runner: %v", err)
+	}
+	specs, err := r.ensurePin("rev-1")
+	if err != nil || len(specs) != 0 {
+		t.Fatalf("ensurePin = %+v, %v", specs, err)
+	}
+}

@@ -53,8 +53,14 @@ func runProcess(ctx context.Context, dir string, stdout, stderr io.Writer, argv 
 // runProcessEnv is runProcess with an explicit environment. A nil env inherits
 // the current process environment.
 func runProcessEnv(ctx context.Context, dir string, env []string, stdout, stderr io.Writer, argv []string) error {
+	return runProcessEnvStdin(ctx, dir, env, nil, stdout, stderr, argv)
+}
+
+// runProcessEnvStdin runs argv in its own process group with optional stdin
+// and explicit environment.
+func runProcessEnvStdin(ctx context.Context, dir string, env []string, stdin io.Reader, stdout, stderr io.Writer, argv []string) error {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) // #nosec G204 -- validated operator configuration or fixed argv
-	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, stdout, stderr
+	cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr = dir, stdin, stdout, stderr
 	if env != nil {
 		cmd.Env = env
 	}
