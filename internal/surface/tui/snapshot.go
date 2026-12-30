@@ -170,6 +170,7 @@ func (m *Model) setRuns(runs []daemon.LiveRun) {
 }
 
 func (m *Model) replaceListItems(items []list.Item) {
+	m.idWidthValid = false
 	if filter := m.list.SetItems(items); filter != nil {
 		m.list, _ = m.list.Update(filter())
 		m.list.SetSize(m.list.Width(), m.list.Height())

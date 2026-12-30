@@ -56,10 +56,10 @@ func fitBlock(content string, width, height int) string {
 	if width <= 0 || height <= 0 {
 		return ""
 	}
-	lines := strings.SplitN(content, "\n", height+1)
-	for i := range min(len(lines), height) {
-		lines[i] = ansi.Truncate(lines[i], width, "")
+	if content == "" {
+		return fitLines(nil, width, height)
 	}
+	lines := strings.SplitN(content, "\n", height+1)
 	return fitLines(lines, width, height)
 }
 

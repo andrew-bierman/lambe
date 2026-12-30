@@ -3,7 +3,7 @@ package tui
 import (
 	"fmt"
 	"os"
-	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -12,6 +12,8 @@ import (
 	"github.com/charmbracelet/bubbles/list"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/andrew-bierman/lambe/internal/daemon"
 )
 
 // hostLabel is the short host name shown in the header, cached once per process.
@@ -24,14 +26,59 @@ var hostLabel = sync.OnceValue(func() string {
 	return short
 })
 
+type workflowCacheKey struct {
+	valid   bool
+	rev     uint64
+	runsLen int
+	histLen int
+	runsPtr *daemon.LiveRun
+	histPtr *daemon.LiveRun
+}
+
+func (m *Model) currentWorkflowCacheKey() workflowCacheKey {
+	k := workflowCacheKey{
+		valid:   true,
+		rev:     m.historyRev,
+		runsLen: len(m.snapshot.Runs),
+		histLen: len(m.snapshot.History),
+	}
+	if len(m.snapshot.Runs) > 0 {
+		k.runsPtr = &m.snapshot.Runs[0]
+	}
+	if len(m.snapshot.History) > 0 {
+		k.histPtr = &m.snapshot.History[0]
+	}
+	return k
+}
+
 // workflowLabel names the workflow(s) the snapshot is serving.
 func (m *Model) workflowLabel() string {
-	var names []string
+	key := m.currentWorkflowCacheKey()
+	if m.wfLabelKey == key {
+		return m.wfLabelCached
+	}
+	first := ""
+	var extra map[string]struct{}
 	add := func(w string) {
-		w = oneLine(w)
-		if w != "" && !slices.Contains(names, w) {
-			names = append(names, w)
+		if w == "" {
+			return
 		}
+		w = oneLine(w)
+		if w == "" {
+			return
+		}
+		if first == "" {
+			first = w
+			return
+		}
+		if w == first {
+			return
+		}
+		if extra == nil {
+			extra = map[string]struct{}{first: {}, w: {}}
+			return
+		}
+		extra[w] = struct{}{}
 	}
 	for _, run := range m.snapshot.Runs {
 		add(run.Workflow)
@@ -39,13 +86,13 @@ func (m *Model) workflowLabel() string {
 	for _, run := range m.snapshot.History {
 		add(run.Workflow)
 	}
-	switch len(names) {
-	case 0:
-		return ""
-	case 1:
-		return names[0]
+	label := first
+	if len(extra) > 1 {
+		label = strconv.Itoa(len(extra)) + " workflows"
 	}
-	return fmt.Sprintf("%d workflows", len(names))
+	m.wfLabelKey = key
+	m.wfLabelCached = label
+	return label
 }
 
 type fitSegment struct {
@@ -56,24 +103,53 @@ type fitSegment struct {
 // fitSegments joins segments with gap, dropping the highest-ranked ones until
 // the line fits width.
 func fitSegments(segs []fitSegment, gap string, width int) string {
-	segs = slices.Clone(segs)
-	join := func() string {
-		parts := make([]string, len(segs))
-		for i, s := range segs {
-			parts[i] = s.text
-		}
-		return strings.Join(parts, gap)
+	if len(segs) == 0 {
+		return ""
 	}
-	for len(segs) > 1 && lipgloss.Width(join()) > width {
-		worst := 0
+	if len(segs) == 1 {
+		return ansi.Truncate(segs[0].text, width, "…")
+	}
+	widths := make([]int, len(segs))
+	gapW := lipgloss.Width(gap)
+	totalW := (len(segs) - 1) * gapW
+	for i, s := range segs {
+		w := lipgloss.Width(s.text)
+		widths[i] = w
+		totalW += w
+	}
+	dropped := make([]bool, len(segs))
+	remaining := len(segs)
+	for remaining > 1 && totalW > width {
+		worst := -1
 		for i, s := range segs {
-			if s.rank >= segs[worst].rank {
+			if dropped[i] {
+				continue
+			}
+			if worst < 0 || s.rank >= segs[worst].rank {
 				worst = i
 			}
 		}
-		segs = slices.Delete(segs, worst, worst+1)
+		dropped[worst] = true
+		remaining--
+		totalW -= widths[worst] + gapW
 	}
-	return ansi.Truncate(join(), width, "…")
+	var b strings.Builder
+	first := true
+	for i, s := range segs {
+		if dropped[i] {
+			continue
+		}
+		if !first {
+			b.WriteString(gap)
+		}
+		first = false
+		b.WriteString(s.text)
+	}
+	out := b.String()
+	if totalW <= width {
+		return out
+	}
+	return ansi.Truncate(out, width, "…")
 }
 
 func (m *Model) renderHeader() string {
@@ -99,16 +175,18 @@ func (m *Model) renderHeader() string {
 			}
 		}
 	}
-	counts := []fitSegment{{on(valueStyle).Render(fmt.Sprintf("%d active", active)) +
-		on(dimStyle).Render(" · ") + on(valueStyle).Render(fmt.Sprintf("%d waiting", waiting)), 1}}
-	if stalled > 0 {
-		counts = append([]fitSegment{{on(redStyle.Bold(true)).Render(fmt.Sprintf("⚠ %d stalled", stalled)), 0}}, counts...)
-	}
+	counts := make([]fitSegment, 0, 2)
 	if m.width < 60 { // glyph counts, warning first so truncation never hides it
-		counts = []fitSegment{{on(valueStyle).Render(fmt.Sprintf("%d▶ %d↻", active, waiting)), 1}}
 		if stalled > 0 {
-			counts = append([]fitSegment{{on(redStyle.Bold(true)).Render(fmt.Sprintf("⚠%d", stalled)), 0}}, counts...)
+			counts = append(counts, fitSegment{on(redStyle.Bold(true)).Render("⚠" + strconv.Itoa(stalled)), 0})
 		}
+		counts = append(counts, fitSegment{on(valueStyle).Render(strconv.Itoa(active) + "▶ " + strconv.Itoa(waiting) + "↻"), 1})
+	} else {
+		if stalled > 0 {
+			counts = append(counts, fitSegment{on(redStyle.Bold(true)).Render("⚠ " + strconv.Itoa(stalled) + " stalled"), 0})
+		}
+		counts = append(counts, fitSegment{on(valueStyle).Render(strconv.Itoa(active)+" active") +
+			on(dimStyle).Render(" · ") + on(valueStyle).Render(strconv.Itoa(waiting)+" waiting"), 1})
 	}
 
 	context := "demo"
@@ -178,7 +256,7 @@ func (m *Model) renderTabs() string {
 			case 2:
 				name = t.label[:1]
 			}
-			count := fmt.Sprintf("%d", t.count)
+			count := strconv.Itoa(t.count)
 			style, countStyle := dimStyle, dimStyle
 			if t.alarm && !t.active {
 				countStyle = retryStyle.Bold(true)
@@ -202,7 +280,9 @@ func (m *Model) renderTabs() string {
 		line = render(tier)
 	}
 	line = ansi.Truncate(line, m.width, "")
-	line += strings.Repeat(" ", max(0, m.width-lipgloss.Width(line)))
+	if padW := m.width - lipgloss.Width(line); padW > 0 {
+		line += strings.Repeat(" ", padW)
+	}
 	return line
 }
 
@@ -257,37 +337,28 @@ func (m *Model) hints() []hint {
 }
 
 func (m *Model) renderHints(width int) string {
-	hs := slices.DeleteFunc(m.hints(), func(h hint) bool { return !h.b.Enabled() })
-	if m.width < 44 { // the bare "?" is recognisable and saves seven columns
-		for i := range hs {
-			if hs[i].b.Help().Key == "?" {
-				hs[i].b.SetHelp("?", "")
-			}
-		}
-	}
+	rawHints := m.hints()
 	keyStyle := valueStyle.Bold(true).Background(footerColor)
 	descriptionStyle := dimStyle.Background(footerColor)
 	gap := footerStyle.Render("  ")
-	render := func() string {
-		parts := make([]string, len(hs))
-		for i, h := range hs {
-			parts[i] = keyStyle.Render(h.b.Help().Key)
-			if desc := h.b.Help().Desc; desc != "" {
-				parts[i] += descriptionStyle.Render(" " + desc)
-			}
+	segs := make([]fitSegment, 0, len(rawHints))
+	narrowHelp := m.width < 44
+	for _, h := range rawHints {
+		if !h.b.Enabled() {
+			continue
 		}
-		return strings.Join(parts, gap)
-	}
-	for len(hs) > 1 && lipgloss.Width(render()) > width {
-		worst := 0
-		for i, h := range hs {
-			if h.rank >= hs[worst].rank {
-				worst = i
-			}
+		help := h.b.Help()
+		k, desc := help.Key, help.Desc
+		if narrowHelp && k == "?" { // the bare "?" is recognisable and saves seven columns
+			desc = ""
 		}
-		hs = slices.Delete(hs, worst, worst+1)
+		text := keyStyle.Render(k)
+		if desc != "" {
+			text += descriptionStyle.Render(" " + desc)
+		}
+		segs = append(segs, fitSegment{text: text, rank: h.rank})
 	}
-	return ansi.Truncate(render(), width, "…")
+	return fitSegments(segs, gap, width)
 }
 
 func (m *Model) renderFooter() string {
