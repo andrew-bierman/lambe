@@ -195,7 +195,7 @@ func (m *Model) previewBar(width int) string {
 		timing := ""
 		switch {
 		case !run.WakeAt.IsZero():
-			timing = "retry in " + ageText(run.WakeAt.Sub(now))
+			timing = "retry " + countdownText(run.WakeAt.Sub(now))
 		case stalled > 0:
 			timing = "silent " + shortAge(stalled)
 		case m.alive && !run.LastOutputAt.IsZero() && run.Phase == "running":

@@ -5,6 +5,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/charmbracelet/bubbles/key"
@@ -13,15 +14,15 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// hostLabel is the short host name shown in the header.
-func hostLabel() string {
+// hostLabel is the short host name shown in the header, cached once per process.
+var hostLabel = sync.OnceValue(func() string {
 	name, err := os.Hostname()
 	if err != nil || name == "" {
 		return "localhost"
 	}
 	short, _, _ := strings.Cut(name, ".")
 	return short
-}
+})
 
 // workflowLabel names the workflow(s) the snapshot is serving.
 func (m *Model) workflowLabel() string {
