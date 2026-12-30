@@ -337,12 +337,14 @@ func New(source StateSource, ln net.Listener) *Server {
 	mux.HandleFunc("GET /api/v1/{issue}", s.handleIssue)
 	mux.HandleFunc("POST /api/v1/refresh", s.handleRefresh)
 	mux.HandleFunc("POST /api/v1/enqueue", s.handleEnqueue)
+	mux.HandleFunc("POST /api/v1/actions", s.handleAction)
 	mux.HandleFunc("POST /api/v1/claims/release", s.handleClaimRelease)
 	mux.HandleFunc("POST /api/v1/runs/spawn", s.handleRunSpawn)
 	mux.HandleFunc("POST /api/v1/runs/cancel", s.handleRunCancel)
 	// GET on a POST-only single-segment route would otherwise match {issue}.
 	mux.HandleFunc("GET /api/v1/refresh", s.jsonNotFound)
 	mux.HandleFunc("GET /api/v1/enqueue", s.jsonNotFound)
+	mux.HandleFunc("GET /api/v1/actions", s.jsonNotFound)
 	mux.HandleFunc("/mcp", s.handleMCP)
 	mux.HandleFunc("/", s.jsonNotFound)
 	s.http = &http.Server{
@@ -715,7 +717,7 @@ func allowedMethods(escapedPath string) string {
 		}
 		return ""
 	}
-	if name, err := url.PathUnescape(rest); err == nil && (name == "refresh" || name == "enqueue") {
+	if name, err := url.PathUnescape(rest); err == nil && (name == "refresh" || name == "enqueue" || name == "actions") {
 		return http.MethodPost
 	}
 	return http.MethodGet + ", " + http.MethodHead

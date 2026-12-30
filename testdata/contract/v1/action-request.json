@@ -1,0 +1,10 @@
+{
+  "schema": "abacus.action.v1",
+  "action": "stop",
+  "issue": "proj-42",
+  "workflow": "",
+  "reason": "wrong branch",
+  "dry_run": true,
+  "expect_state": "in_progress",
+  "via": "abacus:tui@nzxt"
+}

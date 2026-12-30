@@ -226,6 +226,7 @@ func (d *Daemon) StateSource() httpstate.StateSource {
 func (d *Daemon) stateSourceAdapter() *StateSourceAdapter {
 	src := NewStateSource(d.asm.Registry, d.asm.Reports, d.poke)
 	src.enqueue = d.enqueue
+	src.actFn = d.act
 	src.configFn = d.configSummary
 	src.claimsFn = d.listClaims
 	src.releaseClaimFn = d.releaseClaim

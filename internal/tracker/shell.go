@@ -229,6 +229,15 @@ func (t *ShellTransport) Update(ctx context.Context, r UpdateRequest) (Result, e
 	if r.Assignee != "" {
 		args = append(args, "--assignee", r.Assignee)
 	}
+	if r.ClearAssignee {
+		args = append(args, "--assignee", "")
+	}
+	for _, key := range r.UnsetMetadata {
+		args = append(args, "--unset-metadata", key)
+	}
+	for _, label := range r.RemoveLabels {
+		args = append(args, "--remove-label", label)
+	}
 	if r.Status != "" {
 		args = append(args, "--status", r.Status.String())
 	}
