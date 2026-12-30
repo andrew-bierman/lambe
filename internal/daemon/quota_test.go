@@ -292,3 +292,180 @@ func TestDaemonStateSourceServesQuotaBehindBearerAuth(t *testing.T) {
 		t.Fatalf("got = %+v", got)
 	}
 }
+
+func TestHostQuotaCollectorRunsCswapAndSpendConcurrently(t *testing.T) {
+	t.Parallel()
+	cswapEntered := make(chan struct{}, 1)
+	spendEntered := make(chan struct{}, 1)
+	release := make(chan struct{})
+
+	collector := NewHostQuotaCollector(HostQuotaOptions{
+		CswapBin:       "/fake/cswap",
+		CCUsageBin:     "/fake/ccusage",
+		SpendHarnesses: []string{"claude"},
+		LookPath:       func(bin string) (string, error) { return bin, nil },
+		Runner: func(ctx context.Context, bin string, _ []string, _ int64) ([]byte, error) {
+			switch bin {
+			case "/fake/cswap":
+				cswapEntered <- struct{}{}
+				select {
+				case <-release:
+					return []byte(sampleCswapJSON), nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			case "/fake/ccusage":
+				spendEntered <- struct{}{}
+				select {
+				case <-release:
+					return []byte(`{"daily":[{"date":"2026-12-28","costUSD":1.5,"totalTokens":500}]}`), nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			default:
+				return nil, errors.New("unexpected bin")
+			}
+		},
+	})
+
+	type result struct {
+		q   httpstate.QuotaSummary
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		q, err := collector.Read(t.Context(), httpstate.QuotaRequest{IncludeSpend: true})
+		done <- result{q, err}
+	}()
+
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for i := range 2 {
+		select {
+		case <-cswapEntered:
+			cswapEntered = nil
+		case <-spendEntered:
+			spendEntered = nil
+		case <-timer.C:
+			close(release)
+			t.Fatalf("cswap and ccusage did not start concurrently (got %d/2)", i)
+		}
+	}
+	close(release)
+
+	res := <-done
+	if res.err != nil {
+		t.Fatalf("Read: %v", res.err)
+	}
+	if !res.q.Cswap.Available || res.q.Spend == nil || !res.q.Spend.Available {
+		t.Fatalf("got = %+v, want both cswap and spend available", res.q)
+	}
+}
+
+func TestHostQuotaCollectorSingleflightSurvivesLeaderCancel(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+
+	collector := NewHostQuotaCollector(HostQuotaOptions{
+		CswapBin: "/fake/cswap",
+		LookPath: func(bin string) (string, error) { return bin, nil },
+		Runner: func(ctx context.Context, _ string, _ []string, _ int64) ([]byte, error) {
+			calls.Add(1)
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			select {
+			case <-release:
+				return []byte(sampleCswapJSON), nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		},
+	})
+
+	leaderCtx, cancelLeader := context.WithCancel(t.Context())
+	leaderDone := make(chan httpstate.QuotaSummary, 1)
+	go func() {
+		q, _ := collector.Read(leaderCtx, httpstate.QuotaRequest{})
+		leaderDone <- q
+	}()
+	<-started
+
+	// Second caller joins the same in-flight probe before the leader cancels.
+	followerDone := make(chan httpstate.QuotaSummary, 1)
+	go func() {
+		q, _ := collector.Read(t.Context(), httpstate.QuotaRequest{})
+		followerDone <- q
+	}()
+	// Wait until the follower has attached to the singleflight.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		collector.mu.Lock()
+		attached := collector.cswapFlight != nil && collector.cswapFlight.waiters == 2
+		collector.mu.Unlock()
+		if attached {
+			break
+		}
+		if time.Now().After(deadline) {
+			close(release)
+			t.Fatal("follower did not join singleflight")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	cancelLeader()
+	leaderRes := <-leaderDone
+	if leaderRes.Cswap.Available {
+		t.Fatalf("canceled leader should not report available: %+v", leaderRes.Cswap)
+	}
+
+	close(release)
+	followerRes := <-followerDone
+	if !followerRes.Cswap.Available {
+		t.Fatalf("follower failed after leader cancel: %+v", followerRes.Cswap)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("cswap calls = %d, want 1 (leader cancel must not abort active follower)", got)
+	}
+}
+
+func TestHostQuotaCollectorBoundsConcurrentSpendHarnesses(t *testing.T) {
+	t.Parallel()
+	var inFlight, peak atomic.Int32
+	harnesses := []string{"h1", "h2", "h3", "h4", "h5", "h6", "h7", "h8"}
+	collector := NewHostQuotaCollector(HostQuotaOptions{
+		CswapBin:       "/fake/cswap",
+		CCUsageBin:     "/fake/ccusage",
+		SpendHarnesses: harnesses,
+		LookPath:       func(bin string) (string, error) { return bin, nil },
+		Runner: func(_ context.Context, bin string, _ []string, _ int64) ([]byte, error) {
+			if bin == "/fake/cswap" {
+				return []byte(sampleCswapJSON), nil
+			}
+			cur := inFlight.Add(1)
+			for {
+				prev := peak.Load()
+				if cur <= prev || peak.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			time.Sleep(15 * time.Millisecond)
+			inFlight.Add(-1)
+			return []byte(`{"daily":[{"date":"2026-12-28","costUSD":1.0,"totalTokens":100}]}`), nil
+		},
+	})
+
+	q, err := collector.Read(t.Context(), httpstate.QuotaRequest{IncludeSpend: true})
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if q.Spend == nil || !q.Spend.Available || len(q.Spend.Harnesses) != len(harnesses) {
+		t.Fatalf("spend = %+v, want %d harnesses", q.Spend, len(harnesses))
+	}
+	if got := peak.Load(); got > maxConcurrentSpendProbes {
+		t.Fatalf("peak concurrent spend probes = %d, want <= %d", got, maxConcurrentSpendProbes)
+	}
+}

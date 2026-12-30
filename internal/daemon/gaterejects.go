@@ -72,12 +72,13 @@ func (l *GateRejectionLog) Record(issue string, attempt int, output string, at t
 		return err
 	}
 	line := append(data, '\n')
-	if endsMidLine(f) {
+	size, midLine := fileTailState(f)
+	if midLine {
 		// A crash or a full disk cut the last record short; keep it from
 		// swallowing this one.
 		line = append([]byte{'\n'}, line...)
 	}
-	_, werr := f.Write(line)
+	n, werr := f.Write(line)
 	cerr := f.Close()
 	if werr != nil {
 		return werr
@@ -85,21 +86,26 @@ func (l *GateRejectionLog) Record(issue string, attempt int, output string, at t
 	if cerr != nil {
 		return cerr
 	}
-	if info, err := os.Stat(l.path); err == nil && info.Size() > compactGateRejectionsAt {
+	if size+int64(n) > compactGateRejectionsAt {
 		return l.compact()
 	}
 	return nil
 }
 
-// endsMidLine reports whether f's last byte is something other than a newline.
-func endsMidLine(f *os.File) bool {
+// fileTailState reports f's current byte size and whether its last byte is
+// something other than a newline, using a single fstat call.
+func fileTailState(f *os.File) (int64, bool) {
 	info, err := f.Stat()
-	if err != nil || info.Size() == 0 {
-		return false
+	if err != nil {
+		return 0, false
+	}
+	size := info.Size()
+	if size == 0 {
+		return 0, false
 	}
 	var last [1]byte
-	_, err = f.ReadAt(last[:], info.Size()-1)
-	return err == nil && last[0] != '\n'
+	_, err = f.ReadAt(last[:], size-1)
+	return size, err == nil && last[0] != '\n'
 }
 
 // compact rewrites the file with only its newest records; the caller holds mu.
@@ -111,7 +117,7 @@ func (l *GateRejectionLog) compact() error {
 	if len(recs) > maxGateRejectionRecords {
 		recs = recs[len(recs)-maxGateRejectionRecords:]
 	}
-	var buf []byte
+	buf := make([]byte, 0, len(recs)*128)
 	for _, rec := range recs {
 		line, err := json.Marshal(rec)
 		if err != nil {

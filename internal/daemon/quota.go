@@ -30,18 +30,34 @@ const (
 	// defaultSpendLookbackDays bounds how many days of local logs ccusage scans.
 	defaultSpendLookbackDays = 7
 
-	cswapCmdTimeout   = 4 * time.Second
-	ccusageCmdTimeout = 6 * time.Second
-	maxCswapBytes     = 512 << 10
-	maxCCUsageBytes   = 1 << 20
-	maxQuotaAccounts  = 64
-	maxScopedWindows  = 16
-	maxSpendDays      = 31
+	cswapCmdTimeout          = 4 * time.Second
+	ccusageCmdTimeout        = 6 * time.Second
+	maxConcurrentSpendProbes = 4
+	maxCswapBytes            = 512 << 10
+	maxCCUsageBytes          = 1 << 20
+	maxQuotaAccounts         = 64
+	maxScopedWindows         = 16
+	maxSpendDays             = 31
 )
 
 // defaultSpendHarnesses are the fast per-harness ccusage subcommands scanned
 // offline when spend telemetry is requested.
 var defaultSpendHarnesses = []string{"claude", "codex", "pi", "opencode", "gemini"}
+
+// quotaEnvAllowlist is the scrubbed environment variable allowlist passed to
+// read-only cswap and ccusage child processes.
+var quotaEnvAllowlist = map[string]bool{
+	"HOME":            true,
+	"PATH":            true,
+	"USER":            true,
+	"XDG_CONFIG_HOME": true,
+	"XDG_DATA_HOME":   true,
+	"XDG_CACHE_HOME":  true,
+	"XDG_STATE_HOME":  true,
+	"TMPDIR":          true,
+	"LANG":            true,
+	"LC_ALL":          true,
+}
 
 // QuotaCmdRunner executes a bounded read-only host CLI command for quota/spend
 // collection. Tests inject a fake runner so unit tests never touch real CLIs.
@@ -88,12 +104,16 @@ type HostQuotaCollector struct {
 
 type cswapFlight struct {
 	done     chan struct{}
+	cancel   context.CancelFunc
+	waiters  int
 	res      httpstate.CswapQuotaDTO
 	canceled bool
 }
 
 type spendFlight struct {
 	done     chan struct{}
+	cancel   context.CancelFunc
+	waiters  int
 	res      httpstate.SpendSummaryDTO
 	canceled bool
 }
@@ -182,21 +202,32 @@ func validHarnessToken(s string) bool {
 }
 
 // Read returns cached cswap quota telemetry and, when req.IncludeSpend is true,
-// the long-TTL offline ccusage spend summary.
+// the long-TTL offline ccusage spend summary. Both probes execute concurrently
+// when spend is requested so cold reads pay max(cswap, ccusage) instead of their sum.
 func (c *HostQuotaCollector) Read(ctx context.Context, req httpstate.QuotaRequest) (httpstate.QuotaSummary, error) {
 	if err := ctx.Err(); err != nil {
 		return httpstate.QuotaSummary{}, err
 	}
-	cswap := c.readCswap(ctx)
-	out := httpstate.QuotaSummary{
+	if !req.IncludeSpend {
+		cswap := c.readCswap(ctx)
+		return httpstate.QuotaSummary{
+			AsOf:  c.now().UTC(),
+			Cswap: cswap,
+		}, nil
+	}
+	var (
+		wg    sync.WaitGroup
+		cswap httpstate.CswapQuotaDTO
+		spend httpstate.SpendSummaryDTO
+	)
+	wg.Go(func() { cswap = c.readCswap(ctx) })
+	wg.Go(func() { spend = c.readSpend(ctx) })
+	wg.Wait()
+	return httpstate.QuotaSummary{
 		AsOf:  c.now().UTC(),
 		Cswap: cswap,
-	}
-	if req.IncludeSpend {
-		spend := c.readSpend(ctx)
-		out.Spend = &spend
-	}
-	return out, nil
+		Spend: &spend,
+	}, nil
 }
 
 func (c *HostQuotaCollector) readCswap(ctx context.Context) httpstate.CswapQuotaDTO {
@@ -209,43 +240,60 @@ func (c *HostQuotaCollector) readCswap(ctx context.Context) httpstate.CswapQuota
 			c.mu.Unlock()
 			return cached
 		}
-		if wait := c.cswapFlight; wait != nil {
+		wait := c.cswapFlight
+		if wait != nil {
+			wait.waiters++
 			c.mu.Unlock()
-			select {
-			case <-wait.done:
-				if wait.canceled && ctx.Err() == nil {
-					continue
+		} else {
+			flightCtx, flightCancel := context.WithCancel(context.WithoutCancel(ctx))
+			owned := &cswapFlight{done: make(chan struct{}), cancel: flightCancel, waiters: 1}
+			c.cswapFlight = owned
+			wait = owned
+			c.mu.Unlock()
+
+			go func() {
+				defer flightCancel()
+				res := c.probeCswap(flightCtx)
+				canceled := flightCtx.Err() != nil
+
+				c.mu.Lock()
+				if !canceled {
+					c.cswapCached = cloneCswapDTO(res)
+					c.cswapAt = c.now()
+					c.cswapKnown = true
 				}
-				return cloneCswapDTO(wait.res)
-			case <-ctx.Done():
-				return httpstate.CswapQuotaDTO{
-					Available: false,
-					Note:      "cswap quota read canceled",
-					Accounts:  []httpstate.CswapAccountDTO{},
+				if c.cswapFlight == owned {
+					c.cswapFlight = nil
 				}
+				owned.res = cloneCswapDTO(res)
+				owned.canceled = canceled
+				close(owned.done)
+				c.mu.Unlock()
+			}()
+		}
+
+		select {
+		case <-wait.done:
+			if wait.canceled && ctx.Err() == nil {
+				continue
+			}
+			return cloneCswapDTO(wait.res)
+		case <-ctx.Done():
+			c.mu.Lock()
+			wait.waiters--
+			if wait.waiters == 0 {
+				if c.cswapFlight == wait {
+					c.cswapFlight = nil
+				}
+				wait.cancel()
+			}
+			c.mu.Unlock()
+			return httpstate.CswapQuotaDTO{
+				Available: false,
+				Note:      "cswap quota read canceled",
+				Accounts:  []httpstate.CswapAccountDTO{},
 			}
 		}
-		owned := &cswapFlight{done: make(chan struct{})}
-		c.cswapFlight = owned
-		c.mu.Unlock()
-
-		res := c.probeCswap(ctx)
-		canceled := ctx.Err() != nil
-
-		c.mu.Lock()
-		if !canceled {
-			c.cswapCached = cloneCswapDTO(res)
-			c.cswapAt = c.now()
-			c.cswapKnown = true
-		}
-		if c.cswapFlight == owned {
-			c.cswapFlight = nil
-		}
-		owned.res = cloneCswapDTO(res)
-		owned.canceled = canceled
-		close(owned.done)
-		c.mu.Unlock()
-		return res
 	}
 }
 
@@ -286,45 +334,69 @@ func (c *HostQuotaCollector) readSpend(ctx context.Context) httpstate.SpendSumma
 			c.mu.Unlock()
 			return cached
 		}
-		if wait := c.spendFlight; wait != nil {
+		wait := c.spendFlight
+		if wait != nil {
+			wait.waiters++
 			c.mu.Unlock()
-			select {
-			case <-wait.done:
-				if wait.canceled && ctx.Err() == nil {
-					continue
+		} else {
+			flightCtx, flightCancel := context.WithCancel(context.WithoutCancel(ctx))
+			owned := &spendFlight{done: make(chan struct{}), cancel: flightCancel, waiters: 1}
+			c.spendFlight = owned
+			wait = owned
+			c.mu.Unlock()
+
+			go func() {
+				defer flightCancel()
+				res := c.probeSpend(flightCtx)
+				canceled := flightCtx.Err() != nil
+
+				c.mu.Lock()
+				if !canceled {
+					c.spendCached = cloneSpendDTO(res)
+					c.spendAt = c.now()
+					c.spendKnown = true
 				}
-				return cloneSpendDTO(wait.res)
-			case <-ctx.Done():
-				return httpstate.SpendSummaryDTO{
-					Available:  false,
-					TTLSeconds: int(c.spendTTL.Seconds()),
-					Note:       "ccusage spend read canceled",
-					Harnesses:  []httpstate.HarnessSpendDTO{},
+				if c.spendFlight == owned {
+					c.spendFlight = nil
 				}
+				owned.res = cloneSpendDTO(res)
+				owned.canceled = canceled
+				close(owned.done)
+				c.mu.Unlock()
+			}()
+		}
+
+		select {
+		case <-wait.done:
+			if wait.canceled && ctx.Err() == nil {
+				continue
+			}
+			return cloneSpendDTO(wait.res)
+		case <-ctx.Done():
+			c.mu.Lock()
+			wait.waiters--
+			if wait.waiters == 0 {
+				if c.spendFlight == wait {
+					c.spendFlight = nil
+				}
+				wait.cancel()
+			}
+			c.mu.Unlock()
+			return httpstate.SpendSummaryDTO{
+				Available:  false,
+				TTLSeconds: int(c.spendTTL.Seconds()),
+				Note:       "ccusage spend read canceled",
+				Harnesses:  []httpstate.HarnessSpendDTO{},
 			}
 		}
-		owned := &spendFlight{done: make(chan struct{})}
-		c.spendFlight = owned
-		c.mu.Unlock()
-
-		res := c.probeSpend(ctx)
-		canceled := ctx.Err() != nil
-
-		c.mu.Lock()
-		if !canceled {
-			c.spendCached = cloneSpendDTO(res)
-			c.spendAt = c.now()
-			c.spendKnown = true
-		}
-		if c.spendFlight == owned {
-			c.spendFlight = nil
-		}
-		owned.res = cloneSpendDTO(res)
-		owned.canceled = canceled
-		close(owned.done)
-		c.mu.Unlock()
-		return res
 	}
+}
+
+type spendProbeSlot struct {
+	ok      bool
+	hasData bool
+	dto     httpstate.HarnessSpendDTO
+	errMsg  string
 }
 
 func (c *HostQuotaCollector) probeSpend(ctx context.Context) httpstate.SpendSummaryDTO {
@@ -344,48 +416,53 @@ func (c *HostQuotaCollector) probeSpend(ctx context.Context) httpstate.SpendSumm
 		base.Note = "ccusage not installed on host"
 		return base
 	}
-	var (
-		mu       sync.Mutex
-		wg       sync.WaitGroup
-		results  = make([]httpstate.HarnessSpendDTO, 0, len(c.harnesses))
-		anyOK    bool
-		firstErr string
-	)
-	for _, h := range c.harnesses {
-		harness := h
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	slots := make([]spendProbeSlot, len(c.harnesses))
+	sem := make(chan struct{}, max(1, min(len(c.harnesses), maxConcurrentSpendProbes)))
+	var wg sync.WaitGroup
+	for i, h := range c.harnesses {
+		idx, harness := i, h
+		wg.Go(func() {
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				slots[idx].errMsg = harness + ": " + sanitizeQuotaText(ctx.Err().Error(), 100)
+				return
+			}
 			runCtx, cancel := context.WithTimeout(ctx, ccusageCmdTimeout)
 			defer cancel()
 			args := []string{harness, "daily", "--json", "--since", sinceArg, "--offline"}
 			raw, rerr := c.run(runCtx, bin, args, maxCCUsageBytes)
 			if rerr != nil {
-				mu.Lock()
-				if firstErr == "" {
-					firstErr = harness + ": " + sanitizeQuotaText(rerr.Error(), 100)
-				}
-				mu.Unlock()
+				slots[idx].errMsg = harness + ": " + sanitizeQuotaText(rerr.Error(), 100)
 				return
 			}
 			hs, perr := ParseCCUsageDaily(harness, raw)
 			if perr != nil {
-				mu.Lock()
-				if firstErr == "" {
-					firstErr = harness + ": " + sanitizeQuotaText(perr.Error(), 100)
-				}
-				mu.Unlock()
+				slots[idx].errMsg = harness + ": " + sanitizeQuotaText(perr.Error(), 100)
 				return
 			}
-			mu.Lock()
-			anyOK = true
+			slots[idx].ok = true
 			if hs.TotalTokens > 0 || hs.TotalCostUSD > 0 || len(hs.Days) > 0 {
-				results = append(results, hs)
+				slots[idx].hasData = true
+				slots[idx].dto = hs
 			}
-			mu.Unlock()
-		}()
+		})
 	}
 	wg.Wait()
+	results := make([]httpstate.HarnessSpendDTO, 0, len(c.harnesses))
+	var anyOK bool
+	var firstErr string
+	for _, slot := range slots {
+		if slot.ok {
+			anyOK = true
+			if slot.hasData {
+				results = append(results, slot.dto)
+			}
+		} else if firstErr == "" && slot.errMsg != "" {
+			firstErr = slot.errMsg
+		}
+	}
 	if !anyOK {
 		if firstErr != "" {
 			base.Note = "ccusage offline scan failed: " + firstErr
@@ -636,22 +713,10 @@ func (l *limitedWriter) Write(p []byte) (int, error) {
 }
 
 func scrubbedQuotaEnv(environ []string) []string {
-	allow := map[string]bool{
-		"HOME":            true,
-		"PATH":            true,
-		"USER":            true,
-		"XDG_CONFIG_HOME": true,
-		"XDG_DATA_HOME":   true,
-		"XDG_CACHE_HOME":  true,
-		"XDG_STATE_HOME":  true,
-		"TMPDIR":          true,
-		"LANG":            true,
-		"LC_ALL":          true,
-	}
-	out := make([]string, 0, len(allow))
+	out := make([]string, 0, len(quotaEnvAllowlist))
 	for _, kv := range environ {
 		k, _, ok := strings.Cut(kv, "=")
-		if ok && allow[k] {
+		if ok && quotaEnvAllowlist[k] {
 			out = append(out, kv)
 		}
 	}

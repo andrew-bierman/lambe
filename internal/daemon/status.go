@@ -8,6 +8,7 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"sync"
 	"text/tabwriter"
 	"time"
 	"unicode/utf8"
@@ -104,37 +105,86 @@ type Report struct {
 // way made a production-sized hub report take minutes; every section here
 // joins the same grouped set instead.
 func BuildReport(ctx context.Context, tr tracker.Tracker, labels, routeLabels []string) (Report, error) {
-	ctx, releaseSnapshot := tracker.WithReadSnapshotScope(ctx)
-	defer releaseSnapshot()
-	rep, err := buildReport(ctx, tr, labels)
-	if err != nil {
-		return rep, err
-	}
-	// A failed readiness read degrades to no rows rather than discarding the
-	// sections above: the queue is a viewer projection and the next refresh
-	// retries it.
-	if rows, err := tracker.QueueReadiness(ctx, tr, labels, routeLabels); err == nil {
-		rep.Queue = rows
-	}
-	return rep, nil
+	return buildReportWithQueue(ctx, tr, labels, routeLabels, true)
 }
 
 // buildReport reads every section but the queue, which `lambe status` does
 // not print and so does not pay for.
 func buildReport(ctx context.Context, tr tracker.Tracker, labels []string) (Report, error) {
+	return buildReportWithQueue(ctx, tr, labels, nil, false)
+}
+
+func buildReportWithQueue(ctx context.Context, tr tracker.Tracker, labels, routeLabels []string, includeQueue bool) (Report, error) {
 	ctx, releaseSnapshot := tracker.WithReadSnapshotScope(ctx)
 	defer releaseSnapshot()
-	rep := Report{}
+
+	qctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var (
+		wg          sync.WaitGroup
+		attempts    map[string][]tracker.Attempt
+		attemptsErr error
+		issues      []tracker.Issue
+		activeErr   error
+		deferred    []tracker.Issue
+		deferredErr error
+		parked      []tracker.Issue
+		parkedErr   error
+		queueRows   []tracker.ReadinessRow
+		queueErr    error
+	)
 
 	// A failed attempt read degrades to "no attempts known": the sections
 	// below still render, with attempt numbers at zero and no wake timers.
-	attempts, attemptsErr := readAttempts(ctx, tr)
-	rep.AttemptsUnreadable = attemptsErr != nil
-
-	issues, err := tr.Dispatchable(ctx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusInProgress}, Labels: labels, Unlimited: true})
-	if err != nil {
-		return rep, fmt.Errorf("read active runs: %w", err)
+	wg.Go(func() {
+		attempts, attemptsErr = readAttempts(qctx, tr)
+	})
+	wg.Go(func() {
+		var err error
+		issues, err = tr.Dispatchable(qctx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusInProgress}, Labels: labels, Unlimited: true})
+		if err != nil {
+			activeErr = fmt.Errorf("read active runs: %w", err)
+			cancel()
+		}
+	})
+	// Deferred: every attempt record with a future wake time. The tracker
+	// surface exposes wake timers only through attempt records, so
+	// deferred issues are discovered from the attempts of the non-active
+	// front. "ready" is a bd pseudo-status only valid as a sole filter, so
+	// the multi-status read must not include it; a deferred run's issue
+	// stays open until its wake fires.
+	wg.Go(func() {
+		var err error
+		deferred, err = tr.Dispatchable(qctx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusOpen, tracker.StatusDeferred}, Labels: labels, Unlimited: true})
+		if err != nil {
+			deferredErr = fmt.Errorf("read deferred runs: %w", err)
+			cancel()
+		}
+	})
+	wg.Go(func() {
+		var err error
+		parked, err = readParkedIssues(qctx, tr, labels)
+		if err != nil {
+			parkedErr = fmt.Errorf("read issues needing human attention: %w", err)
+			cancel()
+		}
+	})
+	if includeQueue {
+		// A failed readiness read degrades to no rows rather than discarding the
+		// sections above: the queue is a viewer projection and the next refresh
+		// retries it.
+		wg.Go(func() {
+			queueRows, queueErr = tracker.QueueReadiness(qctx, tr, labels, routeLabels)
+		})
 	}
+	wg.Wait()
+
+	rep := Report{AttemptsUnreadable: attemptsErr != nil}
+	if err := firstReportError(ctx, activeErr, deferredErr, parkedErr); err != nil {
+		return rep, err
+	}
+
 	for _, issue := range issues {
 		run := ActiveRun{Issue: issue.ID, Session: issue.ID, Assignee: issue.Assignee}
 		if session := attempts[issue.ID]; len(session) > 0 {
@@ -143,16 +193,6 @@ func buildReport(ctx context.Context, tr tracker.Tracker, labels []string) (Repo
 		rep.Active = append(rep.Active, run)
 	}
 
-	// Deferred: every attempt record with a future wake time. The tracker
-	// surface exposes wake timers only through attempt records, so
-	// deferred issues are discovered from the attempts of the non-active
-	// front. "ready" is a bd pseudo-status only valid as a sole filter, so
-	// the multi-status read must not include it; a deferred run's issue
-	// stays open until its wake fires.
-	deferred, err := tr.Dispatchable(ctx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusOpen, tracker.StatusDeferred}, Labels: labels, Unlimited: true})
-	if err != nil {
-		return rep, fmt.Errorf("read deferred runs: %w", err)
-	}
 	now := time.Now()
 	for _, issue := range deferred {
 		for _, a := range attempts[issue.ID] {
@@ -164,18 +204,6 @@ func buildReport(ctx context.Context, tr tracker.Tracker, labels []string) (Repo
 	}
 	sort.Slice(rep.Deferred, func(i, j int) bool { return rep.Deferred[i].WakeAt.Before(rep.Deferred[j].WakeAt) })
 
-	query := tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusBlocked, gate.StatusNeedsHuman}, Labels: labels, Unlimited: true}
-	parked, err := tr.Dispatchable(ctx, query)
-	var exitErr *tracker.ExitError
-	if errors.As(err, &exitErr) && strings.Contains(exitErr.Stderr, `Error: invalid status "`+gate.StatusNeedsHuman.String()+`" `) {
-		// Beads rejects the entire filter when the custom status is unconfigured.
-		// Warnings, such as one about directory permissions, may come first.
-		query.Statuses = query.Statuses[:1]
-		parked, err = tr.Dispatchable(ctx, query)
-	}
-	if err != nil {
-		return rep, fmt.Errorf("read issues needing human attention: %w", err)
-	}
 	for _, issue := range parked {
 		if issue.Metadata[tracker.MetaKind] != "" {
 			continue
@@ -189,8 +217,43 @@ func buildReport(ctx context.Context, tr tracker.Tracker, labels []string) (Repo
 			Since:          issue.UpdatedAt,
 		})
 	}
+	if includeQueue && queueErr == nil {
+		rep.Queue = queueRows
+	}
 
 	return rep, nil
+}
+
+func readParkedIssues(ctx context.Context, tr tracker.Tracker, labels []string) ([]tracker.Issue, error) {
+	query := tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusBlocked, gate.StatusNeedsHuman}, Labels: labels, Unlimited: true}
+	parked, err := tr.Dispatchable(ctx, query)
+	var exitErr *tracker.ExitError
+	if errors.As(err, &exitErr) && strings.Contains(exitErr.Stderr, `Error: invalid status "`+gate.StatusNeedsHuman.String()+`" `) {
+		// Beads rejects the entire filter when the custom status is unconfigured.
+		// Warnings, such as one about directory permissions, may come first.
+		query.Statuses = query.Statuses[:1]
+		parked, err = tr.Dispatchable(ctx, query)
+	}
+	return parked, err
+}
+
+// firstReportError returns the first fatal query error in deterministic order,
+// preferring root causes over sibling context.Canceled errors triggered by
+// canceling the shared query context.
+func firstReportError(parentCtx context.Context, errs ...error) error {
+	var fallback error
+	for _, err := range errs {
+		if err == nil {
+			continue
+		}
+		if fallback == nil {
+			fallback = err
+		}
+		if parentCtx.Err() != nil || !errors.Is(err, context.Canceled) {
+			return err
+		}
+	}
+	return fallback
 }
 
 // needsHumanReason resolves a parked issue's real reason: the authoritative
@@ -373,20 +436,31 @@ func readReport(ctx context.Context, cfg *config.Config, machine string) (Report
 	if err != nil {
 		return Report{}, fmt.Errorf("open tracker %s: %w", t.Name, err)
 	}
+	stateDir := DefaultStateDir()
+	var (
+		wg             sync.WaitGroup
+		gateRejections []GateRejectionRecord
+		gateErr        error
+	)
+	wg.Go(func() {
+		gateRejections, gateErr = ReadGateRejections(GateRejectionLogPath(stateDir, cfg), time.Now().Add(-GateRejectionWindow))
+	})
 	rep, err := buildReport(ctx, local, cfg.Labels)
 	if err != nil {
+		wg.Wait()
 		return rep, err
 	}
 	// A failed orphan scan must not pass for "none": record it and let the
 	// report stand.
 	var oerr error
-	if rep.Orphaned, oerr = ListOrphanClaims(ctx, local, DefaultStateDir(), cfg); oerr != nil {
+	if rep.Orphaned, oerr = ListOrphanClaims(ctx, local, stateDir, cfg); oerr != nil {
 		rep.OrphanedError = oerr.Error()
 	}
+	wg.Wait()
 	// A failed read leaves the section "unavailable" rather than "none".
-	if recs, err := ReadGateRejections(GateRejectionLogPath(DefaultStateDir(), cfg), time.Now().Add(-GateRejectionWindow)); err == nil {
+	if gateErr == nil {
 		rep.GateRejectionsKnown = true
-		for _, r := range recs {
+		for _, r := range gateRejections {
 			rep.GateRejections = append(rep.GateRejections, GateRejection{Issue: r.Issue, Attempt: r.Attempt, Output: r.Output, At: r.At})
 		}
 	}
