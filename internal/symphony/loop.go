@@ -27,6 +27,11 @@ import (
 // ErrRestartFromFullPrompt requests a full task prompt without consuming an attempt.
 var ErrRestartFromFullPrompt = errors.New("saved conversation unavailable; restart with full task prompt")
 
+// ErrHarnessStart marks a turn whose agent could not be started, so nothing
+// was sent to it. The harness is at fault and not the task: it is missing,
+// signed out or broken. Another harness can still do the work.
+var ErrHarnessStart = errors.New("agent could not be started")
+
 // AgentRunner runs one agent turn in a workspace. Implementations own the
 // agent process; the loop only sequences turns, prompts, and gates.
 type AgentRunner interface {
@@ -657,6 +662,10 @@ type Loop struct {
 	Limits *HarnessLimits
 	Log    *slog.Logger
 
+	// outages holds the harnesses that could not be started. Unlike Limits it
+	// is never shared, because a project's own agent settings can be the cause.
+	outages *HarnessLimits
+
 	sessions            map[string]*session
 	retries             *Queue
 	active              map[string]*worker
@@ -704,6 +713,7 @@ func NewLoop(tr tracker.Tracker, loader *Loader, runner AgentRunner, gates GateE
 		retries:           &Queue{},
 		wakeups:           make(chan struct{}, 1),
 		Limits:            &HarnessLimits{},
+		outages:           &HarnessLimits{},
 	}
 }
 
@@ -1477,9 +1487,12 @@ func (w *worker) runTurn(ctx, daemonCtx context.Context, s *session, spaces Work
 		w.postpone(s, RetryContinuation)
 		return true
 	}
-	begun := time.Now()
+	begun, reused := time.Now(), s.agentLive
 	res, err := l.Runner.RunTurn(ctx, TurnRequest{
 		RecordThread: func(thread, backend string) error {
+			if !reused {
+				l.harnessStarted(s, s.failover.Active)
+			}
 			previous, previousBackend := s.thread, s.threadHarness
 			s.thread, s.threadHarness = thread, backend
 			if err := l.saveCheckpoint(s, checkpointRunning, nil); err != nil {
@@ -1532,15 +1545,22 @@ func (w *worker) runTurn(ctx, daemonCtx context.Context, s *session, spaces Work
 		return true
 	}
 
+	// replay runs the task from its full prompt on the next harness, inside
+	// the same attempt.
+	replay := func() bool {
+		l.closeRunnerSession(ctx, s.issue.ID)
+		s.turn = 0
+		w.schedule(s, RetryContinuation, l.ContinuationDelay)
+		return true
+	}
+	if errors.Is(err, ErrHarnessStart) && w.startFailed(s, &s.failover, wf.harnessChain(), err) {
+		return replay()
+	}
+
 	if res.Exit == TurnDeferred {
 		switched, until, reason := w.limitReached(s, &s.failover, wf.harnessChain(), res)
 		if switched {
-			// Replay the task from its full prompt on the next harness,
-			// inside the same attempt.
-			l.closeRunnerSession(ctx, s.issue.ID)
-			s.turn = 0
-			w.schedule(s, RetryContinuation, l.ContinuationDelay)
-			return true
+			return replay()
 		}
 		w.deferRun(ctx, s, until, reason, log)
 		return true

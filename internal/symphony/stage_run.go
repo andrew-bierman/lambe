@@ -424,6 +424,9 @@ func (p *stagePass) prompt(ctx context.Context, stage Stage, log *slog.Logger) (
 		begun := time.Now()
 		res, err := l.Runner.RunTurn(ctx, TurnRequest{
 			RecordThread: func(thread, backend string) error {
+				if turn == 1 { // later turns reuse the stage's agent
+					l.harnessStarted(s, choice.Active)
+				}
 				return p.update(id, func(run *stageRun) { run.Thread, run.ThreadHarness = thread, backend })
 			},
 			RecordAgent: func(pgid int) error {
@@ -455,6 +458,8 @@ func (p *stagePass) prompt(ctx context.Context, stage Stage, log *slog.Logger) (
 		case ctx.Err() != nil, rewind, errors.Is(err, proc.ErrBindingUnavailable):
 			// Interrupted, or the agent never received the prompt.
 			next = paused
+		case errors.Is(err, ErrHarnessStart) && p.w.startFailed(s, &choice, chain, err):
+			rewind = true
 		case res.Exit == TurnDeferred:
 			switched, until, reason := p.w.limitReached(s, &choice, chain, res)
 			rewind = switched

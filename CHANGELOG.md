@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A harness that cannot start, because it is missing, signed out or broken, now fails over to `fallback_harness` within the same attempt, as a provider limit does. Before, every task kept failing on it while the fallbacks stayed idle. New tasks of that store stay off the harness until one task manages to start it again. See [Harnesses that cannot start](docs/OVERRIDES.md#harnesses-that-cannot-start).
 - Work no longer waits for `supervisor.tick_seconds` between steps. When an agent finishes or a retry comes due, the daemon starts the next turn, the fallback harness or a new task in the freed slot within about a second, and it dispatches at startup instead of one tick later. Formula triggers and retries after gate errors keep the tick's pace.
 - A provider limit that one task hits now applies to the whole daemon, across stores. New tasks go straight to a fallback harness, or stay unclaimed in the queue when there is none, instead of each starting an agent to hit the same limit. One task probes the limited harness after 1 minute, then less often up to every 15 minutes, so an early recovery is noticed. See [Shared limits](docs/OVERRIDES.md#shared-limits).
 - `codex.command` in `WORKFLOW.md` reaches the shell as written. Lambe used to expand `$VAR` itself while loading, which broke commands that use shell variables. Tracker credentials in it are still rejected.
