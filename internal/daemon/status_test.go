@@ -508,3 +508,79 @@ func TestBuildReportPropagatesDeferredReadFailure(t *testing.T) {
 		t.Fatalf("BuildReport error = %v, want %v", err, tr.err)
 	}
 }
+
+// barrierReportTracker synchronizes concurrent BuildReport read queries to
+// verify they execute in parallel rather than serially.
+type barrierReportTracker struct {
+	tracker.Tracker
+	arrived chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (b *barrierReportTracker) waitPeer(ctx context.Context) error {
+	b.arrived <- struct{}{}
+	select {
+	case <-b.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (b *barrierReportTracker) Dispatchable(ctx context.Context, q tracker.DispatchQuery) ([]tracker.Issue, error) {
+	if err := b.waitPeer(ctx); err != nil {
+		return nil, err
+	}
+	return b.Tracker.Dispatchable(ctx, q)
+}
+
+func (b *barrierReportTracker) ListByMetadata(ctx context.Context, key, value string) ([]tracker.Issue, error) {
+	if err := b.waitPeer(ctx); err != nil {
+		return nil, err
+	}
+	type metaLister interface {
+		ListByMetadata(context.Context, string, string) ([]tracker.Issue, error)
+	}
+	return b.Tracker.(metaLister).ListByMetadata(ctx, key, value)
+}
+
+func TestBuildReportRunsIndependentQueriesConcurrently(t *testing.T) {
+	t.Parallel()
+	fake, _ := seedReportTracker(t, 9)
+	tr := &barrierReportTracker{
+		Tracker: fake,
+		arrived: make(chan struct{}, 4),
+		release: make(chan struct{}),
+	}
+
+	done := make(chan error, 1)
+	var rep Report
+	go func() {
+		var err error
+		rep, err = BuildReport(t.Context(), tr, nil, nil)
+		done <- err
+	}()
+
+	// All 4 independent reads (attempts, active, deferred, parked) must enter
+	// simultaneously before any of them returns.
+	timeout := time.NewTimer(5 * time.Second)
+	defer timeout.Stop()
+	for i := range 4 {
+		select {
+		case <-tr.arrived:
+		case <-timeout.C:
+			tr.once.Do(func() { close(tr.release) })
+			t.Fatalf("only %d of 4 BuildReport queries ran concurrently", i)
+		}
+	}
+	tr.once.Do(func() { close(tr.release) })
+
+	if err := <-done; err != nil {
+		t.Fatalf("BuildReport: %v", err)
+	}
+	if len(rep.Active) != 3 || len(rep.Deferred) != 3 || len(rep.NeedsHuman) != 3 {
+		t.Fatalf("report counts = active:%d deferred:%d needs_human:%d, want 3/3/3",
+			len(rep.Active), len(rep.Deferred), len(rep.NeedsHuman))
+	}
+}
