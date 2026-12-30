@@ -90,11 +90,10 @@ func (p *GitHubProject) createAttemptIssueLocked(ctx context.Context, sessionID 
 func (p *GitHubProject) Attempts(ctx context.Context, sessionID string) ([]Attempt, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	items, err := p.readItemsCachedLocked(ctx)
+	item, err := p.findItemCachedLocked(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	item := p.findItem(items, sessionID)
 	if item == nil {
 		return nil, nil
 	}

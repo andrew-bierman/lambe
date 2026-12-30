@@ -2,6 +2,7 @@ package tracker
 
 import (
 	"context"
+	"strings"
 	"sync"
 )
 
@@ -10,13 +11,29 @@ type readSnapshotKey struct{}
 type readSnapshot struct {
 	mu      sync.Mutex
 	cleared bool
-	entries map[*GitHubProject]ghSnapshotEntry
+	entries map[*GitHubProject]*ghSnapshotEntry
 }
 
 type ghSnapshotEntry struct {
-	gen   uint64
-	items []projectItem
-	meta  projectMeta
+	gen       uint64
+	items     []projectItem
+	meta      projectMeta
+	byPrimary map[string]int
+	bySession map[string]int
+}
+
+func (e *ghSnapshotEntry) findItem(id string) *projectItem {
+	id = strings.TrimSpace(id)
+	if id == "" || e == nil {
+		return nil
+	}
+	if idx, ok := e.byPrimary[id]; ok {
+		return &e.items[idx]
+	}
+	if idx, ok := e.bySession[id]; ok {
+		return &e.items[idx]
+	}
+	return nil
 }
 
 // WithReadSnapshot attaches a per-operation read snapshot scope to ctx.
@@ -47,7 +64,7 @@ func WithReadSnapshotScope(ctx context.Context) (context.Context, func()) {
 		return ctx, func() {}
 	}
 	snap := &readSnapshot{
-		entries: make(map[*GitHubProject]ghSnapshotEntry),
+		entries: make(map[*GitHubProject]*ghSnapshotEntry),
 	}
 	return context.WithValue(ctx, readSnapshotKey{}, snap), snap.clear
 }
@@ -93,31 +110,55 @@ func (s *readSnapshot) clear() {
 	s.mu.Unlock()
 }
 
-func (s *readSnapshot) get(p *GitHubProject, gen uint64) ([]projectItem, projectMeta, bool) {
+// getEntry returns the immutable cached snapshot entry for p when its write
+// generation still matches. Callers must treat the returned items and meta as
+// read-only.
+func (s *readSnapshot) getEntry(p *GitHubProject, gen uint64) (*ghSnapshotEntry, bool) {
 	if s == nil {
-		return nil, projectMeta{}, false
+		return nil, false
 	}
 	s.mu.Lock()
 	if s.cleared {
 		s.mu.Unlock()
-		return nil, projectMeta{}, false
+		return nil, false
 	}
 	entry, ok := s.entries[p]
 	s.mu.Unlock()
-	if !ok || entry.gen != gen {
-		return nil, projectMeta{}, false
+	if !ok || entry == nil || entry.gen != gen {
+		return nil, false
 	}
-	return cloneProjectItems(entry.items), cloneProjectMeta(entry.meta), true
+	return entry, true
 }
 
 func (s *readSnapshot) set(p *GitHubProject, gen uint64, items []projectItem, meta projectMeta) {
 	if s == nil {
 		return
 	}
-	entry := ghSnapshotEntry{
-		gen:   gen,
-		items: cloneProjectItems(items),
-		meta:  cloneProjectMeta(meta),
+	cloned := cloneProjectItems(items)
+	byPrimary := make(map[string]int, len(cloned)*2)
+	bySession := make(map[string]int, len(cloned))
+	addIfAbsent := func(m map[string]int, key string, idx int) {
+		if key == "" {
+			return
+		}
+		if _, exists := m[key]; !exists {
+			m[key] = idx
+		}
+	}
+	for i := range cloned {
+		item := &cloned[i]
+		addIfAbsent(byPrimary, p.trackerID(*item), i)
+		addIfAbsent(byPrimary, item.NodeID, i)
+		addIfAbsent(byPrimary, item.Meta[ghMetaEnsureKey], i)
+		addIfAbsent(bySession, item.Meta[ghMetaAttemptSession], i)
+		addIfAbsent(bySession, item.Meta["lambe_session"], i)
+	}
+	entry := &ghSnapshotEntry{
+		gen:       gen,
+		items:     cloned,
+		meta:      cloneProjectMeta(meta),
+		byPrimary: byPrimary,
+		bySession: bySession,
 	}
 	s.mu.Lock()
 	if !s.cleared {
