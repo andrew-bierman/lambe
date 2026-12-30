@@ -31,19 +31,7 @@ func truncate(text string, limit int) string {
 	if utf8.ValidString(prefix) {
 		return prefix + truncatedMark
 	}
-	cut := limit
-	for cut > 0 && !utf8.RuneStart(prefix[cut-1]) {
-		cut--
-	}
-	if cut > 0 {
-		if r, size := utf8.DecodeRuneInString(prefix[cut-1:]); r == utf8.RuneError && size == 1 {
-			cut--
-		}
-	}
-	if utf8.ValidString(prefix[:cut]) {
-		return prefix[:cut] + truncatedMark
-	}
-	return strings.ToValidUTF8(prefix[:cut], "") + truncatedMark
+	return strings.ToValidUTF8(prefix, "") + truncatedMark
 }
 
 // completedStage is what later prompts can read about a finished stage.

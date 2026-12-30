@@ -78,7 +78,7 @@ func TestRenderSymphonyPromptCacheConcurrentAndNativeRefValidation(t *testing.T)
 			got, err := RenderSymphonyPrompt(tpl, issue, &retry)
 			want := fmt.Sprintf("WORK-%d:%d", n, retry)
 			if err != nil || got != want {
-				errs <- fmt.Errorf("got (%q, %v), want %q", got, err, want)
+				errs <- fmt.Errorf("got (%q, %v), want %q", got, fmt.Sprint(err), want)
 			}
 		}(i)
 	}
@@ -111,7 +111,9 @@ func TestTruncateStageTemplateAndEqualTrimLower(t *testing.T) {
 		{"a€b", 2},        // cuts mid-3-byte rune
 		{"a\xff\xffb", 3}, // trailing invalid bytes
 		{"a\xffbcde", 4},  // interior invalid byte
-		{"hello", 0},      // zero limit
+		{"a\xff\xc3\xa9X", 4},
+		{"\xff\xe2\x82\xacX", 4},
+		{"hello", 0}, // zero limit
 	} {
 		got := truncate(tc.text, tc.limit)
 		want := tc.text
