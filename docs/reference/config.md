@@ -44,7 +44,8 @@ can only be set in the file.
 | `git.name` | string | unset | `LAMBE_GIT_NAME` | Git author and committer name for agent subprocesses. Empty preserves inherited Git settings. |
 | `git.email` | string | unset | `LAMBE_GIT_EMAIL` | Git author and committer email for agent subprocesses. Empty preserves inherited Git settings. |
 | `gate.check_timeout` | duration | `silence_timeout / 2`, minimum 1m | `LAMBE_GATE_CHECK_TIMEOUT` | Bound on each external gate check (a test run, a CI poll), independent of the silence timeout. Raise it for slow suites. |
-| `stateapi.enable` | boolean | false | `LAMBE_STATEAPI_ENABLE` | Serve bearer-authenticated state reads and operator actions on loopback. Off means no listener exists. |
+| `stateapi.enable` | boolean | false | `LAMBE_STATEAPI_ENABLE` | Serve the bearer-authenticated state API on loopback. Off means no listener exists. |
+| `stateapi.actions` | boolean | false | `LAMBE_STATEAPI_ACTIONS` | Also allow operator actions (`POST /api/v1/actions`, `lambe act`): add, retry and stop tasks. Needs `stateapi.enable`. |
 | `stateapi.addr` | string | 127.0.0.1:0 | `LAMBE_STATEAPI_ADDR` | Loopback `host:port` to bind; port 0 picks an ephemeral port. Non-loopback addresses are rejected. |
 | `rex.enable` | boolean | false | `LAMBE_REX_ENABLE` | Opt in to daemon-side Rex sessions and status badges. Rex palette actions can read Lambe state without it. |
 | `capabilities` | list | unset | file only | Names describing this host, matched by `lambe/requires:<name>` and `lambe/prefers:<name>` task labels. See MULTI-MACHINE.md. |

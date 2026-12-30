@@ -383,6 +383,28 @@ func fakeGraphQL(state *fakeGHState, args []string) (int, string, string) {
 	for _, opt := range state.Options {
 		options = append(options, map[string]string{"id": opt.ID, "name": opt.Name})
 	}
+	if ids := fakeNodeIDs(args); len(ids) > 0 {
+		picked := make([]any, 0, len(ids))
+		for _, id := range ids {
+			var found any
+			for _, n := range nodes {
+				if n.ID != id {
+					continue
+				}
+				one := map[string]any{"id": n.ID, "content": n.Content}
+				for _, v := range n.FieldValues.Nodes {
+					one[map[bool]string{true: "priority", false: "status"}[v.Field.Name == "Priority"]] = v
+				}
+				found = one
+			}
+			picked = append(picked, found)
+		}
+		data, err := json.Marshal(map[string]any{"data": map[string]any{"nodes": picked}})
+		if err != nil {
+			return 1, "", err.Error()
+		}
+		return 0, string(data), ""
+	}
 	resp := map[string]any{
 		"data": map[string]any{
 			"repositoryOwner": map[string]any{
@@ -405,6 +427,16 @@ func fakeGraphQL(state *fakeGHState, args []string) (int, string, string) {
 		return 1, "", err.Error()
 	}
 	return 0, string(data), ""
+}
+
+func fakeNodeIDs(args []string) []string {
+	var ids []string
+	for _, arg := range args {
+		if id, ok := strings.CutPrefix(arg, "ids[]="); ok {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 func fakeItemList(state *fakeGHState, _ []string) (int, string, string) {

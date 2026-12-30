@@ -34,6 +34,13 @@ type readPace struct {
 	// board is the last slow read, reusable by polls until boardUntil.
 	board      *ghSnapshotEntry
 	boardUntil time.Time
+	// stale holds the board items written since board was read.
+	stale map[string]bool
+	// last is the last whole-board read. It maps an issue ID to its board item,
+	// so a later lookup can read that item alone once the board has at least
+	// targetFrom items. Its other contents may be long out of date.
+	last       *ghSnapshotEntry
+	targetFrom int
 	// pause is the current step of the rate-limit backoff, zero when the last
 	// read was not refused. Polls do not reach GitHub before pausedUntil.
 	pause       time.Duration
@@ -51,7 +58,8 @@ func reuseFor(d time.Duration) time.Duration {
 // landed records a successful read that started at the given time.
 func (r *readPace) landed(started time.Time, entry *ghSnapshotEntry) {
 	r.pause, r.pausedUntil = 0, time.Time{}
-	r.board = nil
+	r.last = entry
+	r.drop()
 	now := r.now()
 	if keep := reuseFor(now.Sub(started)); keep > 0 {
 		r.board, r.boardUntil = entry, now.Add(keep)
@@ -69,17 +77,17 @@ func (r *readPace) refused() {
 	r.pausedUntil = now.Add(r.pause)
 }
 
-// reusable returns the last board when it is recent enough for a poll and this
-// tracker has written nothing since.
-func (r *readPace) reusable(gen uint64) *ghSnapshotEntry {
-	if r.board == nil {
-		return nil
-	}
-	if r.board.gen != gen || !r.now().Before(r.boardUntil) {
-		r.board = nil
+// reusable returns the last board when it is recent enough for a poll. Items
+// listed in stale must be read again first.
+func (r *readPace) reusable() *ghSnapshotEntry {
+	if r.board != nil && !r.now().Before(r.boardUntil) {
+		r.drop()
 	}
 	return r.board
 }
+
+// drop ends the reuse of the board.
+func (r *readPace) drop() { r.board, r.stale = nil, nil }
 
 // paused returns the error a poll gets while the rate-limit pause lasts.
 func (r *readPace) paused() error {
@@ -103,11 +111,24 @@ func (p *GitHubProject) readItemsPolledLocked(ctx context.Context) ([]projectIte
 	if !snap.allowsReuse() {
 		return p.readItemsCachedLocked(ctx)
 	}
-	entry, ok := snap.getEntry(p, p.writeGen)
-	if !ok {
-		entry = p.pace.reusable(p.writeGen)
+	if entry, ok := snap.getEntry(p, p.writeGen); ok {
+		p.meta = entry.meta
+		return entry.items, nil
 	}
-	if entry != nil {
+	if entry := p.pace.reusable(); entry != nil {
+		if len(p.pace.stale) > 0 {
+			if err := p.pace.paused(); err != nil {
+				return nil, err
+			}
+			_, ok, err := p.readStaleLocked(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				return p.readItemsFreshLocked(ctx)
+			}
+			entry = p.pace.board
+		}
 		p.meta = entry.meta
 		return entry.items, nil
 	}

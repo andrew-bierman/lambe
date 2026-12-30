@@ -132,6 +132,9 @@ type StateAPI struct {
 	// port. Only loopback IP literals are accepted; validation rejects
 	// anything wider or routable.
 	Addr string
+	// Actions lets that API add, retry and stop tasks. It is a separate
+	// opt-in: enabling the API alone does not allow operator actions.
+	Actions bool
 }
 
 // ACP selects a known ACP agent or an explicit argv (command takes precedence).
@@ -363,8 +366,9 @@ func Load(opts Options) (*Config, error) {
 			IdlePoll:   k.Duration("multiplex.idle_poll"),
 		},
 		StateAPI: StateAPI{
-			Enable: k.Bool("stateapi.enable"),
-			Addr:   strings.TrimSpace(k.String("stateapi.addr")),
+			Enable:  k.Bool("stateapi.enable"),
+			Addr:    strings.TrimSpace(k.String("stateapi.addr")),
+			Actions: k.Bool("stateapi.actions"),
 		},
 	}
 

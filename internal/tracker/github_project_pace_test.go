@@ -3,6 +3,7 @@ package tracker_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -174,4 +175,43 @@ func TestGitHubProjectPollsPauseWhileRateLimited(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.wantPoll(1, 4)
+}
+
+func TestGitHubProjectLargeBoardReadsKnownItemsAlone(t *testing.T) {
+	t.Parallel()
+	b := newPacedBoard(t, 0)
+	tracker.SetTargetedFrom(b.GitHubProject, 1)
+	// Every query costs 20s, so the board read is reusable.
+	start := time.Now()
+	tracker.SetReadClock(b.GitHubProject, func() time.Time {
+		return start.Add(time.Duration(b.reads()) * 20 * time.Second)
+	})
+	whole := func() (n int) {
+		for _, call := range readFakeState(t, b.state).Calls {
+			if strings.HasPrefix(call, "api graphql") && !strings.Contains(call, "ids[]=") {
+				n++
+			}
+		}
+		return n
+	}
+
+	b.wantPoll(1, 1)
+	if _, err := b.Claim(t.Context(), fakeIssue206); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Heartbeat(t.Context(), fakeIssue206); err != nil {
+		t.Fatal(err)
+	}
+	issues, err := b.poll()
+	if err != nil || len(issues) != 0 {
+		t.Fatalf("poll = %v, %v; want the claimed issue gone", dispIDs(issues), err)
+	}
+	b.edit(func(s *fakeGHState) { s.Items[0].State = "CLOSED" })
+	issues, err = b.Dispatchable(t.Context(), tracker.DispatchQuery{IDs: []string{fakeIssue206}, IncludeClosed: true})
+	if err != nil || len(issues) != 1 || issues[0].Status != tracker.StatusClosed {
+		t.Fatalf("lookup = %+v, %v; want the closed issue", issues, err)
+	}
+	if got := whole(); got != 1 {
+		t.Fatalf("whole-board reads = %d, want 1", got)
+	}
 }

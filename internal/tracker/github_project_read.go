@@ -324,7 +324,7 @@ func (p *GitHubProject) Dispatchable(ctx context.Context, q DispatchQuery) ([]Is
 	read := p.readItemsPolledLocked
 	if len(q.IDs) > 0 {
 		// A question about particular issues steers their runs.
-		read = p.readItemsCachedLocked
+		read = func(ctx context.Context) ([]projectItem, error) { return p.readItemsByIDLocked(ctx, q.IDs) }
 	}
 	items, err := read(ctx)
 	if err != nil {

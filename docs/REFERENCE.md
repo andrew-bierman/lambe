@@ -185,7 +185,7 @@ works the same way.
 ## Operator actions
 
 `lambe act` adds, retries or stops one task through the running daemon, which
-needs `stateapi.enable`. It previews unless `--apply` and `--idempotency-key`
+needs `stateapi.enable` and `stateapi.actions`. It previews unless `--apply` and `--idempotency-key`
 are given:
 
 ```sh

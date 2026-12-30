@@ -66,8 +66,8 @@ func WithReadSnapshotScope(ctx context.Context) (context.Context, func()) {
 // looks for work. A board read that took seconds may also serve the polls that
 // follow it, for up to three times its duration and at most two minutes, and
 // polls pause while GitHub refuses reads for its rate limit. Lookups by issue
-// ID and every write still read the board as it is now, and a write through
-// the tracker ends the reuse.
+// ID and every write still read their items as they are now. After a write
+// through the tracker, polls read the written items again before reusing.
 func WithPollingSnapshotScope(ctx context.Context) (context.Context, func()) {
 	return withSnapshotScope(ctx, true)
 }

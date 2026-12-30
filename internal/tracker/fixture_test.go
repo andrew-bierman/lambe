@@ -28,3 +28,6 @@ var WriteExecutable = writeExecutable
 
 // SetReadClock replaces the clock that paces board reads.
 func SetReadClock(p *GitHubProject, now func() time.Time) { p.pace.now = now }
+
+// SetTargetedFrom sets the board size from which lookups read items alone.
+func SetTargetedFrom(p *GitHubProject, items int) { p.pace.targetFrom = items }

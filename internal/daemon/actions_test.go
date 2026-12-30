@@ -111,6 +111,7 @@ func newActionRig(t *testing.T, tr tracker.Tracker, trackerDir string) *actionRi
 	}
 	cfg := stateAPIConfig(trackerDir, true)
 	cfg.Supervisor.TickSeconds = 1
+	cfg.StateAPI.Actions = true
 	cfg.Workflows = []config.NamedWorkflow{{Name: "Repo tasks", Label: "lambe:repo", GateDir: gateDir, Path: workflow}}
 	r := &actionRig{t: t, cfg: cfg, started: make(chan symphony.TurnRequest, 16), canceled: make(chan string, 16)}
 	r.opts = testDaemonOptions(stateDir, cfg, nil)
@@ -431,4 +432,14 @@ func TestActionsUnsupportedWithoutPark(t *testing.T) {
 	r := newActionRig(t, tr, t.TempDir())
 	r.refused(httpstate.ActionRequest{Action: httpstate.ActionRetry, Issue: "a"}, "k", http.StatusUnprocessableEntity, httpstate.CodeUnsupported)
 	r.stop()
+}
+
+func TestActionsNeedTheirOwnOptIn(t *testing.T) {
+	d := &Daemon{}
+	d.cfg.Store(stateAPIConfig(t.TempDir(), true))
+	_, err := d.act(t.Context(), httpstate.ActionRequest{Action: httpstate.ActionStop, Issue: "x"}, "")
+	var refused *httpstate.ActionError
+	if !errors.As(err, &refused) || refused.Code != httpstate.CodeUnsupported {
+		t.Fatalf("act = %v, want unsupported", err)
+	}
 }

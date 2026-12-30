@@ -86,7 +86,7 @@ func (p *GitHubProject) setStatus(ctx context.Context, item *projectItem, slot s
 	if strings.TrimSpace(item.URL) == "" {
 		return fmt.Errorf("status update %s: item has no URL", p.trackerID(*item))
 	}
-	p.invalidateSnapshotLocked()
+	p.invalidateItemLocked(item.NodeID)
 	_, err := p.runGH(ctx,
 		"project", "item-edit", strconv.Itoa(p.cfg.ProjectNumber),
 		"--owner", p.cfg.Owner,
@@ -155,7 +155,7 @@ func (p *GitHubProject) applyItemChanges(ctx context.Context, item *projectItem,
 // invocation so lifecycle transitions pay one subprocess and API write instead
 // of two.
 func (p *GitHubProject) editIssue(ctx context.Context, item projectItem, bodyChanged bool, body string, add, remove []string) error {
-	p.invalidateSnapshotLocked()
+	p.invalidateItemLocked(item.NodeID)
 	args := []string{"issue", "edit", strconv.Itoa(item.Number), "--repo", item.Repo}
 	if bodyChanged {
 		args = append(args, "--body", body)
@@ -176,7 +176,7 @@ func (p *GitHubProject) commentIssue(ctx context.Context, item projectItem, body
 	if strings.TrimSpace(body) == "" {
 		return fmt.Errorf("comment %s: body is required", p.trackerID(item))
 	}
-	p.invalidateSnapshotLocked()
+	p.invalidateItemLocked(item.NodeID)
 	_, err := p.runGH(ctx,
 		"issue", "comment", strconv.Itoa(item.Number),
 		"--repo", item.Repo,
@@ -189,7 +189,7 @@ func (p *GitHubProject) commentIssue(ctx context.Context, item projectItem, body
 }
 
 func (p *GitHubProject) closeIssue(ctx context.Context, item projectItem) error {
-	p.invalidateSnapshotLocked()
+	p.invalidateItemLocked(item.NodeID)
 	_, err := p.runGH(ctx,
 		"issue", "close", strconv.Itoa(item.Number),
 		"--repo", item.Repo,
@@ -216,7 +216,7 @@ func (p *GitHubProject) createIssue(ctx context.Context, repo, title, body strin
 	if len(cleanLabels) > 0 {
 		args = append(args, "--label", strings.Join(cleanLabels, ","))
 	}
-	p.invalidateSnapshotLocked()
+	p.invalidateBoardLocked()
 	out, err := p.runGH(ctx, args...)
 	if err != nil {
 		return "", fmt.Errorf("create issue in %s: %w", repo, err)
@@ -235,7 +235,7 @@ func (p *GitHubProject) createIssue(ctx context.Context, repo, title, body strin
 }
 
 func (p *GitHubProject) addIssueToProject(ctx context.Context, url string) error {
-	p.invalidateSnapshotLocked()
+	p.invalidateBoardLocked()
 	_, err := p.runGH(ctx,
 		"project", "item-add", strconv.Itoa(p.cfg.ProjectNumber),
 		"--owner", p.cfg.Owner,

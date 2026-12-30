@@ -203,7 +203,7 @@ func NewGitHubProject(cfg GitHubProjectConfig) (*GitHubProject, error) {
 		statusInReviewNorm:   normalizeGitHubStatus(cfg.StatusInReview),
 		statusNeedsHumanNorm: normalizeGitHubStatus(cfg.StatusNeedsHuman),
 		statusDoneNorm:       normalizeGitHubStatus(cfg.StatusDone),
-		pace:                 readPace{now: time.Now},
+		pace:                 readPace{now: time.Now, targetFrom: ghPageSize + 1},
 	}, nil
 }
 
@@ -326,15 +326,17 @@ type ghItemNode struct {
 		} `json:"assignees"`
 	} `json:"content"`
 	FieldValues struct {
-		Nodes []struct {
-			Name     string `json:"name"`
-			OptionID string `json:"optionId"`
-			Field    *struct {
-				Name string `json:"name"`
-				ID   string `json:"id"`
-			} `json:"field"`
-		} `json:"nodes"`
+		Nodes []ghFieldValue `json:"nodes"`
 	} `json:"fieldValues"`
+}
+
+type ghFieldValue struct {
+	Name     string `json:"name"`
+	OptionID string `json:"optionId"`
+	Field    *struct {
+		Name string `json:"name"`
+		ID   string `json:"id"`
+	} `json:"field"`
 }
 
 const ghProjectQuery = `query($owner: String!, $number: Int!, $statusField: String!, $cursor: String) {
@@ -414,8 +416,27 @@ const ghProjectQuery = `query($owner: String!, $number: Int!, $statusField: Stri
   }
 }`
 
-func (p *GitHubProject) invalidateSnapshotLocked() {
+// invalidateItemLocked records a write to one board item: open snapshots are
+// dropped, and the reusable board must read that item again.
+func (p *GitHubProject) invalidateItemLocked(nodeID string) {
+	if nodeID == "" {
+		p.invalidateBoardLocked()
+		return
+	}
 	p.writeGen++
+	if p.pace.board != nil {
+		if p.pace.stale == nil {
+			p.pace.stale = map[string]bool{}
+		}
+		p.pace.stale[nodeID] = true
+	}
+}
+
+// invalidateBoardLocked records a write that may change which items the board
+// holds.
+func (p *GitHubProject) invalidateBoardLocked() {
+	p.writeGen++
+	p.pace.drop()
 }
 
 func (p *GitHubProject) readItemsFreshLocked(ctx context.Context) ([]projectItem, error) {
@@ -471,6 +492,13 @@ func (p *GitHubProject) findItemCachedLocked(ctx context.Context, id string) (*p
 			p.meta = entry.meta
 			return entry.findItem(id), nil
 		}
+	}
+	found, ok, err := p.readKnownLocked(ctx, []string{id})
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		return p.findItem(found, id), nil
 	}
 	items, err := p.readItemsFreshLocked(ctx)
 	if err != nil {

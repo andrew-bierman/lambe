@@ -39,6 +39,7 @@ any DTO drift fails CI, and the Swift tests decode the same files.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `stateapi.enable` | `false` | Serve the API on loopback. Off means nothing listens. |
+| `stateapi.actions` | `false` | Also allow `POST /api/v1/actions`. Reads do not need it. |
 | `stateapi.addr` | `127.0.0.1:0` | Host:port to bind; port `0` selects an ephemeral port. The host must be the exact literal `127.0.0.1` — `localhost`, `[::1]`, and other 127.x.x.x addresses are rejected. |
 
 Environment overrides follow the documented flattening rule:
@@ -497,7 +498,9 @@ Receipts live under the daemon state directory and are retained for replay.
 
 ### `POST /api/v1/actions`
 
-Add, retry or stop one existing task. The format is `abacus.action.v1`, owned
+Add, retry or stop one existing task. Actions are a separate opt-in from the
+API itself: unless `stateapi.actions` is true, previews and applies answer
+`unsupported`. The format is `abacus.action.v1`, owned
 by abacus; lambe's copies are
 [`action-request.json`](../../testdata/contract/v1/action-request.json),
 [`action-response.json`](../../testdata/contract/v1/action-response.json) and
