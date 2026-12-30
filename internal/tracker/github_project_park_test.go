@@ -1,9 +1,11 @@
-package tracker
+package tracker_test
 
 import (
 	"errors"
 	"slices"
 	"testing"
+
+	"github.com/andrew-bierman/lambe/internal/tracker"
 )
 
 // A board without a Needs Human option parks in Blocked, and one with neither
@@ -25,7 +27,7 @@ func TestGitHubParkStatus(t *testing.T) {
 	options := slices.DeleteFunc(defaultFakeOptions(), func(o fakeGHOption) bool { return o.Name == "Blocked" })
 	path = fakeGHStateFile(t, fakeGHState{Items: slices.Clone(items), Options: options})
 	p = newFakeGitHubProject(t, writeFakeGHWrapper(t, path), "lambe@test")
-	if err := p.Park(ctx, fakeIssue206, "stop", "r1"); !errors.Is(err, ErrNoParkStatus) {
+	if err := p.Park(ctx, fakeIssue206, "stop", "r1"); !errors.Is(err, tracker.ErrNoParkStatus) {
 		t.Fatalf("Park = %v, want ErrNoParkStatus", err)
 	}
 	if got := readFakeState(t, path).Items[0]; got.Body != "Build it." || len(got.Labels) != 0 || got.Status != "Todo" || len(got.Comments) != 0 {
