@@ -2,9 +2,33 @@ package tracker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 )
+
+// ErrNoParkStatus reports a board with no status to park a task in.
+var ErrNoParkStatus = errors.New("no status to park in")
+
+// ParkStatus names the board option Park sets, as of the last read:
+// status_needs_human, or Blocked on a board without it.
+func (p *GitHubProject) ParkStatus() (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.parkStatusLocked()
+}
+
+func (p *GitHubProject) parkStatusLocked() (string, error) {
+	option := p.resolveStatusOption(slotNeedsHuman)
+	if len(p.meta.OptionsSet) == 0 {
+		return option, nil // options unknown, so the write decides
+	}
+	if actual, ok := p.meta.OptionsSet[normalizeGitHubStatus(option)]; ok {
+		return actual, nil
+	}
+	return "", fmt.Errorf("%w: the project's %q field has neither %q nor \"Blocked\"; set status_needs_human to one of its options",
+		ErrNoParkStatus, p.statusFieldName(), p.cfg.StatusNeedsHuman)
+}
 
 // HasActionReceipt implements Parker.
 func (p *GitHubProject) HasActionReceipt(ctx context.Context, id, receipt string) (bool, error) {
@@ -40,6 +64,10 @@ func (p *GitHubProject) Park(ctx context.Context, id, reason, receipt string) er
 	}
 	if owner := strings.TrimSpace(item.Meta[ghMetaOwner]); owner != "" && !actorMatches(owner, p.cfg.Actor) {
 		return fmt.Errorf("park %s: %w: owned by %s", id, ErrNotOwner, owner)
+	}
+	// Refuse before the first write rather than leave a half-parked task.
+	if _, err := p.parkStatusLocked(); err != nil {
+		return fmt.Errorf("park %s: %w", id, err)
 	}
 	meta := cloneMeta(item.Meta)
 	meta[ghMetaNeedsHuman] = boundGitHubText(reason, ghErrorStderrCap)

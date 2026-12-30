@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The Rex transport uses one session per call and ends it. It left one session behind on the remote host on every call, which could fill the host's session limit. A session whose local lambe is killed now ends itself, and a stalled result copy is retried.
+- `lambe act` and enqueue no longer wait forever behind ticks that outlast the tick interval, as on a large GitHub Project. An action reads the project once for its checks, and `lambe act` now waits 2m by default.
+- `stop` on a GitHub Project says which status it will set, and refuses without writing when the board has neither `status_needs_human` nor `Blocked`.
 
 ### Added
 
