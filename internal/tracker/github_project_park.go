@@ -65,8 +65,10 @@ func (p *GitHubProject) Park(ctx context.Context, id, reason, receipt string) er
 	if owner := strings.TrimSpace(item.Meta[ghMetaOwner]); owner != "" && !actorMatches(owner, p.cfg.Actor) {
 		return fmt.Errorf("park %s: %w: owned by %s", id, ErrNotOwner, owner)
 	}
-	// Refuse before the first write rather than leave a half-parked task.
-	if _, err := p.parkStatusLocked(); err != nil {
+	// Refuse before the first write rather than leave a half-parked task. A
+	// repeat may already have written, so there the status write decides and
+	// the outcome is reported as unknown.
+	if _, err := p.parkStatusLocked(); err != nil && !again {
 		return fmt.Errorf("park %s: %w", id, err)
 	}
 	meta := cloneMeta(item.Meta)
