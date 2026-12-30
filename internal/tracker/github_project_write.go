@@ -109,13 +109,13 @@ type itemChange struct {
 }
 
 func (p *GitHubProject) applyItemChanges(ctx context.Context, item *projectItem, change itemChange) error {
+	var newBody string
+	bodyChanged := false
 	if change.metaChanged {
 		body := renderGitHubBody(item.Visible, item.Meta)
 		if body != item.RawBody {
-			if err := p.editIssueBody(ctx, *item, body); err != nil {
-				return err
-			}
-			item.RawBody = body
+			newBody = body
+			bodyChanged = true
 		}
 	}
 	var add, remove []string
@@ -129,9 +129,12 @@ func (p *GitHubProject) applyItemChanges(ctx context.Context, item *projectItem,
 			remove = appendUniqueFold(remove, label)
 		}
 	}
-	if len(add) > 0 || len(remove) > 0 {
-		if err := p.editIssueLabels(ctx, *item, add, remove); err != nil {
+	if bodyChanged || len(add) > 0 || len(remove) > 0 {
+		if err := p.editIssue(ctx, *item, bodyChanged, newBody, add, remove); err != nil {
 			return err
+		}
+		if bodyChanged {
+			item.RawBody = newBody
 		}
 		for _, label := range add {
 			item.Labels = appendUniqueFold(item.Labels, label)
@@ -148,22 +151,15 @@ func (p *GitHubProject) applyItemChanges(ctx context.Context, item *projectItem,
 	return nil
 }
 
-func (p *GitHubProject) editIssueBody(ctx context.Context, item projectItem, body string) error {
-	p.invalidateSnapshotLocked()
-	_, err := p.runGH(ctx,
-		"issue", "edit", strconv.Itoa(item.Number),
-		"--repo", item.Repo,
-		"--body", body,
-	)
-	if err != nil {
-		return fmt.Errorf("edit issue %s body: %w", p.trackerID(item), err)
-	}
-	return nil
-}
-
-func (p *GitHubProject) editIssueLabels(ctx context.Context, item projectItem, add, remove []string) error {
+// editIssue applies body and/or label mutations in a single `gh issue edit`
+// invocation so lifecycle transitions pay one subprocess and API write instead
+// of two.
+func (p *GitHubProject) editIssue(ctx context.Context, item projectItem, bodyChanged bool, body string, add, remove []string) error {
 	p.invalidateSnapshotLocked()
 	args := []string{"issue", "edit", strconv.Itoa(item.Number), "--repo", item.Repo}
+	if bodyChanged {
+		args = append(args, "--body", body)
+	}
 	if len(add) > 0 {
 		args = append(args, "--add-label", strings.Join(add, ","))
 	}
@@ -171,7 +167,7 @@ func (p *GitHubProject) editIssueLabels(ctx context.Context, item projectItem, a
 		args = append(args, "--remove-label", strings.Join(remove, ","))
 	}
 	if _, err := p.runGH(ctx, args...); err != nil {
-		return fmt.Errorf("edit issue %s labels: %w", p.trackerID(item), err)
+		return fmt.Errorf("edit issue %s: %w", p.trackerID(item), err)
 	}
 	return nil
 }

@@ -30,11 +30,10 @@ func (p *GitHubProject) loadItemCachedLocked(ctx context.Context, id string) (*p
 	if err := p.validateTaskID(id); err != nil {
 		return nil, err
 	}
-	items, err := p.readItemsCachedLocked(ctx)
+	item, err := p.findItemCachedLocked(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	item := p.findItem(items, id)
 	if item == nil {
 		return nil, fmt.Errorf("github project tracker: issue %s not found", id)
 	}

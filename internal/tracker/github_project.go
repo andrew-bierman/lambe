@@ -84,11 +84,17 @@ type GitHubProjectConfig struct {
 // GitHubProject is a tracker.Tracker backed by GitHub Issues and Projects v2.
 // All reads and writes go through the gh CLI; no local database is used.
 type GitHubProject struct {
-	cfg      GitHubProjectConfig
-	bin      string
-	mu       sync.Mutex
-	meta     projectMeta
-	writeGen uint64
+	cfg                  GitHubProjectConfig
+	bin                  string
+	statusFieldNorm      string
+	statusTodoNorm       string
+	statusInProgressNorm string
+	statusInReviewNorm   string
+	statusNeedsHumanNorm string
+	statusDoneNorm       string
+	mu                   sync.Mutex
+	meta                 projectMeta
+	writeGen             uint64
 }
 
 type projectMeta struct {
@@ -107,6 +113,7 @@ type projectOption struct {
 
 type projectItem struct {
 	NodeID     string
+	TrackerID  string
 	Repo       string
 	Number     int
 	URL        string
@@ -186,7 +193,16 @@ func NewGitHubProject(cfg GitHubProjectConfig) (*GitHubProject, error) {
 	if err != nil {
 		return nil, fmt.Errorf("github project tracker: %w", err)
 	}
-	return &GitHubProject{cfg: cfg, bin: bin}, nil
+	return &GitHubProject{
+		cfg:                  cfg,
+		bin:                  bin,
+		statusFieldNorm:      normalizeGitHubStatus(cfg.StatusField),
+		statusTodoNorm:       normalizeGitHubStatus(cfg.StatusTodo),
+		statusInProgressNorm: normalizeGitHubStatus(cfg.StatusInProgress),
+		statusInReviewNorm:   normalizeGitHubStatus(cfg.StatusInReview),
+		statusNeedsHumanNorm: normalizeGitHubStatus(cfg.StatusNeedsHuman),
+		statusDoneNorm:       normalizeGitHubStatus(cfg.StatusDone),
+	}, nil
 }
 
 // Config returns the normalized configuration used by the tracker.
@@ -426,12 +442,26 @@ func (p *GitHubProject) readItemsFreshLocked(ctx context.Context) ([]projectItem
 
 func (p *GitHubProject) readItemsCachedLocked(ctx context.Context) ([]projectItem, error) {
 	if snap := snapshotFromContext(ctx); snap != nil {
-		if items, meta, ok := snap.get(p, p.writeGen); ok {
-			p.meta = meta
-			return items, nil
+		if entry, ok := snap.getEntry(p, p.writeGen); ok {
+			p.meta = entry.meta
+			return entry.items, nil
 		}
 	}
 	return p.readItemsFreshLocked(ctx)
+}
+
+func (p *GitHubProject) findItemCachedLocked(ctx context.Context, id string) (*projectItem, error) {
+	if snap := snapshotFromContext(ctx); snap != nil {
+		if entry, ok := snap.getEntry(p, p.writeGen); ok {
+			p.meta = entry.meta
+			return entry.findItem(id), nil
+		}
+	}
+	items, err := p.readItemsFreshLocked(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return p.findItem(items, id), nil
 }
 
 func (p *GitHubProject) readGraphQL(ctx context.Context) ([]projectItem, projectMeta, error) {
@@ -537,7 +567,7 @@ func (p *GitHubProject) itemFromNode(node ghItemNode, meta projectMeta) (project
 	}
 	item.CreatedAt = parseGitHubTime(c.CreatedAt)
 	item.UpdatedAt = parseGitHubTime(c.UpdatedAt)
-	statusField := normalizeGitHubStatus(p.cfg.StatusField)
+	statusField := p.statusFieldNorm
 	if meta.FieldName != "" {
 		statusField = normalizeGitHubStatus(meta.FieldName)
 	}
@@ -772,14 +802,18 @@ func (p *GitHubProject) finalizeItem(item *projectItem) {
 	if item.Meta == nil {
 		item.Meta = map[string]string{}
 	}
-	if item.URL == "" && item.Repo != "" && item.Number > 0 {
-		item.URL = fmt.Sprintf("https://github.com/%s/issues/%d", item.Repo, item.Number)
+	if item.Repo != "" && item.Number > 0 {
+		item.TrackerID = item.Repo + "#" + strconv.Itoa(item.Number)
+		if item.URL == "" {
+			item.URL = fmt.Sprintf("https://github.com/%s/issues/%d", item.Repo, item.Number)
+		}
 	}
 	if item.State == "" {
 		item.State = p.stateName(*item)
 	}
-	item.Closed = item.State == "CLOSED" || item.State == "MERGED" || normalizeGitHubStatus(item.StatusName) == normalizeGitHubStatus(p.cfg.StatusDone)
-	if item.State == "" || (item.State != "CLOSED" && item.State != "MERGED" && normalizeGitHubStatus(item.StatusName) == normalizeGitHubStatus(p.cfg.StatusDone)) {
+	statusIsDone := normalizeGitHubStatus(item.StatusName) == p.statusDoneNorm
+	item.Closed = item.State == "CLOSED" || item.State == "MERGED" || statusIsDone
+	if item.State == "" || (item.State != "CLOSED" && item.State != "MERGED" && statusIsDone) {
 		item.State = p.cfg.StatusDone
 	}
 }
@@ -792,7 +826,10 @@ func (p *GitHubProject) stateName(item projectItem) string {
 }
 
 func (p *GitHubProject) trackerID(item projectItem) string {
-	return fmt.Sprintf("%s#%d", item.Repo, item.Number)
+	if item.TrackerID != "" {
+		return item.TrackerID
+	}
+	return item.Repo + "#" + strconv.Itoa(item.Number)
 }
 
 func (p *GitHubProject) findItem(items []projectItem, id string) *projectItem {
