@@ -421,6 +421,8 @@ func (r *harnessRunner) RunTurn(ctx context.Context, req symphony.TurnRequest) (
 	case harness.OutcomeLimitSuspected:
 		res.Exit = symphony.TurnDeferred
 		res.WakeAt = outcome.WakeAt
+	case harness.OutcomeProviderDown:
+		res.Exit, res.Outage = symphony.TurnDeferred, true
 	case harness.OutcomeWatchdogKilled:
 		res.Exit = symphony.TurnTimeout
 	default:

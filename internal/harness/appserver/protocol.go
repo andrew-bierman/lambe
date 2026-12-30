@@ -285,6 +285,8 @@ func (d *Driver) complete(c *client, t *turn, status turnStatus) {
 				Kind: harness.OutcomeLimitSuspected, Retryable: true,
 				Confidence: 1, WakeAt: c.limitReset(time.Now()), Err: err,
 			}
+		} else if status.Status == "failed" && status.Error != nil && providerDown(status.Error.CodexErrorInfo) {
+			out = harness.ProviderDown(err)
 		}
 	default:
 		out = d.runFailure(fmt.Errorf("invalid Codex app-server terminal turn status %q", status.Status))

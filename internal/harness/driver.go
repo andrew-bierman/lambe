@@ -230,6 +230,9 @@ const (
 	OutcomeHandled
 	// OutcomeLimitSuspected means a provider limit error was detected. The turn is retryable and does not consume an attempt.
 	OutcomeLimitSuspected
+	// OutcomeProviderDown means the provider failed on its side or could not
+	// be reached. The turn is retryable and does not consume an attempt.
+	OutcomeProviderDown
 	// OutcomeWatchdogKilled means the silence/deadline watchdog exhausted
 	// its escalation ladder and killed the process group. Retryable.
 	OutcomeWatchdogKilled
@@ -248,6 +251,8 @@ func (k OutcomeKind) String() string {
 		return "handled"
 	case OutcomeLimitSuspected:
 		return "limit_suspected"
+	case OutcomeProviderDown:
+		return "provider_down"
 	case OutcomeWatchdogKilled:
 		return "watchdog_killed"
 	case OutcomeProcessExited:
@@ -279,7 +284,7 @@ type Outcome struct {
 	// Retryable reports whether the supervisor may retry the turn.
 	Retryable bool
 	// AttemptConsumed reports whether the turn counts against the
-	// attempt cap. Limit-suspected turns do not.
+	// attempt cap. Limits and provider outages do not.
 	AttemptConsumed bool
 	// Err carries the failure detail for OutcomeFailed and non-clean
 	// exits.
@@ -314,8 +319,8 @@ type Driver interface {
 	// SessionStats returns the session's current usage snapshot.
 	SessionStats(ctx context.Context) (SessionStats, error)
 	// Run supervises one full turn: it submits the prompt and blocks
-	// until the turn settles, is limit-suspected, is killed by the
-	// watchdog, or the process exits.
+	// until the turn settles, is limit-suspected, meets a provider outage,
+	// is killed by the watchdog, or the process exits.
 	Run(ctx context.Context, prompt string) (Outcome, error)
 	// Close shuts the agent process down: orderly stdin close, a grace
 	// period, then the group kill ladder.
@@ -333,7 +338,7 @@ func (o Outcome) RunError() error {
 		if !o.ExitClean {
 			return o.Err
 		}
-	case OutcomeSettled, OutcomeHandled, OutcomeLimitSuspected, OutcomeWatchdogKilled:
+	case OutcomeSettled, OutcomeHandled, OutcomeLimitSuspected, OutcomeProviderDown, OutcomeWatchdogKilled:
 		// Supervision outcomes: values, not errors.
 	}
 	return nil

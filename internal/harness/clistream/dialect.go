@@ -108,6 +108,8 @@ type turnResult struct {
 	err error
 	// limit is set when the failure is a provider limit.
 	limit *limit
+	// outage is set when the provider was down or unreachable.
+	outage bool
 }
 
 // limit is a classified provider limit.

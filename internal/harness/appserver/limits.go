@@ -91,21 +91,37 @@ func (c *client) limitReset(now time.Time) time.Time {
 	return reset
 }
 
-func rateLimited(info json.RawMessage) bool {
-	var code string
+// connectionErrors are the Codex error kinds for a failed model request that
+// carry the HTTP status, when there was a response at all.
+var connectionErrors = []string{"httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected", "responseTooManyFailedAttempts"}
+
+// errorInfo reads a turn's codexErrorInfo, which is either a bare code or an
+// object keyed by one. failed reports a connection error, with its status or 0.
+func errorInfo(info json.RawMessage) (code string, status int, failed bool) {
 	if json.Unmarshal(info, &code) == nil {
-		return code == "usageLimitExceeded" || code == "rateLimitExceeded"
+		return code, 0, false
 	}
 	var codes map[string]struct {
 		HTTPStatus int `json:"httpStatusCode"`
 	}
 	if json.Unmarshal(info, &codes) != nil {
-		return false
+		return "", 0, false
 	}
-	for _, kind := range []string{"httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected", "responseTooManyFailedAttempts"} {
-		if codes[kind].HTTPStatus == http.StatusTooManyRequests {
-			return true
+	for _, kind := range connectionErrors {
+		if detail, ok := codes[kind]; ok {
+			return "", detail.HTTPStatus, true
 		}
 	}
-	return false
+	return "", 0, false
+}
+
+func rateLimited(info json.RawMessage) bool {
+	code, status, _ := errorInfo(info)
+	return code == "usageLimitExceeded" || code == "rateLimitExceeded" || status == http.StatusTooManyRequests
+}
+
+// providerDown reports an error on the provider's side, or no response.
+func providerDown(info json.RawMessage) bool {
+	code, status, failed := errorInfo(info)
+	return code == "serverOverloaded" || code == "internalServerError" || harness.IsOutageStatus(status) || (failed && status == 0)
 }

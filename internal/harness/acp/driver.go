@@ -775,6 +775,10 @@ func (d *Driver) onStop(turn chan harness.Outcome, resp acpsdk.PromptResponse, e
 				})
 				return
 			}
+			if harness.IsOutageText(err.Error()) || harness.IsOutageText(internalReason(err)) {
+				d.deliverResult(harness.ProviderDown(fmt.Errorf("acp session/prompt: %w", err)))
+				return
+			}
 			d.deliverResult(harness.Outcome{
 				Kind:            harness.OutcomeFailed,
 				Err:             fmt.Errorf("acp session/prompt: %w", err),

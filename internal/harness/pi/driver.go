@@ -888,6 +888,8 @@ func (d *Driver) failedTurn(reason string) harness.Outcome {
 	if confidence := d.classifier.Classify(reason); confidence > 0 {
 		out.Kind, out.AttemptConsumed = harness.OutcomeLimitSuspected, false
 		out.Confidence, out.WakeAt = confidence, time.Now().Add(d.classifier.WakeHorizon())
+	} else if harness.IsOutageText(reason) {
+		return harness.ProviderDown(out.Err)
 	}
 	return out
 }

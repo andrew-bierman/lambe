@@ -74,6 +74,34 @@ type failover struct {
 	Tried    []string             `json:"tried,omitempty"`
 	Limited  map[string]time.Time `json:"limited,omitempty"`
 	History  []FailoverEvent      `json:"history,omitempty"`
+	// Outages counts the provider outages since the last successful turn.
+	Outages int `json:"outages,omitempty"`
+}
+
+// succeeded ends the round after a successful turn.
+func (f *failover) succeeded() { f.Tried, f.Outages = nil, 0 }
+
+// maxFreeOutages is how many outages in a row a run may meet before they use up
+// attempts. With the waits of outageWait that is more than an hour and a half.
+// The bound is for a request that itself makes the provider answer 500, which
+// would otherwise be repeated forever.
+const maxFreeOutages = 10
+
+// outageWait is how long a run without a usable fallback waits after its nth
+// outage in a row, counting from 1.
+func outageWait(n int) time.Duration {
+	wait := firstLimitProbe
+	for ; n > 1 && wait < maxLimitProbe; n-- {
+		wait *= 2
+	}
+	return min(wait, maxLimitProbe)
+}
+
+// defers reports whether the turn ended in a way that moves the run to a
+// fallback or postpones it, instead of failing the attempt. The Symphony
+// specification retries an outage like any other failure.
+func (l *Loop) defers(f *failover, res TurnResult) bool {
+	return res.Exit == TurnDeferred && (!res.Outage || (!l.SymphonyProfile && f.Outages < maxFreeOutages))
 }
 
 func (w *Workflow) harnessChain() []HarnessChoice {
@@ -189,7 +217,7 @@ func (l *Loop) harnessAvailable(choice HarnessChoice) error {
 	return nil
 }
 
-// limitReached handles a provider limit on a run with fallbacks. It returns
+// limitReached handles a provider limit or outage. It returns
 // true when the worker switched harness and scheduled the replay; otherwise
 // until and reason describe the deferral to make. f is the position in chain of
 // the run, or of the stage, that hit the limit.
@@ -199,10 +227,18 @@ func (w *worker) limitReached(s *session, f *failover, chain []HarnessChoice, re
 	if until.IsZero() {
 		until = now.Add(DefaultDeferHorizon)
 	}
+	closedUntil, closed, switching := until, "harness limited; new tasks will not start on it", "harness limit reached; failing over"
+	if res.Outage {
+		// This run looks again soon. Other tasks stay off the harness for
+		// longer, except for the probes, so they do not all pile onto it.
+		f.Outages++
+		until, closedUntil = now.Add(outageWait(f.Outages)), now.Add(outageHorizon)
+		closed, switching = "provider down; new tasks will not start on it", "provider down; failing over"
+	}
 	limited := l.limitedHarness(s, f.Active)
-	if l.Limits.report(limited, until, now) && !l.SymphonyProfile {
-		l.Log.Warn("harness limited; new tasks will not start on it", "harness", limited.choice.String(),
-			"host", hostName(limited.host), "limited_until", until.UTC().Format(time.RFC3339), "reason", res.Output)
+	if l.Limits.report(limited, closedUntil, now) && !l.SymphonyProfile {
+		l.Log.Warn(closed, "harness", limited.choice.String(),
+			"host", hostName(limited.host), "limited_until", closedUntil.UTC().Format(time.RFC3339), "reason", res.Output)
 	}
 	if len(chain) < 2 || w.interrupted {
 		return false, until, reason
@@ -218,7 +254,7 @@ func (w *worker) limitReached(s *session, f *failover, chain []HarnessChoice, re
 		l.Log.Warn("every harness in the fallback chain is limited; deferring", "issue", s.issue.ID, "limits", limits, "wake_at", until.UTC().Format(time.RFC3339))
 		return false, until, fmt.Sprintf("no harness available (%s): %s", limits, cmp.Or(res.Output, "provider limit"))
 	}
-	l.Log.Warn("harness limit reached; failing over", "issue", s.issue.ID, "attempt", s.attempt,
+	l.Log.Warn(switching, "issue", s.issue.ID, "attempt", s.attempt,
 		"from", from, "to", next.String(), "limited_until", until.UTC().Format(time.RFC3339), "reason", res.Output)
 	return true, until, reason
 }
@@ -231,8 +267,8 @@ func (l *Loop) nextHarness(s *session, f *failover, chain []HarnessChoice, until
 	})
 }
 
-// outageHorizon is how long a harness that could not be started is passed
-// over. Probes look for a repair earlier; see HarnessLimits.
+// outageHorizon is how long a harness that could not be started, or whose
+// provider is down, is passed over. Probes look for a repair earlier; see HarnessLimits.
 const outageHorizon = 15 * time.Minute
 
 // startFailed handles an agent that could not be started. It keeps new tasks

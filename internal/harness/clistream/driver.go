@@ -528,6 +528,8 @@ func (d *Driver) resultLocked(t *turn, res *turnResult, now time.Time) {
 		d.finishLocked(t, harness.Outcome{Kind: harness.OutcomeSettled, Aborted: res.err != nil || len(t.pending) > 0})
 	case res.limit != nil:
 		d.finishLocked(t, d.limited(res.limit, now))
+	case res.outage:
+		d.finishLocked(t, harness.ProviderDown(res.err))
 	case res.err != nil:
 		d.finishLocked(t, harness.Outcome{Kind: harness.OutcomeFailed, Retryable: true, AttemptConsumed: true, Err: res.err})
 	case len(t.pending) > 0:

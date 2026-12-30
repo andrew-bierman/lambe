@@ -28,6 +28,7 @@ func TestProviderErrorIsNotASettledTurn(t *testing.T) {
 	)
 	quota := failedMessage("429: You exceeded your current quota, please check your plan and billing details.")
 	invalid := failedMessage("400: bad tool schema")
+	overloaded := failedMessage("529 overloaded")
 	for _, tt := range []struct {
 		name     string
 		steps    []string
@@ -36,6 +37,7 @@ func TestProviderErrorIsNotASettledTurn(t *testing.T) {
 		reason   string
 	}{
 		{"exhausted quota", []string{start, quota, settled}, harness.OutcomeLimitSuspected, false, "exceeded your current quota"},
+		{"provider down", []string{start, overloaded, settled}, harness.OutcomeProviderDown, false, "529 overloaded"},
 		{"invalid request", []string{start, invalid, settled}, harness.OutcomeFailed, true, "bad tool schema"},
 		{"recovered", []string{start, invalid, start, answer, settled}, harness.OutcomeSettled, true, ""},
 		{"aborted", []string{start, invalid, `{"type":"agent_settled","aborted":true}`}, harness.OutcomeSettled, true, ""},
