@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The Rex transport uses one session per call and ends it. It left one session behind on the remote host on every call, which could fill the host's session limit. A session whose local lambe is killed now ends itself, and a stalled result copy is retried.
+
 ### Added
 
 - `lambe global --json` lists the tasks waiting for a person in `needs_human` per queue, and state API `needs_human` items carry a `title`.
