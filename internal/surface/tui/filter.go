@@ -204,8 +204,17 @@ func filterRuns(query string, targets []string) []list.Rank {
 // substrings the active filter terms matched.
 func (m *Model) cell(text string, width int, base lipgloss.Style, field int) string {
 	text = oneLine(text)
-	text = ansi.Truncate(text, width, "…")
-	gap := strings.Repeat(" ", max(0, width-lipgloss.Width(text)))
+	var textW int
+	if isPrintableASCII(text) && len(text) <= width {
+		textW = len(text)
+	} else {
+		text = ansi.Truncate(text, width, "…")
+		textW = lipgloss.Width(text)
+	}
+	gap := ""
+	if padW := width - textW; padW > 0 {
+		gap = strings.Repeat(" ", padW)
+	}
 	if len(m.filterTerms) == 0 {
 		return base.Render(text + gap)
 	}
@@ -257,6 +266,9 @@ func (m *Model) cell(text string, width int, base lipgloss.Style, field int) str
 		}
 		b.WriteString(style.Render(text[start:end]))
 		start = end
+	}
+	if gap == "" {
+		return b.String()
 	}
 	return b.String() + base.Render(gap)
 }
