@@ -18,7 +18,7 @@ jobs:
   # Docs-only PRs skip lint. Unit tests always run. The jobs below still run (and report success)
   # so the required status names `check` and `test` stay stable.
   changes:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -46,7 +46,7 @@ jobs:
 
   check:
     needs: changes
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 15
     env:
       RUN_GO: ${{ needs.changes.outputs.go }}
@@ -100,7 +100,7 @@ jobs:
 
   test-shard:
     name: test (${{ matrix.shard }})
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -188,7 +188,7 @@ jobs:
     name: test
     needs: [test-shard]
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - name: Verify all test shards passed
@@ -204,7 +204,7 @@ jobs:
   rex-lua:
     needs: changes
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 10
     env:
       RUN_GO: ${{ needs.changes.outputs.go != 'false' }}
@@ -222,7 +222,7 @@ jobs:
 
   build:
     needs: changes
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_LINUX_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 10
     env:
       RUN_GO: ${{ needs.changes.outputs.go }}
