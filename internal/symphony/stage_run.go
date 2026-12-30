@@ -136,7 +136,6 @@ type stagePass struct {
 // every stage has completed, the run's own gates judge the result, exactly as
 // they judge a settled single-stage run.
 func (w *worker) runStages(ctx, daemonCtx context.Context, s *session, nextAttempt bool, spaces Workspaces, ws *Workspace, log *slog.Logger) {
-	l := w.loop
 	order, err := StageOrder(s.wf.Stages)
 	if err != nil {
 		spaces.RunAfterRun(daemonCtx, ws.Dir, s.wf.Hooks)
@@ -166,7 +165,7 @@ func (w *worker) runStages(ctx, daemonCtx context.Context, s *session, nextAttem
 		w.fail(s, p.failure(byExit[stageExitFailed]))
 	case w.interrupted:
 		// Before an escalation: that needs a live context to release the claim.
-		w.schedule(s, RetryContinuation, l.ContinuationDelay)
+		w.postpone(s, RetryContinuation)
 	case len(byExit[stageExitEscalated]) > 0:
 		w.settling.Store(true)
 		w.terminal(ctx, s, "gate escalation")
@@ -174,7 +173,7 @@ func (w *worker) runStages(ctx, daemonCtx context.Context, s *session, nextAttem
 		first := slices.MinFunc(byExit[stageExitDeferred], func(a, b stageResult) int { return a.until.Compare(b.until) })
 		w.deferRun(ctx, s, first.until, fmt.Sprintf("stage %q: %s", first.id, first.reason), log)
 	case !p.completed(p.order):
-		w.schedule(s, RetryContinuation, l.ContinuationDelay)
+		w.postpone(s, RetryContinuation)
 	default:
 		w.evaluateGate(ctx, s, p.finalOutput(), log)
 	}

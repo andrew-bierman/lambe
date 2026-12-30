@@ -93,6 +93,8 @@ type muxStore struct {
 	forced   bool // someone asked for a scan
 	granted  bool // a worker slot was offered during the running scan
 	due      time.Time
+	eventAt  time.Time // when to advance the store's own work, or zero
+	finished bool      // a worker finished since the last scan began
 	backoff  time.Duration
 	stamped  time.Time // last heartbeat written to the store's own snapshot
 	scanned  time.Time
@@ -397,7 +399,7 @@ func (s *muxStore) serveTicks(ctx context.Context, d *Daemon) <-chan struct{} {
 	s.mu.Lock()
 	d.cfg.Store(s.cfg) // a reload during startup changed only s.cfg
 	s.daemon, s.live, s.err = d, d.live, nil
-	s.due, s.backoff, s.hasSeen = time.Now(), 0, false
+	s.due, s.eventAt, s.finished, s.backoff, s.hasSeen = time.Now(), time.Time{}, false, 0, false
 	opened := s.opened
 	s.opened = nil
 	s.mu.Unlock()
@@ -408,9 +410,19 @@ func (s *muxStore) serveTicks(ctx context.Context, d *Daemon) <-chan struct{} {
 	s.mux.wakeScheduler()
 
 	done := make(chan struct{})
+	var wakeups <-chan struct{}
+	if loop, ok := d.loop.(*symphony.Loop); ok {
+		wakeups = loop.Wakeups()
+	}
 	go func() {
 		defer close(done)
-		<-ctx.Done()
+		for ctx.Err() == nil {
+			select {
+			case <-ctx.Done():
+			case <-wakeups:
+				s.workerFinished()
+			}
+		}
 		s.mu.Lock()
 		s.daemon = nil
 		s.mu.Unlock()
@@ -442,6 +454,29 @@ func (s *muxStore) reschedule() {
 	s.due, s.granted = time.Now(), s.scanning
 	s.mu.Unlock()
 	s.mux.wakeScheduler()
+}
+
+// workerFinished asks for an event scan that collects the worker.
+func (s *muxStore) workerFinished() {
+	s.mu.Lock()
+	s.finished = true
+	s.scheduleEvent(time.Time{})
+	s.mu.Unlock()
+	s.mux.wakeScheduler()
+}
+
+// scheduleEvent sets the next event scan: at the given time or, for a finished
+// worker, as soon as the gap after the last scan allows. The caller holds mu.
+func (s *muxStore) scheduleEvent(at time.Time) {
+	earliest := s.scanned.Add(eventGap)
+	switch {
+	case s.finished:
+		s.eventAt = earliest
+	case !at.IsZero() && at.Before(earliest):
+		s.eventAt = earliest
+	default:
+		s.eventAt = at
+	}
 }
 
 func (s *muxStore) viewChanged() { s.mux.view.changed(s) }
@@ -487,24 +522,34 @@ func (s *muxStore) consider(ctx context.Context, now time.Time, boundary bool) t
 	if s.daemon == nil || s.scanning {
 		return time.Time{} // opening, or its scan nudges the scheduler
 	}
-	immediate := s.forced
-	if !immediate && now.Before(s.due) {
+	kind := cycleRegular
+	switch {
+	case s.forced:
+		kind = cycleImmediate
+	case !now.Before(s.due):
+	case !s.eventAt.IsZero() && !now.Before(s.eventAt):
+		kind = cycleEvent
+	default:
+		next := s.due
+		if !s.eventAt.IsZero() && s.eventAt.Before(next) {
+			next = s.eventAt
+		}
 		if !boundary {
-			return s.due
+			return next
 		}
 		s.stampIdle(now)
 		if !s.hasSeen {
-			return s.due
+			return next
 		}
 		sum, ok := storeFingerprint(s.cfg.Trackers[0])
 		if ok && sum == s.seen {
-			return s.due
+			return next
 		}
-		immediate = true
+		kind = cycleImmediate
 	}
-	s.scanning, s.forced, s.granted = true, false, false
+	s.scanning, s.forced, s.granted, s.finished = true, false, false, false
 	d := s.daemon
-	s.mux.scans.Go(func() { s.scan(ctx, d, immediate) })
+	s.mux.scans.Go(func() { s.scan(ctx, d, kind) })
 	return time.Time{}
 }
 
@@ -518,7 +563,7 @@ func (s *muxStore) stampIdle(now time.Time) {
 }
 
 // scan runs one cycle of the store and schedules the next.
-func (s *muxStore) scan(ctx context.Context, d *Daemon, immediate bool) {
+func (s *muxStore) scan(ctx context.Context, d *Daemon, kind cycleKind) {
 	select {
 	case s.mux.scanSlots <- struct{}{}:
 		defer func() { <-s.mux.scanSlots }()
@@ -532,8 +577,12 @@ func (s *muxStore) scan(ctx context.Context, d *Daemon, immediate bool) {
 		for _, loader := range d.loaders {
 			_ = loader.Reload() // logs, and keeps the last good workflow
 		}
-		d.cycle(ctx, "tick", immediate)
-		if cfg.Supervisor.AutoReclaim {
+		prefix := "tick"
+		if kind == cycleEvent {
+			prefix = "event"
+		}
+		d.runCycle(ctx, prefix, kind)
+		if cfg.Supervisor.AutoReclaim && kind != cycleEvent {
 			reclaimCtx, cancel := context.WithTimeout(ctx, heartbeatRoundBound)
 			if err := d.primary.Reclaim(reclaimCtx, cfg.Supervisor.ReclaimGrace, nil); err != nil {
 				d.log.Warn("reclaim failed", "category", ErrorCategory(err), "error", err)
@@ -554,14 +603,22 @@ func (s *muxStore) scan(ctx context.Context, d *Daemon, immediate bool) {
 	s.scanning = false
 	s.seen, s.hasSeen = sum, signaled
 	s.scanned, s.stamped, s.last, s.err = now, now, outcome.Activity, outcome.err
-	if immediate {
+	if kind == cycleImmediate {
 		s.backoff = 0
 	}
 	// Formula triggers are commands with no change signal, so a store that
 	// has them is polled like one without a fingerprint.
 	loop, _ := d.loop.(*symphony.Loop)
 	polled := !signaled || (loop != nil && len(loop.Formulas) > 0)
-	s.due, s.backoff = nextScan(now, *outcome, polled, s.backoff, s.mux.tickInterval(), s.mux.cfg.Load().Multiplex.IdlePoll)
+	due, backoff := nextScan(now, *outcome, polled, s.backoff, s.mux.tickInterval(), s.mux.cfg.Load().Multiplex.IdlePoll)
+	if kind != cycleEvent {
+		s.due, s.backoff = due, backoff
+	} else if due.Before(s.due) {
+		// An event scan never postpones the regular one, which also runs
+		// formula triggers and recovery.
+		s.due = due
+	}
+	s.scheduleEvent(outcome.eventAt())
 	if s.granted {
 		// The offer may have come after this scan had already found no slot,
 		// and the budget does not repeat it.

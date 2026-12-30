@@ -707,7 +707,7 @@ func NewLoop(tr tracker.Tracker, loader *Loader, runner AgentRunner, gates GateE
 	}
 }
 
-// Wakeups signals that a Symphony worker has finished and can be collected.
+// Wakeups signals that a worker has finished and can be collected.
 func (l *Loop) Wakeups() <-chan struct{} { return l.wakeups }
 
 // NextRetryAt returns the earliest queued retry deadline, if any.
@@ -757,7 +757,29 @@ func (l *Loop) Tick(ctx context.Context) error {
 		}
 	}
 	l.runFormulas(ctx)
-	if err := l.serviceRetries(ctx); err != nil {
+	if err := l.serviceRetries(ctx, true); err != nil {
+		return err
+	}
+	return l.dispatch(ctx)
+}
+
+// Advance is the part of Tick that follows from an event of the loop's own: a
+// worker finished, or a retry came due. It collects workers, starts due
+// retries and fills free slots at once. Formula triggers, recovery, the
+// reconciliation of running workers and retries marked AwaitTick keep the
+// regular tick's pace, because polling them more often helps nothing.
+func (l *Loop) Advance(ctx context.Context) error {
+	if l.SymphonyProfile {
+		return l.Tick(ctx)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ctx, releaseSnapshot := tracker.WithReadSnapshotScope(ctx)
+	defer releaseSnapshot()
+	l.starved, l.awaitingHost, l.limitedUntil = false, false, time.Time{}
+	l.collect(ctx)
+	if err := l.serviceRetries(ctx, false); err != nil {
 		return err
 	}
 	return l.dispatch(ctx)
@@ -825,11 +847,12 @@ func (l *Loop) isTemplateID(id string) bool {
 }
 
 // serviceRetries reconciles due retry entries by ID: terminal issues get
-// terminal cleanup and release; live ones re-enter the run path.
-func (l *Loop) serviceRetries(ctx context.Context) error {
+// terminal cleanup and release; live ones re-enter the run path. Unless the
+// tick is regular, retries marked AwaitTick stay queued.
+func (l *Loop) serviceRetries(ctx context.Context, regular bool) error {
 	slot := slotLease{budget: l.Budget}
 	defer slot.close()
-	for _, r := range l.retries.Due(time.Now()) {
+	for _, r := range l.retries.due(time.Now(), regular) {
 		if l.active[r.IssueID] != nil {
 			l.retries.Add(r)
 			continue
@@ -1329,7 +1352,7 @@ func (w *worker) runAttempt(ctx, daemonCtx context.Context, s *session, nextAtte
 		s.placed = true
 		if err := l.saveCheckpoint(s, checkpointPreparing, &Retry{IssueID: s.issue.ID, Kind: RetryContinuation, At: time.Now()}); err != nil {
 			log.Error("cannot persist attempt before hooks", "error", err)
-			w.schedule(s, RetryContinuation, l.ContinuationDelay)
+			w.postpone(s, RetryContinuation)
 			return
 		}
 		var err error
@@ -1345,9 +1368,9 @@ func (w *worker) runAttempt(ctx, daemonCtx context.Context, s *session, nextAtte
 			}
 			// Nothing ran, so this try does not count as an attempt.
 			s.attempt, s.turn = attempt, turn
-			w.schedule(s, kind, l.ContinuationDelay)
+			w.postpone(s, kind)
 		case ctx.Err() != nil:
-			w.schedule(s, RetryContinuation, l.ContinuationDelay)
+			w.postpone(s, RetryContinuation)
 		default:
 			w.fail(s, err.Error())
 		}
@@ -1367,7 +1390,7 @@ func (w *worker) runAttempt(ctx, daemonCtx context.Context, s *session, nextAtte
 		if !l.SymphonyProfile {
 			spaces.RunAfterRun(daemonCtx, ws.Dir, wf.Hooks)
 		}
-		w.schedule(s, RetryContinuation, l.ContinuationDelay)
+		w.postpone(s, RetryContinuation)
 		return
 	}
 
@@ -1451,7 +1474,7 @@ func (w *worker) runTurn(ctx, daemonCtx context.Context, s *session, spaces Work
 		}
 		s.turn--
 		s.started = startedBefore
-		w.schedule(s, RetryContinuation, l.ContinuationDelay)
+		w.postpone(s, RetryContinuation)
 		return true
 	}
 	begun := time.Now()
@@ -1505,7 +1528,7 @@ func (w *worker) runTurn(ctx, daemonCtx context.Context, s *session, spaces Work
 		s.turn--
 		s.started = startedBefore
 		w.interrupted = false
-		w.schedule(s, RetryContinuation, l.ContinuationDelay)
+		w.postpone(s, RetryContinuation)
 		return true
 	}
 
@@ -1539,7 +1562,7 @@ func (w *worker) runTurn(ctx, daemonCtx context.Context, s *session, spaces Work
 	present, err := refreshIssueStates(ctx, l.Tracker, []string{s.issue.ID})
 	if err != nil {
 		log.Error("mid-run reconcile failed", "error", err)
-		w.schedule(s, RetryContinuation, l.ContinuationDelay)
+		w.postpone(s, RetryContinuation)
 		return true
 	}
 	issue, found := present[s.issue.ID]
@@ -1662,7 +1685,7 @@ func (l *Loop) releaseSession(ctx context.Context, s *session, reason string) bo
 // keeps the reason in its retry entry.
 func (w *worker) fail(s *session, reason string) {
 	reason = strings.ToValidUTF8(reason[:min(len(reason), maxRetryError)], "")
-	w.enqueue(s, RetryFailure, w.loop.failureDelay(s), reason)
+	w.enqueue(s, Retry{Kind: RetryFailure, Error: reason}, w.loop.failureDelay(s))
 }
 
 // turnFailure describes an unsuccessful turn for its retry entry.
@@ -1679,13 +1702,21 @@ func turnFailure(exit TurnExit, err error) string {
 	}
 }
 
-// schedule arms a retry that is not the result of a failure.
+// schedule continues a run that made progress.
 func (w *worker) schedule(s *session, kind RetryKind, delay time.Duration) {
-	w.enqueue(s, kind, delay, "")
+	w.enqueue(s, Retry{Kind: kind}, delay)
+}
+
+// postpone repeats a step that something outside the run prevented. It waits
+// for a regular tick, which gives the obstacle time to clear and keeps
+// consecutive gate errors from reaching their limit within seconds.
+func (w *worker) postpone(s *session, kind RetryKind) {
+	w.enqueue(s, Retry{Kind: kind, AwaitTick: true}, w.loop.ContinuationDelay)
 }
 
 // enqueue arms the retry queue for a session's issue.
-func (w *worker) enqueue(s *session, kind RetryKind, delay time.Duration, reason string) {
+func (w *worker) enqueue(s *session, retry Retry, delay time.Duration) {
+	kind := retry.Kind
 	if w.loop.SymphonyProfile {
 		if kind == RetryFailure {
 			s.nativeRetry++
@@ -1693,7 +1724,8 @@ func (w *worker) enqueue(s *session, kind RetryKind, delay time.Duration, reason
 			s.nativeRetry = max(1, s.nativeRetry)
 		}
 	}
-	w.retry = &Retry{IssueID: s.issue.ID, Kind: kind, At: time.Now().Add(delay), Error: reason}
+	retry.IssueID, retry.At = s.issue.ID, time.Now().Add(delay)
+	w.retry = &retry
 	phase := checkpointRetry
 	if w.interrupted && kind != RetryGate {
 		phase = checkpointInterrupted
@@ -1734,7 +1766,7 @@ func (w *worker) evaluateGate(ctx context.Context, s *session, output string, lo
 	s.gateOutput = output
 	if err := l.saveCheckpoint(s, checkpointGate, &Retry{IssueID: s.issue.ID, Kind: RetryGate, At: time.Now()}); err != nil {
 		log.Error("checkpoint failed; not evaluating gate", "error", err)
-		w.schedule(s, RetryGate, l.ContinuationDelay)
+		w.postpone(s, RetryGate)
 		return true
 	}
 	req := GateRequest{
@@ -1759,14 +1791,14 @@ func (w *worker) evaluateGate(ctx context.Context, s *session, output string, lo
 		// context that can no longer release the claim.
 		log.Info("gate evaluation interrupted, retrying gate", "error", ctx.Err())
 		s.gateOutput = output
-		w.schedule(s, RetryGate, l.ContinuationDelay)
+		w.postpone(s, RetryGate)
 		return true
 	}
 	if l.hostLost(ctx, s, gerr) {
 		log.Warn("worker host unreachable during gate; holding the gate", "host", s.host, "error", gerr)
 		l.closeRunnerSession(ctx, s.issue.ID)
 		s.agentLive = false
-		w.schedule(s, RetryGate, l.ContinuationDelay)
+		w.postpone(s, RetryGate)
 		return true
 	}
 	if gerr != nil || outcome.Verdict == GateErr {
@@ -1793,7 +1825,7 @@ func (w *worker) evaluateGate(ctx context.Context, s *session, output string, lo
 		l.closeRunnerSession(ctx, s.issue.ID)
 		s.agentLive = false
 		s.gateOutput = output
-		w.schedule(s, RetryGate, l.ContinuationDelay)
+		w.postpone(s, RetryGate)
 		return true
 	}
 	s.gateErrors = 0

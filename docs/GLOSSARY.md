@@ -97,7 +97,7 @@ The OpenAI specification for an issue-driven agent orchestrator: poll, claim, wo
 
 ## Tick
 
-One pass of the supervisor loop (`supervisor.tick_seconds`, default 10s).
+One regular pass of the supervisor loop (`supervisor.tick_seconds`, default 10s). Between ticks, a finished agent or a retry that comes due starts a shorter pass at once.
 
 ## Workflow
 
