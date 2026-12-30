@@ -321,7 +321,12 @@ func (p *GitHubProject) Dispatchable(ctx context.Context, q DispatchQuery) ([]Is
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	items, err := p.readItemsCachedLocked(ctx)
+	read := p.readItemsPolledLocked
+	if len(q.IDs) > 0 {
+		// A question about particular issues steers their runs.
+		read = p.readItemsCachedLocked
+	}
+	items, err := read(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -434,7 +439,7 @@ func (p *GitHubProject) matchesStatusesWith(item projectItem, statuses []Status,
 func (p *GitHubProject) Readiness(ctx context.Context, labels, anyLabels []string) ([]ReadinessRow, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	items, err := p.readItemsCachedLocked(ctx)
+	items, err := p.readItemsPolledLocked(ctx)
 	if err != nil {
 		return nil, err
 	}

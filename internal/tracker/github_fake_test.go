@@ -31,6 +31,7 @@ type fakeGHState struct {
 	Calls        []string       `json:"calls"`
 	FailGraphQL  bool           `json:"fail_graphql"`
 	FailComment  bool           `json:"fail_comment"`
+	RateLimited  bool           `json:"rate_limited"`
 }
 
 type fakeGHOption struct {
@@ -179,6 +180,9 @@ func runFakeGH(statePath string, args []string) int {
 func handleFakeGHCommand(state *fakeGHState, args []string) (int, string, string) {
 	if len(args) == 0 {
 		return 1, "", "missing command"
+	}
+	if state.RateLimited {
+		return 1, "", "GraphQL: API rate limit already exceeded for user ID 1."
 	}
 	switch args[0] {
 	case "api":

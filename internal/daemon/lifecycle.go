@@ -972,7 +972,12 @@ func (d *Daemon) runCycle(ctx context.Context, prefix string, kind cycleKind) {
 			"category", ErrorCategory(err), "error", err)
 	}
 	cancel()
-	cycleCtx, releaseSnapshot := tracker.WithReadSnapshotScope(ctx)
+	// A requested cycle follows a change, so it must see the store as it is now.
+	scope := tracker.WithPollingSnapshotScope
+	if immediate {
+		scope = tracker.WithReadSnapshotScope
+	}
+	cycleCtx, releaseSnapshot := scope(ctx)
 	defer releaseSnapshot()
 	if d.loop != nil {
 		d.applyLabels()

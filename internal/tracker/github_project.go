@@ -95,6 +95,7 @@ type GitHubProject struct {
 	mu                   sync.Mutex
 	meta                 projectMeta
 	writeGen             uint64
+	pace                 readPace
 }
 
 type projectMeta struct {
@@ -202,6 +203,7 @@ func NewGitHubProject(cfg GitHubProjectConfig) (*GitHubProject, error) {
 		statusInReviewNorm:   normalizeGitHubStatus(cfg.StatusInReview),
 		statusNeedsHumanNorm: normalizeGitHubStatus(cfg.StatusNeedsHuman),
 		statusDoneNorm:       normalizeGitHubStatus(cfg.StatusDone),
+		pace:                 readPace{now: time.Now},
 	}, nil
 }
 
@@ -417,27 +419,40 @@ func (p *GitHubProject) invalidateSnapshotLocked() {
 }
 
 func (p *GitHubProject) readItemsFreshLocked(ctx context.Context) ([]projectItem, error) {
+	started := p.pace.now()
 	items, meta, err := p.readGraphQL(ctx)
 	if err == nil {
-		p.meta = meta
-		if snap := snapshotFromContext(ctx); snap != nil {
-			snap.set(p, p.writeGen, items, meta)
-		}
+		p.boardLandedLocked(ctx, started, items, meta)
 		return items, nil
+	}
+	if isRateLimit(err) {
+		// The item-list fallback draws on the same exhausted quota.
+		p.pace.refused()
+		return nil, fmt.Errorf("github project read failed: %w: %w", ErrRateLimited, err)
 	}
 	gqlErr := err
 	items, meta, fallbackErr := p.readItemListFallback(ctx)
 	if fallbackErr == nil {
-		p.meta = meta
-		if snap := snapshotFromContext(ctx); snap != nil {
-			snap.set(p, p.writeGen, items, meta)
-		}
+		p.boardLandedLocked(ctx, started, items, meta)
 		return items, nil
+	}
+	if isRateLimit(fallbackErr) {
+		p.pace.refused()
+		fallbackErr = fmt.Errorf("%w: %w", ErrRateLimited, fallbackErr)
 	}
 	return nil, fmt.Errorf("github project read failed: %w", errors.Join(
 		fmt.Errorf("graphql: %w", gqlErr),
 		fmt.Errorf("item-list: %w", fallbackErr),
 	))
+}
+
+// boardLandedLocked keeps a completed read for the snapshot in ctx and, when it
+// was slow, for later polls. Callers may modify items, so both get a copy.
+func (p *GitHubProject) boardLandedLocked(ctx context.Context, started time.Time, items []projectItem, meta projectMeta) {
+	p.meta = meta
+	entry := newSnapshotEntry(p, p.writeGen, items, meta)
+	p.pace.landed(started, entry)
+	snapshotFromContext(ctx).set(p, entry)
 }
 
 func (p *GitHubProject) readItemsCachedLocked(ctx context.Context) ([]projectItem, error) {
