@@ -4,25 +4,28 @@ import (
 	"regexp"
 	"sync"
 	"time"
+
+	"github.com/andrew-bierman/lambe/internal/harness"
 )
 
 // limitPattern is one row of the heuristic limit-classification table.
 type limitPattern struct {
-	re     *regexp.Regexp
-	weight float64
+	keyword string // lowercase ASCII prefilter; empty runs re unconditionally
+	re      *regexp.Regexp
+	weight  float64
 }
 
 // defaultLimitPatterns is the phrase table for provider limit errors,
-// matched case-insensitively against error text. Weights are the base
-// confidence contribution of a match.
+// matched case-insensitively against error text. Ordered by descending weight
+// so strong hits skip lower-weight patterns.
 var defaultLimitPatterns = []limitPattern{
-	{regexp.MustCompile(`(?i)rate.?limit`), 0.9},
-	{regexp.MustCompile(`(?i)\bquota\b`), 0.8},
-	{regexp.MustCompile(`(?i)\b429\b`), 0.8},
-	{regexp.MustCompile(`(?i)usage limit`), 0.9},
-	{regexp.MustCompile(`(?i)\bcapacity\b`), 0.6},
-	{regexp.MustCompile(`(?i)\bcredits?\b`), 0.7},
-	{regexp.MustCompile(`(?i)\bbilling\b`), 0.7},
+	{"limit", regexp.MustCompile(`(?i)rate.?limit`), 0.9},
+	{"usage limit", regexp.MustCompile(`(?i)usage limit`), 0.9},
+	{"quota", regexp.MustCompile(`(?i)\bquota\b`), 0.8},
+	{"429", regexp.MustCompile(`(?i)\b429\b`), 0.8},
+	{"credit", regexp.MustCompile(`(?i)\bcredits?\b`), 0.7},
+	{"billing", regexp.MustCompile(`(?i)\bbilling\b`), 0.7},
+	{"capacity", regexp.MustCompile(`(?i)\bcapacity\b`), 0.6},
 }
 
 // LimitClassifier heuristically classifies a stream of error observations
@@ -73,9 +76,18 @@ func (c *LimitClassifier) Progress() {
 // provider limit, or zero. Use it for an error the agent gave up on: there will
 // be no second observation to wait for.
 func (c *LimitClassifier) Classify(text string) float64 {
+	if text == "" {
+		return 0
+	}
 	best := 0.0
 	for _, p := range c.patterns {
-		if p.weight > best && p.re.MatchString(text) {
+		if p.weight <= best {
+			continue
+		}
+		if p.keyword != "" && !harness.ContainsFoldASCII(text, p.keyword) {
+			continue
+		}
+		if p.re.MatchString(text) {
 			best = p.weight
 		}
 	}

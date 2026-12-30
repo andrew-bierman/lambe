@@ -3,6 +3,7 @@
 package clistream
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -189,7 +190,143 @@ type claudeContent struct {
 	IsError   bool   `json:"is_error"`
 }
 
+var streamEventValueBytes = []byte(`"stream_event"`)
+
+// isClaudeStreamEvent reports whether line is a valid JSON object whose
+// effective top-level "type" field equals "stream_event", avoiding reflective
+// unmarshaling into the full claudeFrame struct for high-frequency streaming
+// token deltas. Any malformed, escaped, or non-object input returns false so
+// json.Unmarshal handles it with full fidelity.
+func isClaudeStreamEvent(line []byte) bool {
+	if !bytes.Contains(line, streamEventValueBytes) || !json.Valid(line) {
+		return false
+	}
+	i := skipJSONSpace(line, 0)
+	if i >= len(line) || line[i] != '{' {
+		return false
+	}
+	i = skipJSONSpace(line, i+1)
+	if i >= len(line) || line[i] == '}' {
+		return false
+	}
+	matched := false
+	for i < len(line) {
+		if line[i] != '"' {
+			return false
+		}
+		keyStart := i + 1
+		keyEnd, escaped := scanJSONString(line, i)
+		if keyEnd < 0 || escaped {
+			return false
+		}
+		key := line[keyStart : keyEnd-1]
+		i = skipJSONSpace(line, keyEnd)
+		if i >= len(line) || line[i] != ':' {
+			return false
+		}
+		i = skipJSONSpace(line, i+1)
+		if i >= len(line) {
+			return false
+		}
+		valStart := i
+		valEnd := skipJSONValue(line, i)
+		if valEnd < 0 {
+			return false
+		}
+		if len(key) == 4 && strings.EqualFold(string(key), "type") {
+			matched = bytes.Equal(line[valStart:valEnd], streamEventValueBytes)
+		}
+		i = skipJSONSpace(line, valEnd)
+		if i >= len(line) {
+			return false
+		}
+		if line[i] == '}' {
+			return matched
+		}
+		if line[i] != ',' {
+			return false
+		}
+		i = skipJSONSpace(line, i+1)
+	}
+	return false
+}
+
+func skipJSONSpace(b []byte, i int) int {
+	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r' || b[i] == '\n') {
+		i++
+	}
+	return i
+}
+
+func scanJSONString(b []byte, i int) (end int, escaped bool) {
+	i++
+	for i < len(b) {
+		switch b[i] {
+		case '\\':
+			escaped = true
+			i += 2
+		case '"':
+			return i + 1, escaped
+		default:
+			i++
+		}
+	}
+	return -1, escaped
+}
+
+func skipJSONValue(b []byte, i int) int {
+	if i >= len(b) {
+		return -1
+	}
+	switch b[i] {
+	case '"':
+		end, _ := scanJSONString(b, i)
+		return end
+	case '{', '[':
+		depth := 0
+		for i < len(b) {
+			switch b[i] {
+			case '"':
+				end, _ := scanJSONString(b, i)
+				if end < 0 {
+					return -1
+				}
+				i = end
+				continue
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					return i + 1
+				}
+			}
+			i++
+		}
+		return -1
+	default:
+		for i < len(b) {
+			switch b[i] {
+			case ',', '}', ']', ' ', '\t', '\r', '\n':
+				return i
+			}
+			i++
+		}
+		return i
+	}
+}
+
+func firstJSONByte(b []byte) byte {
+	if i := skipJSONSpace(b, 0); i < len(b) {
+		return b[i]
+	}
+	return 0
+}
+
 func (c *claude) decode(line []byte, now time.Time) (update, error) {
+	if isClaudeStreamEvent(line) {
+		return update{events: c.busy.event("stream_event", now)}, nil
+	}
 	var f claudeFrame
 	if err := json.Unmarshal(line, &f); err != nil {
 		return update{}, err
@@ -269,11 +406,24 @@ func (c *claude) assistant(f claudeFrame) (update, error) {
 		return update{}, fmt.Errorf("claude assistant message: %w", err)
 	}
 	var up update
-	var text []string
+	var firstText string
+	var extraText strings.Builder
+	textCount := 0
 	for _, block := range msg.Content {
 		switch block.Type {
 		case "text":
-			text = append(text, block.Text)
+			if block.Text == "" {
+				continue
+			}
+			if textCount == 0 {
+				firstText = block.Text
+			} else {
+				if textCount == 1 {
+					extraText.WriteString(firstText)
+				}
+				extraText.WriteString(block.Text)
+			}
+			textCount++
 		case "tool_use":
 			if c.tools == nil {
 				c.tools = make(map[string]string)
@@ -293,7 +443,11 @@ func (c *claude) assistant(f claudeFrame) (update, error) {
 	if category != "" {
 		stop = "error"
 	}
-	if joined := strings.Join(text, ""); joined != "" {
+	joined := firstText
+	if textCount > 1 {
+		joined = extraText.String()
+	}
+	if joined != "" {
 		up.events = append(up.events, harness.MessageCompletedEvent{Role: "assistant", Text: joined, StopReason: stop})
 	}
 	u := msg.Usage
@@ -311,9 +465,12 @@ func (c *claude) user(f claudeFrame) (update, error) {
 	if err := json.Unmarshal(f.Message, &msg); err != nil {
 		return update{}, fmt.Errorf("claude user message: %w", err)
 	}
+	if firstJSONByte(msg.Content) != '[' {
+		return update{}, nil // plain text carries no tool result
+	}
 	var blocks []claudeContent
 	if json.Unmarshal(msg.Content, &blocks) != nil {
-		return update{}, nil // plain text carries no tool result
+		return update{}, nil // malformed content array carries no tool result
 	}
 	var up update
 	for _, block := range blocks {
@@ -449,6 +606,9 @@ func permissionDenied(tool string) harness.Event {
 
 // rawString reads a JSON string, treating any other shape as absent.
 func rawString(raw json.RawMessage) string {
+	if firstJSONByte(raw) != '"' {
+		return ""
+	}
 	var s string
 	_ = json.Unmarshal(raw, &s)
 	return s
