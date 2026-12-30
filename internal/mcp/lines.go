@@ -42,12 +42,18 @@ func relayMessages(out io.Writer, in io.Reader, replies io.Writer) error {
 }
 
 // readLine reads through the next newline or the end of the stream. A line
-// over limit bytes is consumed but not returned.
+// over limit bytes is consumed but not returned. Returned slices reserve one
+// trailing capacity byte so relayMessages can append '\n' without reallocating.
 func readLine(r *bufio.Reader, limit int) (line []byte, tooLong bool, err error) {
 	for {
 		part, err := r.ReadSlice('\n')
 		if tooLong = tooLong || len(line)+len(part) > limit; tooLong {
 			line = nil
+		} else if line == nil && !errors.Is(err, bufio.ErrBufferFull) {
+			if len(part) > 0 {
+				line = make([]byte, len(part), len(part)+1)
+				copy(line, part)
+			}
 		} else {
 			line = append(line, part...)
 		}
@@ -104,6 +110,8 @@ func checkMessage(line []byte, batches *bool) *jsonrpc.Error {
 	return nil
 }
 
+var jsonIDLeadBytes = []byte(`"-0123456789`)
+
 // writeRejection answers a refused line. The id is the request's own when it
 // is readable, so the caller does not wait for an answer, and null otherwise.
 func writeRejection(w io.Writer, line []byte, reject *jsonrpc.Error) {
@@ -112,7 +120,7 @@ func writeRejection(w io.Writer, line []byte, reject *jsonrpc.Error) {
 		Method string          `json:"method"`
 	}
 	id := json.RawMessage("null")
-	if json.Unmarshal(line, &req) == nil && req.Method != "" && len(req.ID) > 0 && bytes.IndexByte([]byte(`"-0123456789`), req.ID[0]) >= 0 {
+	if json.Unmarshal(line, &req) == nil && req.Method != "" && len(req.ID) > 0 && bytes.IndexByte(jsonIDLeadBytes, req.ID[0]) >= 0 {
 		id = req.ID
 	}
 	reply, err := json.Marshal(struct {

@@ -177,6 +177,35 @@ func TestQueueReadinessEmptyAndDegraded(t *testing.T) {
 			t.Errorf("rows = %+v, want nil", rows)
 		}
 	})
+	t.Run("rows with empty ids skip dispatchable lookup", func(t *testing.T) {
+		t.Parallel()
+		fake := &fakeReadiness{Tracker: stubTracker{}, rows: []ReadinessRow{{ID: ""}}}
+		rows, err := QueueReadiness(context.Background(), fake, []string{"x"}, nil)
+		if err != nil || len(rows) != 0 || len(fake.dispatch) != 0 {
+			t.Fatalf("rows=%+v dispatch=%d err=%v, want empty and 0 dispatch reads", rows, len(fake.dispatch), err)
+		}
+	})
+	t.Run("large route and label sets match accurately", func(t *testing.T) {
+		t.Parallel()
+		routes := []string{"r1", "r2", "r3", "r4", "r5", "r6"}
+		fake := &fakeReadiness{
+			Tracker: stubTracker{},
+			rows: []ReadinessRow{
+				{ID: "one"},
+				{ID: "two"},
+				{ID: "none"},
+			},
+			issues: map[string]Issue{
+				"one":  {ID: "one", Labels: []string{"other", "r5"}},
+				"two":  {ID: "two", Labels: []string{"r1", "r6"}},
+				"none": {ID: "none", Labels: []string{"x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9"}},
+			},
+		}
+		rows, err := QueueReadiness(context.Background(), fake, nil, routes)
+		if err != nil || len(rows) != 2 || rows[0].ID != "one" || rows[0].Blocked || rows[1].ID != "two" || !rows[1].Blocked {
+			t.Fatalf("large route set rows = %+v, err = %v", rows, err)
+		}
+	})
 }
 
 func TestQueueLanes(t *testing.T) {

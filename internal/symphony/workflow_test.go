@@ -204,6 +204,33 @@ body`,
 			content: "---\nhooks: {}\nbody",
 			wantErr: "unterminated front matter",
 		},
+		{
+			name:    "CRLF front matter with BOM and ellipsis close",
+			content: "\ufeff--- \t\r\nmax_turns: 7\r\nhooks:\r\n  before_run: \"echo ${EMPTY_DEF:-}\"\r\n...  \r\nline one\r\nline two",
+			env:     map[string]string{},
+			check: func(t *testing.T, wf *Workflow) {
+				t.Helper()
+				if wf.MaxTurns != 7 {
+					t.Errorf("MaxTurns = %d, want 7", wf.MaxTurns)
+				}
+				if wf.Hooks[HookBeforeRun] != "echo " {
+					t.Errorf("before_run = %q, want %q", wf.Hooks[HookBeforeRun], "echo ")
+				}
+				if wf.PromptBody != "line one\nline two" {
+					t.Errorf("PromptBody = %q, want %q", wf.PromptBody, "line one\nline two")
+				}
+			},
+		},
+		{
+			name:    "front matter closed at EOF without trailing newline",
+			content: "---\nmax_turns: 3\n---",
+			check: func(t *testing.T, wf *Workflow) {
+				t.Helper()
+				if wf.MaxTurns != 3 || wf.PromptBody != "" {
+					t.Errorf("MaxTurns=%d PromptBody=%q", wf.MaxTurns, wf.PromptBody)
+				}
+			},
+		},
 	}
 
 	for _, tt := range tests {

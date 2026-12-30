@@ -51,16 +51,21 @@ type Rules struct {
 func ParseRules(labels []string) Rules {
 	var r Rules
 	for _, label := range labels {
-		for _, field := range []struct {
-			prefix string
-			dest   *[]string
-		}{
-			{MachinePrefix, &r.Machines},
-			{RequiresPrefix, &r.Requires},
-			{PrefersPrefix, &r.Prefers},
-		} {
-			if value, ok := strings.CutPrefix(label, field.prefix); ok && !slices.Contains(*field.dest, value) {
-				*field.dest = append(*field.dest, value)
+		if !strings.HasPrefix(label, "lambe/") {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(label, MachinePrefix):
+			if value := label[len(MachinePrefix):]; !slices.Contains(r.Machines, value) {
+				r.Machines = append(r.Machines, value)
+			}
+		case strings.HasPrefix(label, RequiresPrefix):
+			if value := label[len(RequiresPrefix):]; !slices.Contains(r.Requires, value) {
+				r.Requires = append(r.Requires, value)
+			}
+		case strings.HasPrefix(label, PrefersPrefix):
+			if value := label[len(PrefersPrefix):]; !slices.Contains(r.Prefers, value) {
+				r.Prefers = append(r.Prefers, value)
 			}
 		}
 	}
