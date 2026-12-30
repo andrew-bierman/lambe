@@ -326,17 +326,15 @@ type ghItemNode struct {
 		} `json:"assignees"`
 	} `json:"content"`
 	FieldValues struct {
-		Nodes []ghFieldValue `json:"nodes"`
+		Nodes []struct {
+			Name     string `json:"name"`
+			OptionID string `json:"optionId"`
+			Field    *struct {
+				Name string `json:"name"`
+				ID   string `json:"id"`
+			} `json:"field"`
+		} `json:"nodes"`
 	} `json:"fieldValues"`
-}
-
-type ghFieldValue struct {
-	Name     string `json:"name"`
-	OptionID string `json:"optionId"`
-	Field    *struct {
-		Name string `json:"name"`
-		ID   string `json:"id"`
-	} `json:"field"`
 }
 
 const ghProjectQuery = `query($owner: String!, $number: Int!, $statusField: String!, $cursor: String) {

@@ -10,7 +10,7 @@ import (
 // ghPageSize is how many items one board query returns.
 const ghPageSize = 100
 
-const ghItemsQuery = `query($statusField: String!, $ids: [ID!]!) {
+const ghItemsQuery = `query($ids: [ID!]!) {
   nodes(ids: $ids) {
     ... on ProjectV2Item {
       id
@@ -30,8 +30,11 @@ const ghItemsQuery = `query($statusField: String!, $ids: [ID!]!) {
           assignees(first: 20) { nodes { login } }
         }
       }
-      status: fieldValueByName(name: $statusField) { ... on ProjectV2ItemFieldSingleSelectValue { name optionId field { ... on ProjectV2SingleSelectField { name id } } } }
-      priority: fieldValueByName(name: "Priority") { ... on ProjectV2ItemFieldSingleSelectValue { name optionId field { ... on ProjectV2SingleSelectField { name id } } } }
+      fieldValues(first: 50) {
+        nodes {
+          ... on ProjectV2ItemFieldSingleSelectValue { name optionId field { ... on ProjectV2SingleSelectField { name id } } }
+        }
+      }
     }
   }
 }`
@@ -101,7 +104,7 @@ func (p *GitHubProject) readNodesLocked(ctx context.Context, nodeIDs []string) (
 	meta := p.pace.last.meta
 	items := make([]projectItem, 0, len(nodeIDs))
 	for chunk := range slices.Chunk(nodeIDs, ghPageSize) {
-		args := []string{"api", "graphql", "-f", "query=" + ghItemsQuery, "-f", "statusField=" + p.cfg.StatusField}
+		args := []string{"api", "graphql", "-f", "query=" + ghItemsQuery}
 		for _, id := range chunk {
 			args = append(args, "-f", "ids[]="+id)
 		}
@@ -114,9 +117,7 @@ func (p *GitHubProject) readNodesLocked(ctx context.Context, nodeIDs []string) (
 			Data struct {
 				Nodes []*struct {
 					ghItemNode
-					IsArchived bool          `json:"isArchived"`
-					Status     *ghFieldValue `json:"status"`
-					Priority   *ghFieldValue `json:"priority"`
+					IsArchived bool `json:"isArchived"`
 				} `json:"nodes"`
 			} `json:"data"`
 		}
@@ -126,11 +127,6 @@ func (p *GitHubProject) readNodesLocked(ctx context.Context, nodeIDs []string) (
 		for _, node := range resp.Data.Nodes {
 			if node == nil || node.IsArchived {
 				return nil, false, nil
-			}
-			for _, value := range []*ghFieldValue{node.Status, node.Priority} {
-				if value != nil {
-					node.FieldValues.Nodes = append(node.FieldValues.Nodes, *value)
-				}
 			}
 			item, ok := p.itemFromNode(node.ghItemNode, meta)
 			if !ok {

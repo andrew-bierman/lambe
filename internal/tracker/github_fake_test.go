@@ -391,11 +391,7 @@ func fakeGraphQL(state *fakeGHState, args []string) (int, string, string) {
 				if n.ID != id {
 					continue
 				}
-				one := map[string]any{"id": n.ID, "content": n.Content}
-				for _, v := range n.FieldValues.Nodes {
-					one[map[bool]string{true: "priority", false: "status"}[v.Field.Name == "Priority"]] = v
-				}
-				found = one
+				found = n
 			}
 			picked = append(picked, found)
 		}
