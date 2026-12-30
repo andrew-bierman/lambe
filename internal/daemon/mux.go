@@ -152,6 +152,7 @@ func (m *Mux) Run(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = lock.Release() }()
+	m.limits.Persist(limitsPath(m.opts.StateDir, InstanceLockName(cfg)), m.log)
 
 	limits := trackerLimits(cfg.Supervisor)
 	// Embedded databases serialize inside bd anyway; what this prevents is
