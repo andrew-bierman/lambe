@@ -74,8 +74,11 @@ func (p *GitHubProject) Unpark(ctx context.Context, id, receipt string) error {
 		return err
 	}
 	if item.Meta[MetaActionReceipt] == receipt {
-		if item.Meta[ghMetaOwner] != "" || item.Meta[ghMetaNeedsHuman] != "" {
-			return nil // applied, and the issue has since moved on
+		// Claimed, parked, deferred or closed since: the unpark was done and
+		// the issue has moved on. Otherwise finish any unwritten labels.
+		if item.Meta[ghMetaOwner] != "" || item.Meta[ghMetaNeedsHuman] != "" ||
+			item.Meta[ghMetaWakeAt] != "" || p.isClosedItem(*item) {
+			return nil
 		}
 	} else if issue := p.issueFromItem(*item); !Unparkable(issue) {
 		return fmt.Errorf("unpark %s: %w: status %s", id, ErrLostRace, issue.Status)

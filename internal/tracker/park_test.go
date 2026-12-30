@@ -3,6 +3,7 @@ package tracker_test
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/andrew-bierman/lambe/internal/tracker"
 )
@@ -56,5 +57,12 @@ func TestGitHubProjectParkAndUnpark(t *testing.T) {
 	// A resend after the issue was claimed again changes nothing.
 	if err := p.Unpark(ctx, id, "r3"); err != nil || status() != tracker.StatusInProgress {
 		t.Fatalf("resent unpark = %v, status %s", err, status())
+	}
+	// Nor after that run was deferred, which leaves no owner behind.
+	if err := p.Defer(ctx, id, time.Now().Add(time.Hour), "limit"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Unpark(ctx, id, "r3"); err != nil || status() != tracker.StatusDeferred {
+		t.Fatalf("resent unpark after a defer = %v, status %s", err, status())
 	}
 }
