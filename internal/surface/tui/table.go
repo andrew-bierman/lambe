@@ -76,6 +76,15 @@ func ageText(d time.Duration) string {
 	return fmt.Sprintf("%dd", int(d/(24*time.Hour)))
 }
 
+// countdownText is the time left until a retry wakes. Under a second it reads
+// "due": ageText would truncate it to "in 0s".
+func countdownText(d time.Duration) string {
+	if d < time.Second {
+		return "due"
+	}
+	return "in " + ageText(d)
+}
+
 // rowAge is the AGE column: time to retry, time since output, or since update.
 func (i runItem) rowAge(now time.Time) string {
 	run := i.run
@@ -85,7 +94,7 @@ func (i runItem) rowAge(now time.Time) string {
 		// time since the attempt ended, never a retry countdown.
 		return ageText(now.Sub(run.UpdatedAt))
 	case !run.WakeAt.IsZero() && i.live: // a dead daemon will not wake it
-		return "in " + ageText(run.WakeAt.Sub(now))
+		return countdownText(run.WakeAt.Sub(now))
 	case run.Phase == "ready" || run.Phase == "blocked":
 		return ""
 	case !i.live || strings.HasPrefix(run.Phase, "stopped"):

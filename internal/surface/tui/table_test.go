@@ -25,6 +25,9 @@ func TestRowAgeArchivedAttempts(t *testing.T) {
 		want string
 	}{
 		{"live retry counts down", runItem{run: run, live: true}, "in 1m"},
+		{"live retry at exact wake time shows due", runItem{run: daemon.LiveRun{Progress: symphony.Progress{IssueID: "x-2", Phase: "retry", WakeAt: now}}, live: true}, "due"},
+		{"live retry past wake time shows due", runItem{run: daemon.LiveRun{Progress: symphony.Progress{IssueID: "x-3", Phase: "retry", WakeAt: now.Add(-15 * time.Second)}}, live: true}, "due"},
+		{"live retry under a second away shows due", runItem{run: daemon.LiveRun{Progress: symphony.Progress{IssueID: "x-4", Phase: "retry", WakeAt: now.Add(500 * time.Millisecond)}}, live: true}, "due"},
 		{"archived retry shows time since update", runItem{run: run, live: true, attempts: 1}, "15m"},
 		{"archived interrupted", runItem{run: daemon.LiveRun{Progress: symphony.Progress{Phase: "interrupted"}, UpdatedAt: now.Add(-3 * time.Hour)}, live: true, attempts: 2}, "3h"},
 	}
@@ -32,6 +35,12 @@ func TestRowAgeArchivedAttempts(t *testing.T) {
 		if got := tt.item.rowAge(now); got != tt.want {
 			t.Errorf("%s: age %q, want %q", tt.name, got, tt.want)
 		}
+	}
+}
+
+func TestHostLabelIsShortName(t *testing.T) {
+	if got := hostLabel(); got == "" || strings.Contains(got, ".") {
+		t.Errorf("hostLabel() = %q, want a non-empty short name", got)
 	}
 }
 
