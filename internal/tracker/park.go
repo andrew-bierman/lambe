@@ -106,12 +106,20 @@ func (l *Local) Park(ctx context.Context, id, reason, receipt string) error {
 		return fmt.Errorf("park %s: %w", id, typed)
 	}
 	if err != nil {
-		req.Status = StatusBlocked
-		if _, blockedErr := l.shell.Update(ctx, req); blockedErr != nil {
-			if typed := classifyExit(blockedErr); typed != nil {
-				return fmt.Errorf("park %s: %w", id, typed)
+		// The write may have landed and only its reply been lost. The guarded
+		// fallback would then lose the race and report the park as not applied.
+		landed, readErr := l.HasActionReceipt(ctx, id, receipt)
+		if readErr != nil {
+			return fmt.Errorf("park %s: %w (recheck: %w)", id, err, readErr)
+		}
+		if !landed {
+			req.Status = StatusBlocked
+			if _, blockedErr := l.shell.Update(ctx, req); blockedErr != nil {
+				if typed := classifyExit(blockedErr); typed != nil {
+					return fmt.Errorf("park %s: %w", id, typed)
+				}
+				return fmt.Errorf("park %s: %w (blocked fallback: %w)", id, err, blockedErr)
 			}
-			return fmt.Errorf("park %s: %w (blocked fallback: %w)", id, err, blockedErr)
 		}
 	}
 	// The reason is in the metadata; the comment is a courtesy.
