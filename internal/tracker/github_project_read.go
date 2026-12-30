@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 type ghItemListResponse struct {
@@ -52,12 +54,31 @@ type ghFieldListField struct {
 }
 
 func (p *GitHubProject) readItemListFallback(ctx context.Context) ([]projectItem, projectMeta, error) {
-	out, err := p.runGH(ctx,
-		"project", "item-list", strconv.Itoa(p.cfg.ProjectNumber),
-		"--owner", p.cfg.Owner,
-		"--format", "json",
-		"--limit", "1000",
+	projNum := strconv.Itoa(p.cfg.ProjectNumber)
+	var (
+		wg       sync.WaitGroup
+		out      []byte
+		err      error
+		fieldOut []byte
+		fieldErr error
 	)
+	wg.Go(func() {
+		out, err = p.runGH(ctx,
+			"project", "item-list", projNum,
+			"--owner", p.cfg.Owner,
+			"--format", "json",
+			"--limit", "1000",
+		)
+	})
+	wg.Go(func() {
+		fieldOut, fieldErr = p.runGH(ctx,
+			"project", "field-list", projNum,
+			"--owner", p.cfg.Owner,
+			"--format", "json",
+			"--limit", "100",
+		)
+	})
+	wg.Wait()
 	if err != nil {
 		return nil, projectMeta{}, err
 	}
@@ -66,15 +87,10 @@ func (p *GitHubProject) readItemListFallback(ctx context.Context) ([]projectItem
 		return nil, projectMeta{}, fmt.Errorf("decode project item-list: %w", err)
 	}
 	meta := projectMeta{FieldName: p.cfg.StatusField, OptionsSet: map[string]string{}}
-	if fieldOut, fieldErr := p.runGH(ctx,
-		"project", "field-list", strconv.Itoa(p.cfg.ProjectNumber),
-		"--owner", p.cfg.Owner,
-		"--format", "json",
-		"--limit", "100",
-	); fieldErr == nil {
+	if fieldErr == nil {
 		var fields ghFieldListResponse
 		if json.Unmarshal(fieldOut, &fields) == nil {
-			want := normalizeGitHubStatus(p.cfg.StatusField)
+			want := p.statusFieldNorm
 			for _, f := range fields.Fields {
 				if normalizeGitHubStatus(f.Name) != want {
 					continue
@@ -157,35 +173,39 @@ func repoFromAny(v any) string {
 
 // logicalStatus maps persisted provider state onto Lambe's task status model.
 func (p *GitHubProject) logicalStatus(item projectItem) Status {
+	return p.logicalStatusAt(item, timeNow())
+}
+
+func (p *GitHubProject) logicalStatusAt(item projectItem, now time.Time) Status {
 	if item.Closed || item.State == "CLOSED" || item.State == "MERGED" {
 		return StatusClosed
 	}
 	raw := normalizeGitHubStatus(p.stateName(item))
-	if raw == normalizeGitHubStatus(p.cfg.StatusDone) {
+	if raw == p.statusDoneNorm {
 		return StatusClosed
 	}
 	if hasFold(item.Labels, ghLabelNeedsHuman) {
 		return StatusNeedsHuman
 	}
-	if normalizeGitHubStatus(p.cfg.StatusNeedsHuman) == raw || raw == "needs-human" {
+	if p.statusNeedsHumanNorm == raw || raw == "needs-human" {
 		return StatusNeedsHuman
 	}
 	if strings.TrimSpace(item.Meta[ghMetaNeedsHuman]) != "" &&
-		raw != normalizeGitHubStatus(p.cfg.StatusTodo) &&
+		raw != p.statusTodoNorm &&
 		raw != "ready" && raw != "open" {
 		return StatusNeedsHuman
 	}
 	if wakeRaw := strings.TrimSpace(item.Meta[ghMetaWakeAt]); wakeRaw != "" {
-		if at, err := parseGitHubTimeStrict(wakeRaw); err == nil && at.After(timeNow()) {
+		if at, err := parseGitHubTimeStrict(wakeRaw); err == nil && at.After(now) {
 			return StatusDeferred
 		}
 	}
-	switch {
-	case raw == normalizeGitHubStatus(p.cfg.StatusInProgress),
-		raw == normalizeGitHubStatus(p.cfg.StatusInReview),
-		raw == "in_progress", raw == "in-progress", raw == "in review", raw == "in_progress_review":
+	switch raw {
+	case p.statusInProgressNorm,
+		p.statusInReviewNorm,
+		"in_progress", "in-progress", "in review", "in_progress_review":
 		return StatusInProgress
-	case raw == "blocked":
+	case "blocked":
 		return StatusBlocked
 	}
 	if owner := strings.TrimSpace(item.Meta[ghMetaOwner]); owner != "" {
@@ -199,7 +219,11 @@ func (p *GitHubProject) isClosedItem(item projectItem) bool {
 }
 
 func (p *GitHubProject) dispatchable(item projectItem) bool {
-	if p.logicalStatus(item) != StatusOpen {
+	return p.dispatchableWithStatus(item, p.logicalStatus(item))
+}
+
+func (p *GitHubProject) dispatchableWithStatus(item projectItem, logical Status) bool {
+	if logical != StatusOpen {
 		return false
 	}
 	if strings.TrimSpace(item.Meta[ghMetaOwner]) != "" || len(item.Assignees) > 0 {
@@ -213,10 +237,15 @@ func (p *GitHubProject) dispatchable(item projectItem) bool {
 	if raw == "" || raw == "ready" || raw == "open" {
 		return true
 	}
-	return raw == normalizeGitHubStatus(p.cfg.StatusTodo)
+	return raw == p.statusTodoNorm
 }
 
 func (p *GitHubProject) issueFromItem(item projectItem) Issue {
+	logical := p.logicalStatus(item)
+	return p.issueFromItemWith(item, logical, p.dispatchableWithStatus(item, logical))
+}
+
+func (p *GitHubProject) issueFromItemWith(item projectItem, logical Status, disp bool) Issue {
 	labels := append([]string(nil), item.Labels...)
 	if labels == nil {
 		labels = []string{}
@@ -238,12 +267,13 @@ func (p *GitHubProject) issueFromItem(item projectItem) Issue {
 			native["number"] = raw
 		}
 	}
+	id := p.trackerID(item)
 	return Issue{
-		ID:           p.trackerID(item),
-		Identifier:   p.trackerID(item),
+		ID:           id,
+		Identifier:   id,
 		Title:        item.Title,
-		Status:       p.logicalStatus(item),
-		Dispatchable: p.dispatchable(item),
+		Status:       logical,
+		Dispatchable: disp,
 		Assignee:     assignee,
 		Labels:       labels,
 		Metadata:     meta,
@@ -300,6 +330,7 @@ func (p *GitHubProject) Dispatchable(ctx context.Context, q DispatchQuery) ([]Is
 		idFilter[id] = true
 	}
 	explicitClosed := queryAllowsClosed(q)
+	now := timeNow()
 	out := make([]Issue, 0)
 	for _, item := range items {
 		if hasFold(item.Labels, ghLabelAttempt) {
@@ -310,20 +341,22 @@ func (p *GitHubProject) Dispatchable(ctx context.Context, q DispatchQuery) ([]Is
 		if byID && !idFilter[id] {
 			continue
 		}
-		if p.isClosedItem(item) && !byID && !q.IncludeClosed && !explicitClosed {
+		logical := p.logicalStatusAt(item, now)
+		if logical == StatusClosed && !byID && !q.IncludeClosed && !explicitClosed {
 			continue
 		}
 		if !matchesAllLabels(item.Labels, q.Labels) {
 			continue
 		}
+		disp := p.dispatchableWithStatus(item, logical)
 		matched := false
 		if byID {
-			matched = len(q.Statuses) == 0 || p.matchesStatuses(item, q.Statuses)
+			matched = len(q.Statuses) == 0 || p.matchesStatusesWith(item, q.Statuses, logical, disp)
 		} else {
-			matched = p.matchesStatuses(item, q.Statuses)
+			matched = p.matchesStatusesWith(item, q.Statuses, logical, disp)
 		}
 		if matched {
-			out = append(out, p.issueFromItem(item))
+			out = append(out, p.issueFromItemWith(item, logical, disp))
 		}
 	}
 	return out, nil
@@ -347,13 +380,12 @@ func matchesAllLabels(labels, required []string) bool {
 	return true
 }
 
-func (p *GitHubProject) matchesStatuses(item projectItem, statuses []Status) bool {
-	logical := p.logicalStatus(item)
+func (p *GitHubProject) matchesStatusesWith(item projectItem, statuses []Status, logical Status, disp bool) bool {
 	rawActual := normalizeGitHubStatus(p.stateName(item))
 	for _, st := range statuses {
 		switch st {
 		case StatusReady:
-			if p.dispatchable(item) {
+			if disp {
 				return true
 			}
 		case StatusOpen:
@@ -406,9 +438,11 @@ func (p *GitHubProject) Readiness(ctx context.Context, labels, anyLabels []strin
 	if err != nil {
 		return nil, err
 	}
+	now := timeNow()
 	rows := make([]ReadinessRow, 0)
 	for _, item := range items {
-		if !p.dispatchable(item) {
+		logical := p.logicalStatusAt(item, now)
+		if !p.dispatchableWithStatus(item, logical) {
 			continue
 		}
 		if hasFold(item.Labels, ghLabelAttempt) {
@@ -445,7 +479,7 @@ func (p *GitHubProject) FetchIssuesByStates(ctx context.Context, names []string)
 	query := DispatchQuery{Statuses: make([]Status, 0, len(names))}
 	for _, name := range names {
 		norm := normalizeGitHubStatus(name)
-		if norm == normalizeGitHubStatus(p.cfg.StatusDone) || norm == "closed" || norm == "done" {
+		if norm == p.statusDoneNorm || norm == "closed" || norm == "done" {
 			query.IncludeClosed = true
 		}
 		query.Statuses = append(query.Statuses, Status(name))
