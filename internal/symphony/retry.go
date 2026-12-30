@@ -66,6 +66,10 @@ type Retry struct {
 	// Error records why the last attempt failed, or why an otherwise eligible
 	// retry is waiting for a slot. It is empty after a normal exit.
 	Error string `json:"error,omitempty"`
+	// AwaitTick holds the retry for a regular tick. It is set when trouble
+	// rather than progress ended the run, such as a tracker or gate that did
+	// not answer, so that Advance does not hammer it.
+	AwaitTick bool `json:"await_tick,omitempty"`
 }
 
 // Queue is the in-memory retry schedule. Ticks drain entries whose wake
@@ -94,13 +98,16 @@ func (q *Queue) Add(r Retry) {
 
 // Due removes and returns every retry whose wake time is at or before now,
 // in schedule order.
-func (q *Queue) Due(now time.Time) []Retry {
+func (q *Queue) Due(now time.Time) []Retry { return q.due(now, true) }
+
+// due is Due, leaving out retries that await a regular tick unless regular.
+func (q *Queue) due(now time.Time, regular bool) []Retry {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	var due []Retry
 	kept := q.items[:0]
 	for _, r := range q.items {
-		if !r.At.After(now) {
+		if !r.At.After(now) && (regular || !r.AwaitTick) {
 			due = append(due, r)
 			continue
 		}
@@ -118,16 +125,20 @@ func (q *Queue) Len() int {
 	return len(q.items)
 }
 
-func (q *Queue) nextAt() (time.Time, bool) {
+func (q *Queue) nextAt() (time.Time, bool) { return q.next(true) }
+
+// next returns the earliest wake time, leaving out retries that await a
+// regular tick unless regular.
+func (q *Queue) next(regular bool) (time.Time, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	var next time.Time
 	for _, retry := range q.items {
-		if next.IsZero() || retry.At.Before(next) {
+		if (regular || !retry.AwaitTick) && (next.IsZero() || retry.At.Before(next)) {
 			next = retry.At
 		}
 	}
-	return next, len(q.items) != 0
+	return next, !next.IsZero()
 }
 
 // sortRetries orders due retries by wake time.

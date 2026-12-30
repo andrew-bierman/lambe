@@ -436,6 +436,11 @@ Reclaim is OFF unless `supervisor.auto_reclaim: true` is set; it is meant for
 several hosts sharing one Dolt server. See [MULTI-MACHINE.md](MULTI-MACHINE.md)
 for when to enable it and the proof of the ownership fences.
 
+Agents do not wait for the tick: the next turn, a due retry, or a new task in a
+freed slot starts about a second after the event that allows it. The tick sets
+how soon Lambe notices changes made by others, and how often it evaluates
+formula triggers and repeats a gate that could not be evaluated.
+
 Default pacing: tick 10s, heartbeat 150s. If you lengthen the tick, lengthen
 the heartbeat proportionally.
 

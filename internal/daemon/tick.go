@@ -203,20 +203,68 @@ func runTicks(ctx context.Context, interval func() time.Duration, cycle func(con
 	if cycle == nil {
 		cycle = func(context.Context) {}
 	}
-	tick := interval()
-	ticker := time.NewTicker(tick)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			cycle(ctx)
-			if next := interval(); next != tick {
-				tick = next
-				ticker.Reset(tick)
+	runEventTicks(ctx, interval, cycle, tickEvents{})
+}
+
+// eventGap separates an event cycle from the cycle before it, so a burst of
+// events costs one cycle and not one each.
+const eventGap = time.Second
+
+// tickEvents are the reasons to look at the loop between regular ticks.
+type tickEvents struct {
+	// wakeups signals that a worker finished; nil never does.
+	wakeups <-chan struct{}
+	// nextAt is when the work scheduled by the last cycle is due, or zero.
+	nextAt func() time.Time
+	// cycle handles an event.
+	cycle func(context.Context)
+}
+
+// runEventTicks runs regular at every interval, starting now, and events.cycle
+// between them as soon as something happens. Events do not postpone the
+// regular cycles.
+func runEventTicks(ctx context.Context, interval func() time.Duration, regular func(context.Context), events tickEvents) {
+	lastTick := time.Now()
+	regular(ctx)
+	lastCycle := time.Now()
+	finished := false // a worker finished since the last cycle
+	for ctx.Err() == nil {
+		next, event := lastTick.Add(interval()), false
+		consider := func(at time.Time) {
+			if earliest := lastCycle.Add(eventGap); at.Before(earliest) {
+				at = earliest
+			}
+			if at.Before(next) {
+				next, event = at, true
 			}
 		}
+		if finished {
+			consider(lastCycle)
+		}
+		if events.nextAt != nil {
+			if at := events.nextAt(); !at.IsZero() {
+				consider(at)
+			}
+		}
+		timer := time.NewTimer(time.Until(next))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-events.wakeups:
+			timer.Stop()
+			finished = true
+			continue
+		case <-timer.C:
+		}
+		finished = false
+		if event {
+			events.cycle(ctx)
+		} else {
+			lastTick = time.Now()
+			regular(ctx)
+		}
+		lastCycle = time.Now()
 	}
 }
 

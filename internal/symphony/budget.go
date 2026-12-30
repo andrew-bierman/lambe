@@ -57,6 +57,9 @@ type Activity struct {
 	// when work waits for a host, which nothing announces.
 	// It is zero when nothing is scheduled.
 	NextAt time.Time
+	// AdvanceAt is when Advance next has something to do: a retry is due or a
+	// limited harness can be tried. It is zero when nothing is scheduled.
+	AdvanceAt time.Time
 }
 
 // Activity reports the loop's state after a tick. Like Tick, it must not run
@@ -78,8 +81,14 @@ func (l *Loop) Activity() Activity {
 	if l.awaitingHost {
 		earliest(time.Now())
 	}
+	if at, ok := l.retries.next(false); ok {
+		a.AdvanceAt = at
+	}
 	if !l.limitedUntil.IsZero() {
 		earliest(l.limitedUntil)
+		if a.AdvanceAt.IsZero() || l.limitedUntil.Before(a.AdvanceAt) {
+			a.AdvanceAt = l.limitedUntil
+		}
 	}
 	for id, saved := range l.recovery {
 		switch check, parked := l.nextCheck[id]; {

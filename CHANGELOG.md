@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Work no longer waits for `supervisor.tick_seconds` between steps. When an agent finishes or a retry comes due, the daemon starts the next turn, the fallback harness or a new task in the freed slot within about a second, and it dispatches at startup instead of one tick later. Formula triggers and retries after gate errors keep the tick's pace.
 - A provider limit that one task hits now applies to the whole daemon, across stores. New tasks go straight to a fallback harness, or stay unclaimed in the queue when there is none, instead of each starting an agent to hit the same limit. One task probes the limited harness after 1 minute, then less often up to every 15 minutes, so an early recovery is noticed. See [Shared limits](docs/OVERRIDES.md#shared-limits).
 - `codex.command` in `WORKFLOW.md` reaches the shell as written. Lambe used to expand `$VAR` itself while loading, which broke commands that use shell variables. Tracker credentials in it are still rejected.
 - A tracker path outside any git repository now uses only its own `.beads`. `bd` searches parent directories, so a path without a database silently read and wrote a parent's tracker, such as `~/.beads`. Point the config at the parent, or export `BEADS_DIR`, to share one on purpose. Git repositories, linked worktrees, and `.beads/redirect` work as before.
