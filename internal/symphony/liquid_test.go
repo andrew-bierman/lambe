@@ -4,7 +4,9 @@ package symphony
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/andrew-bierman/lambe/internal/tracker"
@@ -54,5 +56,82 @@ func TestRenderSymphonyPrompt(t *testing.T) {
 				t.Fatalf("render = %q, %v, want %q", out, err, tc.want)
 			}
 		})
+	}
+}
+
+func TestRenderSymphonyPromptCacheConcurrentAndNativeRefValidation(t *testing.T) {
+	t.Parallel()
+	const tpl = "{{ issue.identifier }}:{{ attempt }}"
+	var wg sync.WaitGroup
+	errs := make(chan error, 16)
+	for i := range 16 {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			retry := n + 1
+			issue := tracker.Issue{
+				ID:         fmt.Sprintf("id-%d", n),
+				Identifier: fmt.Sprintf("WORK-%d", n),
+				Title:      "Concurrent",
+				NativeRef:  map[string]json.RawMessage{"k": json.RawMessage(`  {"n": 42}  `)},
+			}
+			got, err := RenderSymphonyPrompt(tpl, issue, &retry)
+			want := fmt.Sprintf("WORK-%d:%d", n, retry)
+			if err != nil || got != want {
+				errs <- fmt.Errorf("got (%q, %v), want %q", got, err, want)
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"", "   ", "{bad", "1 2", "{} []"} {
+		issue := tracker.Issue{
+			ID:        "id-bad",
+			Title:     "Bad",
+			NativeRef: map[string]json.RawMessage{"k": json.RawMessage(bad)},
+		}
+		if _, err := RenderSymphonyPrompt("{{ issue.title }}", issue, nil); err == nil || !strings.Contains(err.Error(), "template_render_error") {
+			t.Fatalf("NativeRef %q: err = %v, want template_render_error", bad, err)
+		}
+	}
+}
+
+func TestTruncateStageTemplateAndEqualTrimLower(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		text  string
+		limit int
+	}{
+		{"short", 10},
+		{"hello world", 5},
+		{"a😀b", 3},        // cuts mid-4-byte emoji
+		{"a€b", 2},        // cuts mid-3-byte rune
+		{"a\xff\xffb", 3}, // trailing invalid bytes
+		{"a\xffbcde", 4},  // interior invalid byte
+		{"hello", 0},      // zero limit
+	} {
+		got := truncate(tc.text, tc.limit)
+		want := tc.text
+		if len(tc.text) > tc.limit {
+			want = strings.ToValidUTF8(tc.text[:tc.limit], "") + truncatedMark
+		}
+		if got != want {
+			t.Errorf("truncate(%q, %d) = %q, want %q", tc.text, tc.limit, got, want)
+		}
+	}
+	if got := stageTemplate("  body  ", ""); got != "body" {
+		t.Fatalf("stageTemplate(body, empty) = %q", got)
+	}
+	if got := stageTemplate("", "  prompt  "); got != "prompt" {
+		t.Fatalf("stageTemplate(empty, prompt) = %q", got)
+	}
+	if got := stageTemplate("  a ", " b  "); got != "a\n\nb" {
+		t.Fatalf("stageTemplate(a, b) = %q", got)
+	}
+	if !equalTrimLower("  In Progress\t", "in progress") || equalTrimLower("done", "todo") {
+		t.Fatalf("equalTrimLower mismatch")
 	}
 }
