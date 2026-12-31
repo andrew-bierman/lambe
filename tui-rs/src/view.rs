@@ -317,19 +317,33 @@ fn tabs(app: &App, w: usize) -> Row {
         (View::History, "History", "Hist"),
     ];
     let counts = list.map(|(v, ..)| app.runs_for(v).len());
-    let long: usize = list
-        .iter()
-        .zip(counts)
-        .map(|((_, l, _), n)| l.width() + n.to_string().width() + 5)
-        .sum();
+    let labels = |tier: usize| {
+        list.iter()
+            .zip(counts)
+            .enumerate()
+            .map(|(i, ((view, long, short), n))| {
+                let text = match tier {
+                    0 => format!("{} {long} {n}", i + 1),
+                    1 => format!("{} {short} {n}", i + 1),
+                    // The number keys are in the footer and help.
+                    _ => format!("{short} {n}"),
+                };
+                (*view, text)
+            })
+            .collect::<Vec<_>>()
+    };
+    // A leading space, then each label padded by one cell on both sides.
+    let width = |l: &[(View, String)]| 1 + l.iter().map(|(_, t)| t.width() + 2).sum::<usize>();
+    let fitted = (0..2)
+        .map(labels)
+        .find(|l| width(l) <= w)
+        .unwrap_or_else(|| labels(2));
     let mut spans = vec![seg(" ", TEXT)];
-    for (i, ((view, long_name, short), n)) in list.into_iter().zip(counts).enumerate() {
-        let label = if long < w { long_name } else { short };
-        let text = format!("{} {label} {n}", i + 1);
+    for (i, (view, text)) in fitted.into_iter().enumerate() {
         if view == app.view {
             spans.push(chip(text, PINK, SELECTED));
         } else {
-            let alarm = view == View::Attention && n > 0;
+            let alarm = view == View::Attention && counts[i] > 0;
             spans.push(seg(format!(" {text} "), if alarm { AMBER } else { FAINT }));
         }
     }
