@@ -36,6 +36,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -319,6 +320,10 @@ func List(stateDir string) ([]Entry, error) {
 // LiveDir is where daemons publish descriptors under a state dir.
 func LiveDir(stateDir string) string { return filepath.Join(stateDir, "live") }
 
+// maxCacheEntries caps the per-client GET response cache so long-lived clients
+// polling many distinct /api/v1/{issue} paths do not grow memory unboundedly.
+const maxCacheEntries = 256
+
 // descriptorPaths lists the regular stateapi-*.json files under the live
 // dir, sorted. It matches names, not the whole path, so a state dir that
 // contains glob metacharacters still works; a missing live dir is empty.
@@ -333,8 +338,9 @@ func descriptorPaths(stateDir string) ([]string, error) {
 	}
 	var paths []string
 	for _, e := range ents {
-		if ok, _ := filepath.Match("stateapi-*.json", e.Name()); ok && e.Type().IsRegular() {
-			paths = append(paths, filepath.Join(dir, e.Name()))
+		name := e.Name()
+		if len(name) >= len("stateapi-.json") && strings.HasPrefix(name, "stateapi-") && strings.HasSuffix(name, ".json") && e.Type().IsRegular() {
+			paths = append(paths, filepath.Join(dir, name))
 		}
 	}
 	return paths, nil
@@ -403,11 +409,13 @@ type cacheEntry struct {
 // Client is a typed client for one resolved daemon state API endpoint.
 // Construct with NewClient; all methods are safe for concurrent use.
 type Client struct {
-	endpoint Endpoint
-	http     *http.Client
-	attempts int
-	ttl      time.Duration
-	now      func() time.Time
+	endpoint   Endpoint
+	baseURL    string
+	authHeader string
+	http       *http.Client
+	attempts   int
+	ttl        time.Duration
+	now        func() time.Time
 
 	mu    sync.Mutex
 	cache map[string]cacheEntry
@@ -428,11 +436,13 @@ func NewClient(ep Endpoint, opts ...Option) (*Client, error) {
 		return nil, fmt.Errorf("%w: missing bearer token", ErrBadEndpoint)
 	}
 	c := &Client{
-		endpoint: ep,
-		attempts: DefaultAttempts,
-		ttl:      DefaultCacheTTL,
-		now:      time.Now,
-		cache:    make(map[string]cacheEntry),
+		endpoint:   ep,
+		baseURL:    "http://" + ep.Addr + "/api/v1/",
+		authHeader: "Bearer " + ep.Token,
+		attempts:   DefaultAttempts,
+		ttl:        DefaultCacheTTL,
+		now:        time.Now,
+		cache:      make(map[string]cacheEntry),
 	}
 	c.http = &http.Client{
 		Timeout: DefaultTimeout,
@@ -715,6 +725,32 @@ func (c *Client) clearCache() {
 	c.mu.Unlock()
 }
 
+// readBoundedBody reads up to limit bytes from r, rejecting oversized
+// Content-Length headers up front and pre-sizing the buffer when the response
+// length is known. Overflow returns ErrBodyTooLarge without silently
+// truncating.
+func readBoundedBody(r io.Reader, contentLength int64, limit int) ([]byte, error) {
+	if contentLength > int64(limit) {
+		return nil, fmt.Errorf("%w: %d bytes exceeds %d", ErrBodyTooLarge, contentLength, limit)
+	}
+	var buf bytes.Buffer
+	const maxPreallocBytes = 1 << 20
+	if contentLength > 0 {
+		n := maxPreallocBytes
+		if contentLength < maxPreallocBytes {
+			n = int(contentLength) + 1 // #nosec G115 -- bounded in (0, maxPreallocBytes)
+		}
+		buf.Grow(n)
+	}
+	if _, err := buf.ReadFrom(io.LimitReader(r, int64(limit)+1)); err != nil {
+		return nil, err
+	}
+	if buf.Len() > limit {
+		return nil, fmt.Errorf("%w: %d bytes exceeds %d", ErrBodyTooLarge, buf.Len(), limit)
+	}
+	return buf.Bytes(), nil
+}
+
 // post executes a single authenticated POST request without automatic retries
 // so mutating actions are never silently duplicated.
 func (c *Client) post(ctx context.Context, path string, payload any, headers map[string]string, okStatuses ...int) ([]byte, error) {
@@ -729,12 +765,11 @@ func (c *Client) post(ctx context.Context, path string, payload any, headers map
 		}
 		reqBody = bytes.NewReader(raw)
 	}
-	endpointURL := "http://" + c.endpoint.Addr + "/api/v1/" + path
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointURL, reqBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, reqBody)
 	if err != nil {
 		return nil, &TransportError{Route: path, Err: err}
 	}
-	req.Header.Set("Authorization", "Bearer "+c.endpoint.Token)
+	req.Header.Set("Authorization", c.authHeader)
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -750,13 +785,10 @@ func (c *Client) post(ctx context.Context, path string, payload any, headers map
 	if accepted {
 		limit = maxBodyBytes
 	}
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
+	body, readErr := readBoundedBody(resp.Body, resp.ContentLength, limit)
 	_ = resp.Body.Close()
 	if readErr != nil {
 		return nil, &TransportError{Route: path, Err: readErr}
-	}
-	if len(body) > limit {
-		return nil, &TransportError{Route: path, Err: fmt.Errorf("%w: %d bytes exceeds %d", ErrBodyTooLarge, len(body), limit)}
 	}
 	if !accepted {
 		var env httpstate.ErrorResponse
@@ -785,15 +817,43 @@ func (c *Client) get(ctx context.Context, cacheKey, path string) ([]byte, error)
 		return nil, err
 	}
 	if c.ttl > 0 {
+		now := c.now()
 		c.mu.Lock()
 		// A mutation that invalidated the cache while this GET was in flight
 		// may have made body stale; serve it once but do not cache it.
 		if c.gen == gen {
-			c.cache[cacheKey] = cacheEntry{at: c.now(), body: body}
+			if _, exists := c.cache[cacheKey]; !exists && len(c.cache) >= maxCacheEntries {
+				c.evictCacheLocked(now)
+			}
+			c.cache[cacheKey] = cacheEntry{at: now, body: body}
 		}
 		c.mu.Unlock()
 	}
 	return body, nil
+}
+
+// evictCacheLocked drops expired entries first and, if the cache is still at
+// capacity, evicts the oldest entry. Caller must hold c.mu.
+func (c *Client) evictCacheLocked(now time.Time) {
+	for k, ent := range c.cache {
+		if now.Sub(ent.at) >= c.ttl {
+			delete(c.cache, k)
+		}
+	}
+	if len(c.cache) < maxCacheEntries {
+		return
+	}
+	var oldestKey string
+	var oldestAt time.Time
+	first := true
+	for k, ent := range c.cache {
+		if first || ent.at.Before(oldestAt) {
+			oldestKey, oldestAt, first = k, ent.at, false
+		}
+	}
+	if !first {
+		delete(c.cache, oldestKey)
+	}
 }
 
 // fetch performs one authenticated GET with the retry budget. Only
@@ -801,17 +861,17 @@ func (c *Client) get(ctx context.Context, cacheKey, path string) ([]byte, error)
 // final. The token rides the Authorization header alone: never the URL,
 // never an error value.
 func (c *Client) fetch(ctx context.Context, path string) ([]byte, error) {
-	url := "http://" + c.endpoint.Addr + "/api/v1/" + path
+	endpointURL := c.baseURL + path
 	var lastErr error
 	for attempt := 0; attempt < c.attempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpointURL, nil)
 		if err != nil {
 			return nil, &TransportError{Route: path, Err: err}
 		}
-		req.Header.Set("Authorization", "Bearer "+c.endpoint.Token)
+		req.Header.Set("Authorization", c.authHeader)
 		resp, err := c.http.Do(req)
 		if err != nil {
 			lastErr = &TransportError{Route: path, Err: err}
@@ -828,14 +888,14 @@ func (c *Client) fetch(ctx context.Context, path string) ([]byte, error) {
 		if resp.StatusCode != http.StatusOK {
 			limit = maxErrorBodyBytes
 		}
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
+		body, readErr := readBoundedBody(resp.Body, resp.ContentLength, limit)
 		_ = resp.Body.Close()
 		if readErr != nil {
 			lastErr = &TransportError{Route: path, Err: readErr}
+			if errors.Is(readErr, ErrBodyTooLarge) {
+				return nil, lastErr
+			}
 			continue
-		}
-		if len(body) > limit {
-			return nil, &TransportError{Route: path, Err: fmt.Errorf("%w: %d bytes exceeds %d", ErrBodyTooLarge, len(body), limit)}
 		}
 		if resp.StatusCode != http.StatusOK {
 			var env httpstate.ErrorResponse

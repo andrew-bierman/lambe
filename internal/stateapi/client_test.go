@@ -700,3 +700,45 @@ func TestCacheNotRepopulatedByReadStartedBeforeInvalidation(t *testing.T) {
 		t.Fatalf("state transport hits = %d, want 2: the stale in-flight body must not be cached", hits)
 	}
 }
+
+func TestReadBoundedBodyAndCacheEviction(t *testing.T) {
+	t.Parallel()
+
+	// Exact fit with known Content-Length.
+	got, err := readBoundedBody(strings.NewReader("hello"), 5, 5)
+	if err != nil || string(got) != "hello" {
+		t.Fatalf("readBoundedBody(exact) = %q, %v", got, err)
+	}
+	// Reject oversized Content-Length up front without reading.
+	if _, err := readBoundedBody(strings.NewReader("x"), 10, 5); !errors.Is(err, ErrBodyTooLarge) {
+		t.Fatalf("oversized Content-Length err = %v, want ErrBodyTooLarge", err)
+	}
+	// Reject oversized streamed body with unknown Content-Length (-1).
+	if _, err := readBoundedBody(strings.NewReader("123456"), -1, 5); !errors.Is(err, ErrBodyTooLarge) {
+		t.Fatalf("oversized stream err = %v, want ErrBodyTooLarge", err)
+	}
+
+	// Bounded cache evicts expired entries first, then oldest live entry.
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	c := &Client{ttl: time.Minute, cache: make(map[string]cacheEntry, maxCacheEntries)}
+	for i := range maxCacheEntries {
+		at := base.Add(time.Duration(i) * time.Millisecond)
+		if i == 0 {
+			at = base.Add(-2 * time.Minute) // expired
+		}
+		c.cache[string(rune('a'+i%26))+time.Duration(i).String()] = cacheEntry{at: at}
+	}
+	c.evictCacheLocked(base)
+	if len(c.cache) != maxCacheEntries-1 {
+		t.Fatalf("cache len after expired eviction = %d, want %d", len(c.cache), maxCacheEntries-1)
+	}
+	// Fill back to cap with all live entries, then verify oldest is evicted.
+	c.cache["live-oldest"] = cacheEntry{at: base.Add(-30 * time.Second)}
+	c.evictCacheLocked(base)
+	if len(c.cache) != maxCacheEntries-1 {
+		t.Fatalf("cache len after oldest eviction = %d, want %d", len(c.cache), maxCacheEntries-1)
+	}
+	if _, exists := c.cache["live-oldest"]; exists {
+		t.Fatal("oldest live cache entry was not evicted")
+	}
+}

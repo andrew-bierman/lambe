@@ -361,15 +361,47 @@ func New(source StateSource, ln net.Listener) *Server {
 // answers with the standard 404 JSON envelope. It must be called before Start.
 func (s *Server) SetMCPHandler(h http.Handler) { s.mcpHandler = h }
 
+// isCanonicalPath reports whether sent is already in path.Clean form without
+// allocating. Any path with "//", a "." or ".." segment, a trailing slash
+// (other than "/"), or no leading slash falls back to path.Clean.
+func isCanonicalPath(sent string) bool {
+	if len(sent) == 0 || sent[0] != '/' {
+		return false
+	}
+	if len(sent) == 1 {
+		return true
+	}
+	if sent[len(sent)-1] == '/' {
+		return false
+	}
+	for i := 0; i < len(sent)-1; i++ {
+		if sent[i] != '/' {
+			continue
+		}
+		switch sent[i+1] {
+		case '/':
+			return false
+		case '.':
+			rest := sent[i+2:]
+			if rest == "" || rest[0] == '/' || (rest[0] == '.' && (len(rest) == 1 || rest[1] == '/')) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // canonicalPaths answers 404 for a path http.ServeMux would redirect, such as
 // one with a doubled slash: the contract has no redirects, and clients must
 // refuse them.
 func (s *Server) canonicalPaths(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sent := r.URL.EscapedPath()
-		if clean := path.Clean(sent); sent != clean && sent != clean+"/" {
-			s.jsonNotFound(w, r)
-			return
+		if !isCanonicalPath(sent) {
+			if clean := path.Clean(sent); sent != clean && sent != clean+"/" {
+				s.jsonNotFound(w, r)
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -463,9 +495,9 @@ func NewSnapshotResponse(snap Snapshot, id Daemon, now time.Time) SnapshotRespon
 	resp := SnapshotResponse{
 		SchemaVersion:      SchemaVersion,
 		Daemon:             daemonDTO(id),
-		Runs:               []RunDTO{}, // empty lists encode as [], never null
-		NeedsHuman:         []NeedsHumanDTO{},
-		GateRejections:     []GateRejectionDTO{},
+		Runs:               make([]RunDTO, 0, len(snap.Runs)), // empty lists encode as [], never null
+		NeedsHuman:         make([]NeedsHumanDTO, 0, len(snap.NeedsHuman)),
+		GateRejections:     make([]GateRejectionDTO, 0, len(snap.GateRejections)),
 		DeferredUntil:      formatTime(snap.DeferredUntil),
 		WakeAt:             formatTime(snap.WakeAt),
 		RunsAsOf:           formatTime(snap.RunsAsOf),
@@ -481,7 +513,8 @@ func NewSnapshotResponse(snap Snapshot, id Daemon, now time.Time) SnapshotRespon
 			SecondsRunning: t.Running.Seconds(),
 		}
 	}
-	for _, run := range snap.Runs {
+	for i := range snap.Runs {
+		run := &snap.Runs[i]
 		resp.Runs = append(resp.Runs, RunDTO{
 			Issue:          run.Issue,
 			Identifier:     run.Identifier,
@@ -498,7 +531,8 @@ func NewSnapshotResponse(snap Snapshot, id Daemon, now time.Time) SnapshotRespon
 			Stalled:        run.Stalled,
 		})
 	}
-	for _, nh := range snap.NeedsHuman {
+	for i := range snap.NeedsHuman {
+		nh := &snap.NeedsHuman[i]
 		dto := NeedsHumanDTO{
 			Issue:  nh.Issue,
 			Title:  nh.Title,
@@ -506,12 +540,16 @@ func NewSnapshotResponse(snap Snapshot, id Daemon, now time.Time) SnapshotRespon
 			Detail: nh.Detail,
 			Since:  formatTime(nh.Since),
 		}
-		for _, f := range nh.Findings {
-			dto.Findings = append(dto.Findings, ReviewFindingDTO(f))
+		if len(nh.Findings) > 0 {
+			dto.Findings = make([]ReviewFindingDTO, len(nh.Findings))
+			for j, f := range nh.Findings {
+				dto.Findings[j] = ReviewFindingDTO(f)
+			}
 		}
 		resp.NeedsHuman = append(resp.NeedsHuman, dto)
 	}
-	for _, gr := range snap.GateRejections {
+	for i := range snap.GateRejections {
+		gr := &snap.GateRejections[i]
 		resp.GateRejections = append(resp.GateRejections, GateRejectionDTO{
 			Issue:  gr.Issue,
 			Gate:   gr.Gate,
@@ -578,18 +616,22 @@ func NewQueueResponse(queue Queue, id Daemon) QueueResponse {
 }
 
 func queueRowsDTO(rows []QueueRow) []QueueRowDTO {
-	out := make([]QueueRowDTO, 0, len(rows))
-	for _, row := range rows {
+	out := make([]QueueRowDTO, len(rows))
+	for i := range rows {
+		row := &rows[i]
 		qr := QueueRowDTO{
 			ID:      row.ID,
 			Title:   row.Title,
 			Reason:  row.Reason,
 			Blocked: row.Blocked,
 		}
-		for _, b := range row.Blockers {
-			qr.Blockers = append(qr.Blockers, QueueBlockerDTO(b))
+		if len(row.Blockers) > 0 {
+			qr.Blockers = make([]QueueBlockerDTO, len(row.Blockers))
+			for j, b := range row.Blockers {
+				qr.Blockers[j] = QueueBlockerDTO(b)
+			}
 		}
-		out = append(out, qr)
+		out[i] = qr
 	}
 	return out
 }
@@ -606,29 +648,34 @@ func NewHistoryResponse(history History, id Daemon) HistoryResponse {
 		SchemaVersion: SchemaVersion,
 		Daemon:        daemonDTO(id),
 		AsOf:          formatTime(history.AsOf),
-		Runs:          make([]HistoryRunDTO, 0, len(history.Runs)),
+		Runs:          make([]HistoryRunDTO, len(history.Runs)),
 	}
-	for _, run := range history.Runs {
+	for i := range history.Runs {
+		run := &history.Runs[i]
 		hr := HistoryRunDTO{
-			Issue:     run.Issue,
-			Title:     run.Title,
-			Phase:     run.Phase,
-			State:     run.State,
-			Attempt:   run.Attempt,
-			Outcome:   run.Outcome,
-			UpdatedAt: formatTime(run.UpdatedAt),
+			Issue:        run.Issue,
+			Title:        run.Title,
+			Phase:        run.Phase,
+			State:        run.State,
+			Attempt:      run.Attempt,
+			AttemptCount: max(1, len(run.Attempts)),
+			Outcome:      run.Outcome,
+			UpdatedAt:    formatTime(run.UpdatedAt),
 		}
-		hr.AttemptCount = max(1, len(run.Attempts))
-		for _, a := range run.Attempts {
-			hr.Attempts = append(hr.Attempts, HistoryAttemptDTO{
-				Attempt:   a.Attempt,
-				Phase:     a.Phase,
-				State:     a.State,
-				Outcome:   a.Outcome,
-				UpdatedAt: formatTime(a.UpdatedAt),
-			})
+		if len(run.Attempts) > 0 {
+			hr.Attempts = make([]HistoryAttemptDTO, len(run.Attempts))
+			for j := range run.Attempts {
+				a := &run.Attempts[j]
+				hr.Attempts[j] = HistoryAttemptDTO{
+					Attempt:   a.Attempt,
+					Phase:     a.Phase,
+					State:     a.State,
+					Outcome:   a.Outcome,
+					UpdatedAt: formatTime(a.UpdatedAt),
+				}
+			}
 		}
-		resp.Runs = append(resp.Runs, hr)
+		resp.Runs[i] = hr
 	}
 	return resp
 }
@@ -698,6 +745,15 @@ func (s *Server) handleRefresh(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
+const allowGetHead = http.MethodGet + ", " + http.MethodHead
+
+func unescapePathSegment(seg string) (string, error) {
+	if strings.IndexByte(seg, '%') < 0 {
+		return seg, nil
+	}
+	return url.PathUnescape(seg)
+}
+
 // allowedMethods returns the Allow header value for a known endpoint, given
 // its path as sent, or "" when the path names no endpoint. The issue wildcard
 // is exactly one non-empty segment under /api/v1/; an escaped slash is part of
@@ -709,8 +765,8 @@ func allowedMethods(escapedPath string) string {
 	}
 	if first, second, nested := strings.Cut(rest, "/"); nested {
 		// Segments unescape one at a time, as the mux matches them.
-		a, errA := url.PathUnescape(first)
-		b, errB := url.PathUnescape(second)
+		a, errA := unescapePathSegment(first)
+		b, errB := unescapePathSegment(second)
 		if errA != nil || errB != nil {
 			return ""
 		}
@@ -720,10 +776,10 @@ func allowedMethods(escapedPath string) string {
 		}
 		return ""
 	}
-	if name, err := url.PathUnescape(rest); err == nil && (name == "refresh" || name == "enqueue" || name == "actions") {
+	if name, err := unescapePathSegment(rest); err == nil && (name == "refresh" || name == "enqueue" || name == "actions") {
 		return http.MethodPost
 	}
-	return http.MethodGet + ", " + http.MethodHead
+	return allowGetHead
 }
 
 // jsonNotFound is the fallback: every request no handler serves gets the ErrorResponse DTO rather than the net/http plaintext
