@@ -153,3 +153,22 @@ fn draws_at_every_size() {
     assert!(wide.contains("Verify the release build") && wide.contains("demo-43"));
     assert!(wide.contains("stalled"), "{wide}");
 }
+
+#[test]
+fn a_dead_engine_is_reported() {
+    use std::os::unix::fs::PermissionsExt;
+    let engine = std::env::temp_dir().join(format!("lambe-fake-engine-{}", std::process::id()));
+    std::fs::write(&engine, "#!/bin/sh\necho '{\"bridge\":1,\"queue\":true}'\n").expect("write");
+    std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let bridge = crate::bridge::Bridge::start(engine.to_str().expect("path"), &[]);
+    let mut app = App::new(Some(bridge.expect("starts")));
+    for _ in 0..200 {
+        app.poll();
+        if app.bridge.is_none() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::fs::remove_file(engine).expect("remove");
+    assert!(app.error.is_some() && !app.can_queue());
+}

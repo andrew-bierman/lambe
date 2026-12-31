@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -979,8 +979,12 @@ impl App {
     // ---- loop ----
 
     pub fn poll(&mut self) {
-        while let Some(reply) = self.bridge.as_ref().and_then(|b| b.replies.try_recv().ok()) {
-            self.reply(reply);
+        while let Some(next) = self.bridge.as_ref().map(|b| b.replies.try_recv()) {
+            match next {
+                Ok(reply) => self.reply(reply),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => self.lose_engine(),
+            }
         }
         while let Ok(done) = self.done.1.try_recv() {
             match done {
@@ -1019,6 +1023,16 @@ impl App {
             self.request("readiness", "", "", "", Pending::Readiness);
             self.readiness_at = Some(Instant::now());
         }
+    }
+
+    /// The engine process is gone: what is on screen can no longer change.
+    fn lose_engine(&mut self) {
+        self.bridge = None;
+        self.pending.clear();
+        self.queue_pending = false;
+        self.loading = false;
+        self.error = Some("the lambe engine process stopped; restart the dashboard".into());
+        self.show_toast("the lambe engine process stopped", true);
     }
 
     pub fn on_tick(&mut self) -> Flow {
