@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -1162,7 +1161,7 @@ func TestMaterializationLockGuardsTheWholeLedger(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = lock.Close() }()
-	if err := m.Materialize(t.Context(), Formula{Name: "repeat"}); !errors.Is(err, syscall.EWOULDBLOCK) {
+	if err := m.Materialize(t.Context(), Formula{Name: "repeat"}); err == nil || !strings.Contains(err.Error(), "lock held") {
 		t.Fatalf("concurrent ledger writer allowed: %v", err)
 	}
 	if _, err := os.Stat(m.ledgerPath()); !os.IsNotExist(err) {
