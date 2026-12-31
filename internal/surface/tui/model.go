@@ -115,6 +115,12 @@ type Model struct {
 	historyHeads    []daemon.LiveRun
 	historyCounts   map[string]int
 	historyByIssue  map[string][]daemon.LiveRun
+	idWidthValid    bool
+	idWidthLen      int
+	idWidthHead     *list.Item
+	idWidthCached   int
+	wfLabelKey      workflowCacheKey
+	wfLabelCached   string
 	err             error
 	missing         bool // the snapshot file does not exist
 	reader          *snapshotReader

@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 
@@ -62,18 +63,30 @@ func phaseWord(phase string, stalled bool) string {
 	return phase
 }
 
+// isPrintableASCII reports whether every byte in s is a single-width
+// printable ASCII character (0x20..0x7E), so its terminal display width equals
+// len(s) and it contains no ANSI escape sequences or multibyte runes.
+func isPrintableASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
 // ageText renders a duration as 8s, 4m, 3h or 2d.
 func ageText(d time.Duration) string {
 	d = max(0, d)
 	switch {
 	case d < time.Minute:
-		return fmt.Sprintf("%ds", int(d/time.Second))
+		return strconv.Itoa(int(d/time.Second)) + "s"
 	case d < time.Hour:
-		return fmt.Sprintf("%dm", int(d/time.Minute))
+		return strconv.Itoa(int(d/time.Minute)) + "m"
 	case d < 48*time.Hour:
-		return fmt.Sprintf("%dh", int(d/time.Hour))
+		return strconv.Itoa(int(d/time.Hour)) + "h"
 	}
-	return fmt.Sprintf("%dd", int(d/(24*time.Hour)))
+	return strconv.Itoa(int(d/(24*time.Hour))) + "d"
 }
 
 // countdownText is the time left until a retry wakes. Under a second it reads
@@ -130,23 +143,54 @@ func resolveCols(width, idWidth int) tableCols {
 }
 
 func (m *Model) idWidth() int {
-	w := 0
-	for _, it := range m.list.Items() {
-		if r, ok := it.(runItem); ok {
-			w = max(w, lipgloss.Width(oneLine(r.run.IssueID)))
-		}
+	items := m.list.Items()
+	var head *list.Item
+	if len(items) > 0 {
+		head = &items[0]
 	}
+	if m.idWidthValid && m.idWidthLen == len(items) && m.idWidthHead == head {
+		return m.idWidthCached
+	}
+	w := 0
+	for _, it := range items {
+		r, ok := it.(runItem)
+		if !ok {
+			continue
+		}
+		if isCleanOneLine(r.run.IssueID) {
+			w = max(w, len(r.run.IssueID))
+			continue
+		}
+		w = max(w, lipgloss.Width(oneLine(r.run.IssueID)))
+	}
+	m.idWidthValid = true
+	m.idWidthLen = len(items)
+	m.idWidthHead = head
+	m.idWidthCached = w
 	return w
 }
 
 // pad truncates s to width and right-pads (or left-pads when right) with spaces.
 func pad(s string, width int, right bool) string {
-	s = ansi.Truncate(s, width, "…")
-	gap := strings.Repeat(" ", max(0, width-lipgloss.Width(s)))
-	if right {
-		return gap + s
+	if width <= 0 {
+		return ""
 	}
-	return s + gap
+	var w int
+	if isPrintableASCII(s) && len(s) <= width {
+		w = len(s)
+	} else {
+		s = ansi.Truncate(s, width, "…")
+		w = lipgloss.Width(s)
+	}
+	gap := width - w
+	if gap <= 0 {
+		return s
+	}
+	spaces := strings.Repeat(" ", gap)
+	if right {
+		return spaces + s
+	}
+	return s + spaces
 }
 
 func (m *Model) tableHeader(c tableCols) string {
@@ -198,23 +242,30 @@ func (m *Model) renderRow(item runItem, c tableCols, selected bool, now time.Tim
 		age, ageStyle = ageText(quietFor), redStyle
 	}
 	titleCell := m.cell(title, c.title, st(titleStyle), fTitle)
-	if suffix := fmt.Sprintf(" ×%d", item.attempts); item.attempts > 1 && c.title > lipgloss.Width(suffix)+8 {
-		titleCell = m.cell(title, c.title-lipgloss.Width(suffix), st(titleStyle), fTitle) + st(dimStyle).Render(suffix)
+	if item.attempts > 1 {
+		suffix := " ×" + strconv.Itoa(item.attempts)
+		if suffixW := lipgloss.Width(suffix); c.title > suffixW+8 {
+			titleCell = m.cell(title, c.title-suffixW, st(titleStyle), fTitle) + st(dimStyle).Render(suffix)
+		}
 	}
-	parts := []string{
-		marker + st(phaseStyle).Render(icon) + space.Render(" "),
-		m.cell(item.run.IssueID, c.id, st(dimStyle.Bold(selected)), fID),
-		space.Render(columnGap),
-		titleCell,
-	}
+	gap := space.Render(columnGap)
+	var row strings.Builder
+	row.Grow(c.totalWidth * 2)
+	row.WriteString(marker)
+	row.WriteString(st(phaseStyle).Render(icon))
+	row.WriteString(space.Render(" "))
+	row.WriteString(m.cell(item.run.IssueID, c.id, st(dimStyle.Bold(selected)), fID))
+	row.WriteString(gap)
+	row.WriteString(titleCell)
 	if c.showPhase {
-		parts = append(parts, space.Render(columnGap),
-			m.cell(word, phaseColWidth, st(phaseStyle.Bold(false)), fPhase))
+		row.WriteString(gap)
+		row.WriteString(m.cell(word, phaseColWidth, st(phaseStyle.Bold(false)), fPhase))
 	}
 	if c.showAge {
-		parts = append(parts, space.Render(columnGap), st(ageStyle).Render(pad(age, ageColWidth, true)))
+		row.WriteString(gap)
+		row.WriteString(st(ageStyle).Render(pad(age, ageColWidth, true)))
 	}
-	return ansi.Truncate(strings.Join(parts, ""), c.totalWidth, "")
+	return ansi.Truncate(row.String(), c.totalWidth, "")
 }
 
 func (m *Model) emptyMessage() []string {
@@ -283,24 +334,78 @@ func (m *Model) renderTable(width, height int) string {
 
 // fitLines clamps lines to height rows of exactly width columns.
 func fitLines(lines []string, width, height int) string {
+	if width <= 0 || height <= 0 {
+		return ""
+	}
 	if len(lines) > height {
 		lines = lines[:height]
 	}
-	for i, l := range lines {
-		l = ansi.Truncate(l, width, "")
-		if w := lipgloss.Width(l); w < width {
-			l += strings.Repeat(" ", width-w)
-		}
-		lines[i] = l
-	}
 	blank := strings.Repeat(" ", width)
-	for len(lines) < height {
-		lines = append(lines, blank)
+	var b strings.Builder
+	b.Grow(height * (width + 1))
+	for i, l := range lines {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		if l == "" {
+			b.WriteString(blank)
+			continue
+		}
+		if isPrintableASCII(l) {
+			if len(l) > width {
+				l = l[:width]
+			}
+			b.WriteString(l)
+			if len(l) < width {
+				b.WriteString(blank[:width-len(l)])
+			}
+			continue
+		}
+		l = ansi.Truncate(l, width, "")
+		b.WriteString(l)
+		if w := lipgloss.Width(l); w < width {
+			b.WriteString(blank[:width-w])
+		}
 	}
-	return strings.Join(lines, "\n")
+	for i := len(lines); i < height; i++ {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(blank)
+	}
+	return b.String()
 }
 
-// viewCounts returns the number of runs in each dashboard view.
+// viewCounts returns the number of runs in each dashboard view without
+// allocating intermediate view slices.
 func (m *Model) viewCounts() (queue, attention, history int) {
-	return len(m.runsFor(false, false)), len(m.runsFor(false, true)), len(m.runsFor(true, false))
+	stall := time.Duration(0) // a stopped daemon's rows are history, never stalled
+	if m.alive {
+		stall = stallAfter
+	}
+	now := m.clock()
+	queue = len(m.snapshot.Runs)
+	var seen map[string]struct{}
+	if len(m.upcoming) > 0 {
+		seen = make(map[string]struct{}, len(m.snapshot.Runs))
+	}
+	for _, run := range m.snapshot.Runs {
+		if seen != nil {
+			seen[run.IssueID] = struct{}{}
+		}
+		if _, ok := daemon.NeedsAttention(run, now, stall); ok {
+			attention++
+		}
+	}
+	for _, run := range m.upcoming {
+		if _, dup := seen[run.IssueID]; dup {
+			continue
+		}
+		queue++
+		if run.Phase == "blocked" {
+			attention++
+		}
+	}
+	m.ensureHistoryCache()
+	return queue, attention, len(m.historyHeads)
 }
