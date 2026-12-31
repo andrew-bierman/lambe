@@ -25,8 +25,9 @@ counts as public API are in [RELEASING.md](RELEASING.md).
 - **GitHub Project trackers no longer default to a real board.** `owner`,
   `project_number` (alias `project`) and `repo` are required for
   `github-project` and `github` trackers. Configs that omitted them used
-  `andrew-bierman`, `5` and `andrew-bierman/lambe`; set all three before
-  upgrading with the values for your board. See the
+  `andrew-bierman` as owner, `5` as project number and `<owner>/lambe`
+  (built from the configured owner) as repo; set all three to the values for
+  your board before upgrading. See the
   [configuration reference](reference/config.md).
 - **More `WORKFLOW.md` keys take effect.** Top-level `harness`, `model`,
   `fallback_harness`, `env`, `gates` and `supervisor` in the front matter were
