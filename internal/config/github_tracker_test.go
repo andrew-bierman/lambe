@@ -15,6 +15,9 @@ func TestGitHubProjectTrackerDefaultsAndAlias(t *testing.T) {
 trackers:
   - name: hq
     type: `+kind+`
+    owner: acme
+    project_number: 12
+    repo: acme/widgets
 `)
 			cfg, err := Load(Options{File: file})
 			if err != nil {
@@ -27,8 +30,8 @@ trackers:
 			if tr.Name != "hq" || tr.Type != kind || tr.Path != filepath.Dir(file) {
 				t.Errorf("identity/path = %+v", tr)
 			}
-			if tr.Owner != "andrew-bierman" || tr.ProjectNumber != 5 || tr.Repo != "andrew-bierman/lambe" {
-				t.Errorf("project defaults = owner %q number %d repo %q", tr.Owner, tr.ProjectNumber, tr.Repo)
+			if tr.Owner != "acme" || tr.ProjectNumber != 12 || tr.Repo != "acme/widgets" {
+				t.Errorf("project config = owner %q number %d repo %q", tr.Owner, tr.ProjectNumber, tr.Repo)
 			}
 			if tr.StatusField != "Status" || tr.StatusTodo != "Todo" || tr.StatusInProgress != "In Progress" ||
 				tr.StatusInReview != "In Review" || tr.StatusNeedsHuman != "Needs Human" || tr.StatusDone != "Done" {
@@ -45,6 +48,65 @@ trackers:
 				t.Errorf("statuses map = %+v", tr.Statuses)
 			}
 		})
+	}
+}
+
+func TestGitHubProjectTrackerRequiresBoardIdentity(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"github-project", "github"} {
+		for _, tc := range []struct {
+			name string
+			body string
+			want string
+		}{
+			{
+				name: "owner",
+				body: "project_number: 5\n    repo: acme/widgets",
+				want: `tracker "hq": owner is required for github-project`,
+			},
+			{
+				name: "project_number",
+				body: "owner: acme\n    repo: acme/widgets",
+				want: `tracker "hq": project_number is required for github-project`,
+			},
+			{
+				name: "repo",
+				body: "owner: acme\n    project_number: 5",
+				want: `tracker "hq": repo is required for github-project`,
+			},
+		} {
+			t.Run(kind+"/"+tc.name, func(t *testing.T) {
+				file := writeTemp(t, `
+trackers:
+  - name: hq
+    type: `+kind+`
+    `+tc.body+`
+`)
+				_, err := Load(Options{File: file})
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("Load error = %v, want %q", err, tc.want)
+				}
+			})
+		}
+	}
+
+	file := writeTemp(t, `
+trackers:
+  - name: hq
+    type: github-project
+`)
+	_, err := Load(Options{File: file})
+	if err == nil {
+		t.Fatal("Load succeeded without owner, project_number and repo")
+	}
+	for _, want := range []string{
+		`tracker "hq": owner is required for github-project`,
+		`tracker "hq": project_number is required for github-project`,
+		`tracker "hq": repo is required for github-project`,
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("Load error = %v, want %q", err, want)
+		}
 	}
 }
 
@@ -88,7 +150,9 @@ trackers:
 trackers:
   - name: hq
     type: github-project
+    owner: acme
     project_number: 9
+    repo: acme/widgets
 `)
 	cfg, err = Load(Options{File: file})
 	if err != nil {
@@ -136,9 +200,11 @@ trackers:
 trackers:
   - name: hq
     type: github-project
+    owner: acme
     project_number: 0
+    repo: acme/widgets
 `)
-	if _, err := Load(Options{File: file}); err == nil || !strings.Contains(err.Error(), "project_number must be a positive integer") {
+	if _, err := Load(Options{File: file}); err == nil || !strings.Contains(err.Error(), "project_number is required for github-project") {
 		t.Errorf("explicit project_number=0 error = %v", err)
 	}
 
@@ -146,9 +212,11 @@ trackers:
 trackers:
   - name: hq
     type: github-project
+    owner: acme
     project_number: -3
+    repo: acme/widgets
 `)
-	if _, err := Load(Options{File: file}); err == nil || !strings.Contains(err.Error(), "project_number must be a positive integer") {
+	if _, err := Load(Options{File: file}); err == nil || !strings.Contains(err.Error(), "project_number is required for github-project") {
 		t.Errorf("negative project error = %v", err)
 	}
 }

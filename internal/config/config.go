@@ -888,7 +888,10 @@ func validate(cfg *Config) []error {
 				errs = append(errs, fmt.Errorf("tracker %q: owner is required for github-project", tr.Name))
 			}
 			if tr.ProjectNumber < 1 {
-				errs = append(errs, fmt.Errorf("tracker %q: project_number must be a positive integer", tr.Name))
+				errs = append(errs, fmt.Errorf("tracker %q: project_number is required for github-project and must be a positive integer", tr.Name))
+			}
+			if strings.TrimSpace(tr.Repo) == "" {
+				errs = append(errs, fmt.Errorf("tracker %q: repo is required for github-project", tr.Name))
 			}
 		default:
 			errs = append(errs, fmt.Errorf("tracker %q: type must be \"hub\", \"repo\", \"command\", \"github-project\", or \"github\", got %q", tr.Name, tr.Type))
@@ -934,8 +937,6 @@ func loadWatch(raw *koanf.Koanf, index int) ([]string, []error) {
 }
 
 const (
-	defaultGitHubOwner          = "andrew-bierman"
-	defaultGitHubProjectNumber  = 5
 	defaultGitHubStatusField    = "Status"
 	defaultGitHubStatusTodo     = "Todo"
 	defaultGitHubStatusProgress = "In Progress"
@@ -946,10 +947,6 @@ const (
 
 func loadGitHubTracker(tr *Tracker, raw *koanf.Koanf, index int) error {
 	tr.Owner = strings.TrimSpace(raw.String("owner"))
-	if tr.Owner == "" {
-		tr.Owner = defaultGitHubOwner
-	}
-	tr.ProjectNumber = defaultGitHubProjectNumber
 	if raw.Exists("project_number") || raw.Exists("project") {
 		key := "project_number"
 		if !raw.Exists("project_number") {
@@ -962,9 +959,6 @@ func loadGitHubTracker(tr *Tracker, raw *koanf.Koanf, index int) error {
 		tr.ProjectNumber = n
 	}
 	tr.Repo = strings.TrimSpace(raw.String("repo"))
-	if tr.Repo == "" {
-		tr.Repo = tr.Owner + "/lambe"
-	}
 	tr.StatusField = firstNonEmpty(raw.String("status_field"), defaultGitHubStatusField)
 	tr.StatusTodo = firstNonEmpty(raw.String("status_todo"), defaultGitHubStatusTodo)
 	tr.StatusInProgress = firstNonEmpty(raw.String("status_in_progress"), defaultGitHubStatusProgress)

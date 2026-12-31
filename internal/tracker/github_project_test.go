@@ -1,7 +1,6 @@
 package tracker_test
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -640,25 +639,34 @@ func TestGitHubProjectCloseCommentFailureAndErrors(t *testing.T) {
 		t.Errorf("Close missing issue accepted")
 	}
 
-	if _, err := tracker.NewGitHubProject(tracker.GitHubProjectConfig{Binary: filepath.Join(t.TempDir(), "missing-gh"), ProjectNumber: 5}); err == nil {
+	if _, err := tracker.NewGitHubProject(tracker.GitHubProjectConfig{
+		Binary: filepath.Join(t.TempDir(), "missing-gh"), Owner: "andrew-bierman", ProjectNumber: 5, Repo: fakeLambeRepo,
+	}); err == nil {
 		t.Errorf("NewGitHubProject accepted missing binary")
 	}
-	if zero, err := tracker.NewGitHubProject(tracker.GitHubProjectConfig{Binary: wrapper, ProjectNumber: 0}); err != nil || zero.Config().ProjectNumber != 5 {
-		t.Errorf("project number 0 = %+v, %v; want default 5", zero, err)
+	for _, tc := range []struct {
+		name string
+		cfg  tracker.GitHubProjectConfig
+		want string
+	}{
+		{name: "owner", cfg: tracker.GitHubProjectConfig{Binary: wrapper, ProjectNumber: 5, Repo: fakeLambeRepo}, want: "owner is required"},
+		{name: "project number", cfg: tracker.GitHubProjectConfig{Binary: wrapper, Owner: "andrew-bierman", Repo: fakeLambeRepo}, want: "project_number is required"},
+		{name: "negative project number", cfg: tracker.GitHubProjectConfig{Binary: wrapper, Owner: "andrew-bierman", ProjectNumber: -1, Repo: fakeLambeRepo}, want: "must be positive"},
+		{name: "repo", cfg: tracker.GitHubProjectConfig{Binary: wrapper, Owner: "andrew-bierman", ProjectNumber: 5}, want: "repo is required"},
+	} {
+		if _, err := tracker.NewGitHubProject(tc.cfg); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: NewGitHubProject error = %v, want %q", tc.name, err, tc.want)
+		}
 	}
-	if _, err := tracker.NewGitHubProject(tracker.GitHubProjectConfig{Binary: wrapper, ProjectNumber: -1}); err == nil {
-		t.Errorf("NewGitHubProject accepted negative project number")
-	}
-	defaults, err := tracker.NewGitHubProject(tracker.GitHubProjectConfig{Binary: wrapper})
+	configured, err := tracker.NewGitHubProject(tracker.GitHubProjectConfig{
+		Binary: wrapper, Owner: "andrew-bierman", ProjectNumber: 5, Repo: fakeLambeRepo,
+	})
 	if err != nil {
-		t.Fatalf("default config: %v", err)
+		t.Fatalf("explicit config: %v", err)
 	}
-	cfg := defaults.Config()
-	if cfg.Owner != "andrew-bierman" || cfg.ProjectNumber != 5 || cfg.Repo != "andrew-bierman/lambe" || cfg.StatusTodo != "Todo" || cfg.StatusNeedsHuman != "Needs Human" || cfg.StatusDone != "Done" {
-		t.Errorf("defaults = %+v", cfg)
-	}
-	if err := defaultConfigInitFails(ctx, t, wrapper); err != nil {
-		t.Errorf("default Init error = %v", err)
+	cfg := configured.Config()
+	if cfg.Owner != "andrew-bierman" || cfg.ProjectNumber != 5 || cfg.Repo != fakeLambeRepo || cfg.StatusTodo != "Todo" || cfg.StatusNeedsHuman != "Needs Human" || cfg.StatusDone != "Done" {
+		t.Errorf("configured tracker = %+v", cfg)
 	}
 }
 
@@ -670,18 +678,6 @@ func fakeWriteCalls(calls []string) int {
 		}
 	}
 	return writes
-}
-
-func defaultConfigInitFails(ctx context.Context, t *testing.T, wrapper string) error {
-	t.Helper()
-	p, err := tracker.NewGitHubProject(tracker.GitHubProjectConfig{Binary: wrapper})
-	if err != nil {
-		return err
-	}
-	// The default repo/project have no items matching fake project data, but
-	// the fake returns the owner/project regardless of number, so the real
-	// assertion here is that the default tracker can be constructed and read.
-	return p.Init(ctx)
 }
 
 func TestGitHubProjectNeedsHumanReopenAndBoundedOutput(t *testing.T) {
