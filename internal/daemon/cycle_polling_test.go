@@ -29,7 +29,9 @@ echo '{"data":{"repositoryOwner":{"projectV2":{"id":"PVT_fake","items":{"nodes":
 	if err := os.WriteFile(gh, []byte(script), 0o700); err != nil { // #nosec G306 -- private test fixture executable
 		t.Fatal(err)
 	}
-	board, err := tracker.NewGitHubProject(tracker.GitHubProjectConfig{Binary: gh, Actor: "lambe@host"})
+	board, err := tracker.NewGitHubProject(tracker.GitHubProjectConfig{
+		Binary: gh, Owner: "andrew-bierman", ProjectNumber: 5, Repo: "andrew-bierman/lambe", Actor: "lambe@host",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

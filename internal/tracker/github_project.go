@@ -14,12 +14,6 @@ import (
 	"time"
 )
 
-// Default owner and project number for the lambe GitHub Project tracker.
-const (
-	DefaultGitHubProjectOwner  = "andrew-bierman"
-	DefaultGitHubProjectNumber = 5
-)
-
 // Default workflow status names for the GitHub Project tracker.
 const (
 	DefaultGitHubStatusTodo       = "Todo"
@@ -157,20 +151,21 @@ func (e *ghError) Error() string {
 
 func (e *ghError) Unwrap() error { return e.Err }
 
-// NewGitHubProject constructs a GitHub Issues/Projects v2 tracker. Empty
-// configuration fields take the documented defaults.
+// NewGitHubProject constructs a GitHub Issues/Projects v2 tracker. Owner,
+// project number and repo are required; empty status fields take the
+// documented defaults.
 func NewGitHubProject(cfg GitHubProjectConfig) (*GitHubProject, error) {
 	if strings.TrimSpace(cfg.Owner) == "" {
-		cfg.Owner = DefaultGitHubProjectOwner
+		return nil, fmt.Errorf("github project tracker: owner is required")
 	}
 	if cfg.ProjectNumber == 0 {
-		cfg.ProjectNumber = DefaultGitHubProjectNumber
+		return nil, fmt.Errorf("github project tracker: project_number is required")
 	}
 	if cfg.ProjectNumber < 1 {
 		return nil, fmt.Errorf("github project tracker: project number must be positive, got %d", cfg.ProjectNumber)
 	}
 	if strings.TrimSpace(cfg.Repo) == "" {
-		cfg.Repo = cfg.Owner + "/lambe"
+		return nil, fmt.Errorf("github project tracker: repo is required")
 	}
 	if strings.TrimSpace(cfg.StatusField) == "" {
 		cfg.StatusField = "Status"
