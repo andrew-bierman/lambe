@@ -2,9 +2,8 @@ package daemon
 
 import (
 	"context"
-	"slices"
-	"strings"
 
+	"github.com/andrew-bierman/lambe/internal/symphony"
 	"github.com/andrew-bierman/lambe/internal/tracker"
 )
 
@@ -23,10 +22,13 @@ func (d *Daemon) refreshSymphonyQueue(ctx context.Context) {
 		return
 	}
 	var rep Report
-	for _, issue := range issues {
+	for i, issue := range issues {
 		if issue.Assignee != "" || !d.eligible(issue.Labels) ||
 			!containsRequiredLabels(issue.Labels, wf.RequiredLabels) {
 			continue
+		}
+		if rep.Queue == nil {
+			rep.Queue = make([]tracker.ReadinessRow, 0, len(issues)-i)
 		}
 		rep.Queue = append(rep.Queue, tracker.ReadinessRow{
 			ID: issue.ID, Title: issue.Title, Blocked: !issue.Dispatchable,
@@ -37,9 +39,14 @@ func (d *Daemon) refreshSymphonyQueue(ctx context.Context) {
 
 func containsRequiredLabels(labels, requiredLabels []string) bool {
 	for _, required := range requiredLabels {
-		if !slices.ContainsFunc(labels, func(label string) bool {
-			return strings.ToLower(strings.TrimSpace(label)) == required
-		}) {
+		matched := false
+		for _, label := range labels {
+			if symphony.EqualTrimLower(label, required) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
 			return false
 		}
 	}

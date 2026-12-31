@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slices"
+	"strings"
 
 	"github.com/andrew-bierman/lambe/internal/tracker"
 )
@@ -54,11 +54,43 @@ func (l *Loop) stateLists() ([]tracker.State, []tracker.State) {
 	return active, terminal
 }
 
+// EqualTrimLower reports whether strings.ToLower(strings.TrimSpace(raw)) == lower
+// without allocating in the common ASCII case.
+func EqualTrimLower(raw, lower string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) == len(lower) {
+		ascii := true
+		for i := range len(trimmed) {
+			a, b := trimmed[i], lower[i]
+			if a >= 0x80 || b >= 0x80 {
+				ascii = false
+				break
+			}
+			if a >= 'A' && a <= 'Z' {
+				a += 'a' - 'A'
+			}
+			if a != b {
+				return false
+			}
+		}
+		if ascii {
+			return true
+		}
+	}
+	return strings.ToLower(trimmed) == lower
+}
+
 func stateContains(states []tracker.State, state tracker.State) bool {
 	key := normalizeState(string(state))
-	return key != "" && slices.ContainsFunc(states, func(s tracker.State) bool {
-		return normalizeState(string(s)) == key
-	})
+	if key == "" {
+		return false
+	}
+	for _, s := range states {
+		if EqualTrimLower(string(s), key) {
+			return true
+		}
+	}
+	return false
 }
 
 func stateQuery(states []tracker.State) []tracker.Status {
@@ -91,9 +123,14 @@ func (l *Loop) issueDisposition(issue tracker.Issue, exists bool) issueDispositi
 		return issueInactive
 	case l.Loader != nil:
 		for _, required := range l.Loader.Current().RequiredLabels {
-			if !slices.ContainsFunc(issue.Labels, func(label string) bool {
-				return normalizeState(label) == required
-			}) {
+			matched := false
+			for _, label := range issue.Labels {
+				if EqualTrimLower(label, required) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
 				return issueInactive
 			}
 		}

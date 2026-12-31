@@ -49,3 +49,28 @@ func TestReconcileStopsTerminalAndMissing(t *testing.T) {
 		t.Errorf("empty reconcile = %v, %v; want nil, nil", stop, err)
 	}
 }
+
+func TestEqualTrimLower(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		raw, lower string
+		want       bool
+	}{
+		{raw: "  In Progress\t", lower: "in progress", want: true},
+		{raw: "done", lower: "todo", want: false},
+		{raw: "TODO", lower: "todo", want: true},
+		{raw: "todo", lower: "todo", want: true},
+		{raw: "  ", lower: "", want: true},
+		{raw: "a", lower: "ab", want: false},
+		{raw: "\u0130", lower: "i", want: true}, // U+0130 lowercases to plain i in Go
+		{raw: "\u0130", lower: "i\u0307", want: false},
+		{raw: "\u212a", lower: "k", want: true}, // Kelvin sign U+212A
+		{raw: "café", lower: "café", want: true},
+		{raw: "CAFÉ", lower: "café", want: true},
+		{raw: "café", lower: "cafe", want: false},
+	} {
+		if got := EqualTrimLower(tc.raw, tc.lower); got != tc.want {
+			t.Errorf("EqualTrimLower(%q, %q) = %v, want %v", tc.raw, tc.lower, got, tc.want)
+		}
+	}
+}

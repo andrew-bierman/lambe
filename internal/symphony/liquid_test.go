@@ -4,7 +4,9 @@ package symphony
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/andrew-bierman/lambe/internal/tracker"
@@ -54,5 +56,107 @@ func TestRenderSymphonyPrompt(t *testing.T) {
 				t.Fatalf("render = %q, %v, want %q", out, err, tc.want)
 			}
 		})
+	}
+}
+
+func TestRenderSymphonyPromptCacheConcurrentAndNativeRefValidation(t *testing.T) {
+	t.Parallel()
+	const tpl = "{{ issue.identifier }}:{{ attempt }}"
+	var wg sync.WaitGroup
+	errs := make(chan error, 16)
+	for i := range 16 {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			retry := n + 1
+			issue := tracker.Issue{
+				ID:         fmt.Sprintf("id-%d", n),
+				Identifier: fmt.Sprintf("WORK-%d", n),
+				Title:      "Concurrent",
+				NativeRef:  map[string]json.RawMessage{"k": json.RawMessage(`  {"n": 42}  `)},
+			}
+			got, err := RenderSymphonyPrompt(tpl, issue, &retry)
+			want := fmt.Sprintf("WORK-%d:%d", n, retry)
+			if err != nil || got != want {
+				errs <- fmt.Errorf("got (%q, %v), want %q", got, fmt.Sprint(err), want)
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"", "   ", "{bad", "1 2", "{} []"} {
+		issue := tracker.Issue{
+			ID:        "id-bad",
+			Title:     "Bad",
+			NativeRef: map[string]json.RawMessage{"k": json.RawMessage(bad)},
+		}
+		if _, err := RenderSymphonyPrompt("{{ issue.title }}", issue, nil); err == nil || !strings.Contains(err.Error(), "template_render_error") {
+			t.Fatalf("NativeRef %q: err = %v, want template_render_error", bad, err)
+		}
+	}
+}
+
+func TestLiquidTemplateCacheEvictsOldestAndReusesHits(t *testing.T) {
+	// Not parallel: it resets the shared cache.
+	resetLiquidTemplateCache()
+	defer resetLiquidTemplateCache()
+	first, err := parseLiquid("first {{ issue.title }}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := parseLiquid("first {{ issue.title }}"); err != nil || again != first {
+		t.Fatalf("cache hit = %p, %v; want %p", again, err, first)
+	}
+	// Fill past the cap with distinct templates; the first must go.
+	for i := range maxLiquidTemplateCache {
+		if _, err := parseLiquid(fmt.Sprintf("t%d {{ issue.title }}", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := liquidTemplateCache["first {{ issue.title }}"]; ok {
+		t.Fatal("oldest template was not evicted")
+	}
+	if _, ok := liquidTemplateCache["t0 {{ issue.title }}"]; !ok {
+		t.Fatal("newest templates should survive eviction")
+	}
+	reparsed, err := parseLiquid("first {{ issue.title }}")
+	if err != nil || reparsed == first {
+		t.Fatalf("evicted template re-parse = %p, %v; want a fresh template", reparsed, err)
+	}
+	if again, err := parseLiquid("first {{ issue.title }}"); err != nil || again != reparsed {
+		t.Fatalf("re-cached hit = %p, %v; want %p", again, err, reparsed)
+	}
+}
+
+func TestLiquidTemplateCacheConcurrentDistinct(t *testing.T) {
+	t.Parallel()
+	const n = maxLiquidTemplateCache + 64
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := range n {
+		wg.Add(1)
+		go func(k int) {
+			defer wg.Done()
+			for range 4 {
+				if _, err := parseLiquid(fmt.Sprintf("distinct-%d {{ issue.title }}", k)); err != nil {
+					errs <- err
+					return
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	liquidTemplateCacheMu.RLock()
+	size := len(liquidTemplateCache)
+	liquidTemplateCacheMu.RUnlock()
+	if size > maxLiquidTemplateCache {
+		t.Fatalf("cache size %d exceeds cap %d", size, maxLiquidTemplateCache)
 	}
 }

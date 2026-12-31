@@ -186,3 +186,57 @@ func TestQueryAbandonsTransportThatOverrunsItsDeadline(t *testing.T) {
 		t.Fatalf("took %s", took)
 	}
 }
+
+func TestBoundedMatchesReference(t *testing.T) {
+	reference := func(text string) string {
+		const maxBytes = 16 * maxDetailRunes
+		if len(text) > maxBytes {
+			text = text[:maxBytes]
+		}
+		runes := []rune(strings.Join(strings.Fields(strings.ToValidUTF8(text, "?")), " "))
+		if len(runes) > maxDetailRunes {
+			return string(runes[:maxDetailRunes]) + "…"
+		}
+		return string(runes)
+	}
+	cases := []string{
+		"",
+		"   \t\n\u00a0  ",
+		"  hello\tworld\n\nagain  ",
+		"\xff\xfe  \x80\x81",
+		"\xff\u00a0\xfe",
+		strings.Repeat("a", maxDetailRunes),
+		strings.Repeat("a", maxDetailRunes) + "   ",
+		strings.Repeat("a", maxDetailRunes) + " b",
+		strings.Repeat("a", maxDetailRunes-1) + " b",
+		strings.Repeat("a", maxDetailRunes-2) + " b",
+		strings.Repeat("é", maxDetailRunes+25),
+		strings.Repeat("x\xff", maxDetailRunes),
+		// Past the 16*maxDetailRunes byte cut: the rune cap hits first.
+		strings.Repeat("a", 16*maxDetailRunes+10),
+		strings.Repeat("é", 3000),
+		strings.Repeat("word ", 2000),
+		strings.Repeat("\xff", 16*maxDetailRunes+10),
+	}
+	for _, tc := range cases {
+		if got, want := bounded(tc), reference(tc); got != want {
+			t.Errorf("bounded(%q) = %q, want %q", tc, got, want)
+		}
+	}
+}
+
+func TestBoundedByteCutMidRuneAndInvalidRun(t *testing.T) {
+	// The byte cut lands inside a 2-byte rune: the lone lead byte must
+	// collapse to a single '?' rather than vanish or duplicate.
+	if got := bounded(strings.Repeat(" ", 16*maxDetailRunes-1) + "\xc3\xa9" + " x"); got != "?" {
+		t.Errorf("mid-rune cut = %q, want %q", got, "?")
+	}
+	// A run of invalid bytes straddling the cut collapses to one '?'.
+	if got := bounded(strings.Repeat(" ", 16*maxDetailRunes-2) + "\xff\xff\xff" + "hello"); got != "?" {
+		t.Errorf("invalid run at cut = %q, want %q", got, "?")
+	}
+	// A valid rune just past the cut is dropped entirely.
+	if got := bounded(strings.Repeat(" ", 16*maxDetailRunes) + "hello"); got != "" {
+		t.Errorf("past cut = %q, want empty", got)
+	}
+}
