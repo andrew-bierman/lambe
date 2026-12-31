@@ -3,7 +3,9 @@
 use std::time::Duration;
 
 use chrono::Utc;
-use tui_kit::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use tui_kit::crossterm::event::{
+    KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use tui_kit::{Flow, snapshot};
 
 use crate::app::{App, Mode, View, osc52};
@@ -128,7 +130,6 @@ fn saved_snapshots_have_the_go_limits() {
 #[test]
 fn ages_read_like_the_go_ones() {
     assert_eq!(age(Duration::from_secs(47 * 3600)), "47h");
-    assert_eq!(short_age(Duration::from_secs(3900)), "1h5m");
 }
 
 #[test]
@@ -171,4 +172,54 @@ fn a_dead_engine_is_reported() {
     }
     std::fs::remove_file(engine).expect("remove");
     assert!(app.error.is_some() && !app.can_queue());
+}
+
+#[test]
+fn queue_is_grouped_with_what_needs_you_first() {
+    let app = demo();
+    let ids: Vec<_> = app
+        .visible
+        .iter()
+        .map(|&i| app.items[i].issue_id.as_str())
+        .collect();
+    assert_eq!(ids, ["demo-43", "demo-45", "demo-42"]);
+}
+
+#[test]
+fn ids_and_status_words_show_at_80_columns() {
+    let mut app = demo();
+    let narrow = snapshot::text(&mut app, 80, 24);
+    for want in [
+        "demo-42",
+        "demo-43",
+        "demo-45",
+        "running",
+        "stalled",
+        "escalated",
+        "NEEDS YOU 2",
+        "WORKING 1",
+    ] {
+        assert!(narrow.contains(want), "{want} missing:\n{narrow}");
+    }
+}
+
+#[test]
+fn the_mouse_selects_scrolls_and_switches_tabs() {
+    let mut app = demo();
+    snapshot::text(&mut app, 160, 45);
+    let at = |kind, column, row| MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    let click = MouseEventKind::Down(MouseButton::Left);
+    let (row, index) = app.hits.rows[1];
+    app.on_mouse(at(click, app.hits.list.x + 3, row));
+    assert_eq!(app.cursor.at, index);
+    app.on_mouse(at(MouseEventKind::ScrollDown, app.hits.list.x + 3, row));
+    assert_eq!(app.cursor.at, index + 1);
+    let tab = app.hits.tabs[2].1;
+    app.on_mouse(at(click, tab.x + 1, tab.y));
+    assert_eq!(app.view, View::History);
 }

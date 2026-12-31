@@ -282,15 +282,6 @@ pub fn age(d: Duration) -> String {
     }
 }
 
-/// Whole minutes, at least one: `4m`, `1h5m`.
-pub fn short_age(d: Duration) -> String {
-    let m = ((d.as_secs() + 30) / 60).max(1);
-    match (m / 60, m % 60) {
-        (0, m) => format!("{m}m"),
-        (h, m) => format!("{h}h{m}m"),
-    }
-}
-
 pub fn countdown(now: Time, wake: Time) -> String {
     let d = since(wake, now);
     if d < Duration::from_secs(1) {

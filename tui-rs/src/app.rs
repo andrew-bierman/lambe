@@ -14,13 +14,15 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use chrono::Utc;
-use tui_kit::crossterm::event::{KeyCode, KeyEvent};
+use tui_kit::crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use tui_kit::keys::name;
-use tui_kit::{Cursor, Flow, Look};
+use tui_kit::ratatui::layout::{Position, Rect};
+use tui_kit::{Cursor, Flow};
 
 use crate::bridge::{Bridge, ReadyRow, Reply, Request};
 use crate::data::*;
 use crate::filter;
+use crate::theme::Theme;
 
 pub const DEFAULT_STALL: Duration = Duration::from_secs(300);
 const POLL: Duration = Duration::from_millis(250);
@@ -193,6 +195,16 @@ enum Done {
     Session(String, Result<String, String>),
 }
 
+/// Where the last frame put the things a mouse can point at.
+#[derive(Default)]
+pub struct Hits {
+    pub tabs: Vec<(View, Rect)>,
+    pub list: Rect,
+    /// Screen row and the visible index drawn there.
+    pub rows: Vec<(u16, usize)>,
+    pub log: Rect,
+}
+
 pub struct App {
     pub snapshot: Snapshot,
     pub alive: bool,
@@ -238,8 +250,10 @@ pub struct App {
     pub external: Option<External>,
     pub quit: Arc<AtomicBool>,
     pub frame: usize,
-    pub look: Look,
-    pub no_color: bool,
+    pub theme: Theme,
+    pub hits: Hits,
+    /// First list row on screen.
+    pub list_offset: usize,
 }
 
 impl App {
@@ -286,8 +300,9 @@ impl App {
             external: None,
             quit: Arc::default(),
             frame: 0,
-            look: Look::Kit,
-            no_color: false,
+            theme: Theme::default(),
+            hits: Hits::default(),
+            list_offset: 0,
         }
     }
 
@@ -404,14 +419,22 @@ impl App {
     fn refilter(&mut self) {
         let terms = filter::parse(&self.query.text);
         let now = self.now();
-        let mut hits: Vec<(usize, usize)> = self
+        let mut hits: Vec<(usize, usize, usize)> = self
             .items
             .iter()
             .enumerate()
-            .filter_map(|(i, run)| filter::score(&terms, &self.fields(run, now)).map(|s| (s, i)))
+            .filter_map(|(i, run)| {
+                let score = filter::score(&terms, &self.fields(run, now))?;
+                let section = if self.view == View::Queue {
+                    self.section(run, now)
+                } else {
+                    0
+                };
+                Some((section, score, i))
+            })
             .collect();
-        hits.sort_by_key(|&(score, _)| score);
-        self.visible = hits.into_iter().map(|(_, i)| i).collect();
+        hits.sort_by_key(|&(section, score, _)| (section, score));
+        self.visible = hits.into_iter().map(|h| h.2).collect();
         let found = self.selected.as_ref().and_then(|(id, attempt, at)| {
             self.visible.iter().position(|&i| {
                 let r = &self.items[i];
@@ -425,6 +448,28 @@ impl App {
             None => self.cursor.clamp(self.visible.len()),
         }
         self.sync_selection();
+    }
+
+    /// Which queue section a run belongs to: needs you, working, waiting or
+    /// finished. "Needs you" is exactly what the attention view lists.
+    pub fn section(&self, run: &Run, now: Time) -> usize {
+        let stall = if self.alive {
+            self.stall_after
+        } else {
+            Duration::ZERO
+        };
+        if run.phase == "blocked" || needs_attention(run, now, stall) {
+            0
+        } else if run.phase.starts_with("stopped") {
+            3
+        } else if matches!(
+            run.phase.as_str(),
+            "running" | "gating" | "preparing" | "claiming"
+        ) {
+            1
+        } else {
+            2
+        }
     }
 
     /// The searchable text of a row: the words the list shows.
@@ -471,6 +516,7 @@ impl App {
         self.view = view;
         self.focus_detail = false;
         self.cursor = Cursor::default();
+        self.list_offset = 0;
         self.selected = None;
         self.rebuild();
         (self.scroll, self.follow) = (0, view == View::Queue);
@@ -1156,6 +1202,51 @@ impl App {
             other => self.navigate(other),
         }
         Flow::Continue
+    }
+
+    /// The wheel scrolls what is under the pointer; a click selects a run, a
+    /// tab or the output pane.
+    pub fn on_mouse(&mut self, mouse: MouseEvent) {
+        let step: isize = match mouse.kind {
+            MouseEventKind::ScrollUp => -1,
+            MouseEventKind::ScrollDown => 1,
+            MouseEventKind::Down(MouseButton::Left) => 0,
+            _ => return,
+        };
+        if !matches!(self.mode, Mode::Browse | Mode::Filtering) {
+            // Popups take the wheel as arrow keys and ignore clicks.
+            if step != 0 {
+                let code = if step < 0 { KeyCode::Up } else { KeyCode::Down };
+                self.on_key(KeyEvent::from(code));
+            }
+            return;
+        }
+        let at = Position::new(mouse.column, mouse.row);
+        let over_log = self.hits.log.contains(at);
+        if step != 0 {
+            if over_log {
+                self.scroll_by(step * 3);
+            } else if self.hits.list.contains(at) {
+                if step < 0 {
+                    self.cursor.up(1);
+                } else {
+                    self.cursor.down(1, self.visible.len());
+                }
+                self.sync_selection();
+            }
+            return;
+        }
+        if let Some(&(view, _)) = self.hits.tabs.iter().find(|(_, r)| r.contains(at)) {
+            self.set_view(view);
+        } else if over_log {
+            self.focus_detail = true;
+        } else if self.hits.list.contains(at) {
+            self.focus_detail = false;
+            if let Some(&(_, row)) = self.hits.rows.iter().find(|(y, _)| *y == mouse.row) {
+                self.cursor.at = row;
+                self.sync_selection();
+            }
+        }
     }
 
     pub fn on_key(&mut self, key: KeyEvent) -> Flow {

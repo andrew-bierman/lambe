@@ -8,14 +8,19 @@ mod data;
 mod filter;
 #[cfg(test)]
 mod tests;
+mod theme;
 mod view;
 
 use std::io::{IsTerminal, Read};
 use std::process::{Command, ExitCode, Stdio};
+use std::time::{Duration, Instant};
 
-use tui_kit::crossterm::event::KeyEvent;
-use tui_kit::ratatui::Frame;
-use tui_kit::{Flow, Look};
+use tui_kit::Flow;
+use tui_kit::crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyEvent, KeyEventKind,
+};
+use tui_kit::crossterm::execute;
+use tui_kit::ratatui::{self, Frame};
 
 use crate::app::App;
 
@@ -30,10 +35,6 @@ impl tui_kit::App for App {
 
     fn tick(&mut self) -> Flow {
         self.on_tick()
-    }
-
-    fn look(&self) -> Look {
-        self.look
     }
 }
 
@@ -95,19 +96,53 @@ fn default_engine() -> String {
     })
 }
 
-/// Terminal colours for a light background, where the kit's palette is unreadable.
-fn look() -> Look {
-    let var = |n: &str| std::env::var(n).unwrap_or_default().trim().to_lowercase();
-    let light_hint = var("COLORFGBG")
-        .rsplit_once(';')
-        .and_then(|(_, bg)| bg.parse::<u8>().ok())
-        .is_some_and(|bg| bg == 7 || (9..=15).contains(&bg));
-    match var("LAMBE_THEME").as_str() {
-        "dark" => Look::Kit,
-        "light" | "terminal" => Look::Terminal,
-        _ if light_hint => Look::Terminal,
-        _ => Look::Kit,
-    }
+const TICK: Duration = Duration::from_millis(100);
+
+fn mouse(on: bool) {
+    let mut out = std::io::stdout();
+    let _ = if on {
+        execute!(out, EnableMouseCapture)
+    } else {
+        execute!(out, DisableMouseCapture)
+    };
+}
+
+/// Owns the terminal until the app wants out. The kit's loop has no mouse, so
+/// this one is ours.
+fn session(app: &mut App) -> std::io::Result<()> {
+    let mut terminal = ratatui::try_init()?;
+    mouse(true);
+    let mut ticked = Instant::now();
+    let result = (|| loop {
+        if ticked.elapsed() >= TICK {
+            ticked = Instant::now();
+            if app.on_tick() == Flow::Exit {
+                return Ok(());
+            }
+        }
+        terminal.draw(|frame| view::draw(app, frame))?;
+        if !event::poll(TICK.saturating_sub(ticked.elapsed()))? {
+            continue;
+        }
+        // Take everything queued before drawing, so a wheel spin stays smooth.
+        loop {
+            match event::read()? {
+                Event::Key(key) if key.kind != KeyEventKind::Release => {
+                    if app.on_key(key) == Flow::Exit {
+                        return Ok(());
+                    }
+                }
+                Event::Mouse(event) => app.on_mouse(event),
+                _ => {}
+            }
+            if !event::poll(Duration::ZERO)? {
+                break;
+            }
+        }
+    })();
+    mouse(false);
+    ratatui::restore();
+    result
 }
 
 fn start(options: Options) -> Result<(), String> {
@@ -141,16 +176,20 @@ fn start(options: Options) -> Result<(), String> {
             app
         }
     };
-    app.look = look();
-    app.no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
+    app.theme = theme::Theme::detect();
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        mouse(false);
+        hook(info);
+    }));
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
     for signal in [SIGHUP, SIGINT, SIGTERM] {
         signal_hook::flag::register(signal, app.quit.clone()).map_err(|e| e.to_string())?;
     }
     loop {
         app.poll();
-        tui_kit::run(&mut app).map_err(|e| e.to_string())?;
-        // The kit gave the terminal back; run the editor or shell, then return.
+        session(&mut app).map_err(|e| e.to_string())?;
+        // The terminal is ours again; run the editor or shell, then return.
         let Some(external) = app.external.take() else {
             return Ok(());
         };
