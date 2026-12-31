@@ -6,6 +6,7 @@ package pi
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // CommandType is a Pi stdin command name.
@@ -193,11 +194,20 @@ type WireMessage struct {
 	ErrorMessage string `json:"errorMessage"`
 }
 
+func firstJSONByte(b []byte) byte {
+	for _, c := range b {
+		if c != ' ' && c != '\t' && c != '\r' && c != '\n' {
+			return c
+		}
+	}
+	return 0
+}
+
 // UnmarshalJSON decodes a message object. Extension UI requests (confirm,
 // notify) carry a plain string under the same key; it becomes the content of
 // a message without a role.
 func (m *WireMessage) UnmarshalJSON(data []byte) error {
-	if len(data) > 0 && data[0] == '"' {
+	if firstJSONByte(data) == '"' {
 		*m = WireMessage{Content: append(json.RawMessage(nil), data...)}
 		return nil
 	}
@@ -211,24 +221,50 @@ func (m *WireMessage) Text() string {
 	if m == nil || len(m.Content) == 0 {
 		return ""
 	}
-	var plain string
-	if err := json.Unmarshal(m.Content, &plain); err == nil {
-		return plain
-	}
-	var blocks []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	if err := json.Unmarshal(m.Content, &blocks); err == nil {
-		out := ""
-		for _, b := range blocks {
-			if b.Type == "text" {
-				out += b.Text
+	switch firstJSONByte(m.Content) {
+	case '"':
+		var plain string
+		if err := json.Unmarshal(m.Content, &plain); err == nil {
+			return plain
+		}
+		return ""
+	case '[':
+		var blocks []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal(m.Content, &blocks); err != nil {
+			return ""
+		}
+		var total int
+		firstIdx := -1
+		count := 0
+		for i := range blocks {
+			if blocks[i].Type == "text" && blocks[i].Text != "" {
+				if firstIdx < 0 {
+					firstIdx = i
+				}
+				total += len(blocks[i].Text)
+				count++
 			}
 		}
-		return out
+		if count == 0 {
+			return ""
+		}
+		if count == 1 {
+			return blocks[firstIdx].Text
+		}
+		var b strings.Builder
+		b.Grow(total)
+		for i := firstIdx; i < len(blocks); i++ {
+			if blocks[i].Type == "text" {
+				b.WriteString(blocks[i].Text)
+			}
+		}
+		return b.String()
+	default:
+		return ""
 	}
-	return ""
 }
 
 // PromptAck is the payload of a successful prompt/steer/follow_up response.

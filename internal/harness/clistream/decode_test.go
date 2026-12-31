@@ -252,6 +252,58 @@ func TestClaudeSubagentTextIsNotTheAnswer(t *testing.T) {
 	}
 }
 
+func TestClaudeStreamEventFastPathAndTextBlocks(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		line string
+		want bool
+	}{
+		{"standard stream_event", `{"type":"stream_event","event":{"type":"content_block_delta","delta":{"text":"hi"}}}`, true},
+		{"reordered keys", `{"uuid":"u1","event":{"nested":"}"},"type":"stream_event"}`, true},
+		{"case folded type key", `{"TYPE":"stream_event","event":{}}`, true},
+		{"duplicate type overridden by result", `{"type":"stream_event","type":"result","is_error":false}`, false},
+		{"nested stream_event under assistant", `{"type":"assistant","raw":{"type":"stream_event"}}`, false},
+		{"escaped type key falls back", `{"\u0074ype":"stream_event"}`, false},
+		{"malformed json falls back", `{"type":"stream_event"`, false},
+		{"non-object json", `["stream_event"]`, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := isClaudeStreamEvent([]byte(tc.line)); got != tc.want {
+				t.Fatalf("isClaudeStreamEvent(%s) = %v, want %v", tc.line, got, tc.want)
+			}
+		})
+	}
+
+	// Verify decode handles fast-pathed stream_event, duplicate-key override,
+	// escaped key fallback, multi-block assistant text, and plain-text user frame.
+	frames := strings.Join([]string{
+		`{"type":"stream_event","event":{"type":"content_block_delta"}}`,
+		`{"\u0074ype":"stream_event"}`,
+		`{"type":"user","message":{"content":"plain text user message"}}`,
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"hello "},{"type":"text","text":"world"}]}}`,
+		`{"type":"stream_event","type":"result","is_error":false}`,
+	}, "\n")
+	ups := decodeAll(t, ProtocolClaude, []byte(frames))
+	if len(ups) != 5 {
+		t.Fatalf("decoded %d frames, want 5", len(ups))
+	}
+	var gotText string
+	for _, ev := range ups[3].events {
+		if m, ok := ev.(harness.MessageCompletedEvent); ok {
+			gotText = m.Text
+		}
+	}
+	if gotText != "hello world" {
+		t.Fatalf("multi-block assistant text = %q, want %q", gotText, "hello world")
+	}
+	if ups[4].result == nil || ups[4].result.err != nil {
+		t.Fatalf("duplicate-key result override = %+v, want clean result", ups[4].result)
+	}
+}
+
 // FuzzDecode feeds arbitrary lines to both dialects. Decoding must not panic,
 // and whatever it reports must keep the engine's invariants.
 func FuzzDecode(f *testing.F) {

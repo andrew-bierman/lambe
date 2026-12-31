@@ -28,24 +28,133 @@ type LimitMatch struct {
 // limitPhrases match provider error text. They are applied only to a failed
 // turn's error, never to what the agent wrote. Each names the provider side
 // of the limit so local failures ("disk quota exceeded") do not match.
+// keywords holds lowercase ASCII prefilter terms; at least one must appear in
+// the text before the regular expression runs.
 var limitPhrases = []struct {
+	keywords   []string
 	re         *regexp.Regexp
 	confidence float64
 }{
-	{regexp.MustCompile(`RESOURCE_EXHAUSTED|NON_RETRYABLE_QUOTA_EXCEEDED|rate_limit_error|rate_limit_exceeded|insufficient_quota|quota_exceeded`), 0.95},
-	{regexp.MustCompile(`(?i)\brate[ -]?limit`), 0.9},
-	{regexp.MustCompile(`(?i)\b(?:usage|session|weekly|daily|monthly|spend|fast) limit\b`), 0.9},
-	{regexp.MustCompile(`(?i)\b(?:hit|reached) your (?:\S+ ){0,3}limit\b`), 0.9},
-	{regexp.MustCompile(`(?i)\b(?:individual|third-party|model|current|daily|weekly|api) quota\b|\bquota limit\b|\bout of quota\b|\bexceeded (?:your )?(?:current )?quota\b`), 0.9},
-	{regexp.MustCompile(`(?i)\bcredits? balance is too low\b|\bout of (?:AI |usage )?credits\b|\bprepaid credits\b|\bspend cap\b`), 0.85},
-	{regexp.MustCompile(`(?i)(?:\bHTTP |\bstatus |\bcode |\berror |\()429\b|\btoo many requests\b`), 0.8},
-	{regexp.MustCompile(`(?i)\boverloaded(?:_error)?\b|\bmodel (?:is )?(?:at |out of )?capacity\b`), 0.6},
+	{
+		keywords:   []string{"exhausted", "limit", "quota"},
+		re:         regexp.MustCompile(`RESOURCE_EXHAUSTED|NON_RETRYABLE_QUOTA_EXCEEDED|rate_limit_error|rate_limit_exceeded|insufficient_quota|quota_exceeded`),
+		confidence: 0.95,
+	},
+	{
+		keywords:   []string{"limit"},
+		re:         regexp.MustCompile(`(?i)\brate[ -]?limit`),
+		confidence: 0.9,
+	},
+	{
+		keywords:   []string{"limit"},
+		re:         regexp.MustCompile(`(?i)\b(?:usage|session|weekly|daily|monthly|spend|fast) limit\b`),
+		confidence: 0.9,
+	},
+	{
+		keywords:   []string{"limit"},
+		re:         regexp.MustCompile(`(?i)\b(?:hit|reached) your (?:\S+ ){0,3}limit\b`),
+		confidence: 0.9,
+	},
+	{
+		keywords:   []string{"quota"},
+		re:         regexp.MustCompile(`(?i)\b(?:individual|third-party|model|current|daily|weekly|api) quota\b|\bquota limit\b|\bout of quota\b|\bexceeded (?:your )?(?:current )?quota\b`),
+		confidence: 0.9,
+	},
+	{
+		keywords:   []string{"credit", "spend"},
+		re:         regexp.MustCompile(`(?i)\bcredits? balance is too low\b|\bout of (?:AI |usage )?credits\b|\bprepaid credits\b|\bspend cap\b`),
+		confidence: 0.85,
+	},
+	{
+		keywords:   []string{"429", "too many requests"},
+		re:         regexp.MustCompile(`(?i)(?:\bHTTP |\bstatus |\bcode |\berror |\()429\b|\btoo many requests\b`),
+		confidence: 0.8,
+	},
+	{
+		keywords:   []string{"overloaded", "capacity"},
+		re:         regexp.MustCompile(`(?i)\boverloaded(?:_error)?\b|\bmodel (?:is )?(?:at |out of )?capacity\b`),
+		confidence: 0.6,
+	},
+}
+
+// ContainsFoldASCII reports whether s contains lowerSubstr (which must be
+// lowercase ASCII) using ASCII case-insensitive comparison without allocating.
+func ContainsFoldASCII(s, lowerSubstr string) bool {
+	n := len(lowerSubstr)
+	if n == 0 {
+		return true
+	}
+	if len(s) < n {
+		return false
+	}
+	firstLower := lowerSubstr[0]
+	firstUpper := firstLower
+	if firstLower >= 'a' && firstLower <= 'z' {
+		firstUpper = firstLower - ('a' - 'A')
+	}
+	limit := len(s) - n
+	for i := 0; i <= limit; i++ {
+		c := s[i]
+		if c != firstLower && c != firstUpper {
+			continue
+		}
+		matched := true
+		for j := 1; j < n; j++ {
+			sc := s[i+j]
+			if sc >= 'A' && sc <= 'Z' {
+				sc += 'a' - 'A'
+			}
+			if sc != lowerSubstr[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+func containsAnyFoldASCII(s string, keywords []string) bool {
+	// Case-insensitive regexes also fold Unicode runes, so the ASCII keyword
+	// fast path is only exact for ASCII text.
+	if !isASCII(s) {
+		return true
+	}
+	for _, kw := range keywords {
+		if ContainsFoldASCII(s, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasASCIIDigit(s string) bool {
+	for i := range len(s) {
+		if s[i] >= '0' && s[i] <= '9' {
+			return true
+		}
+	}
+	return false
 }
 
 // ClassifyLimitText recognizes a provider limit in a failed turn's error text.
 func ClassifyLimitText(text string, now time.Time) *LimitMatch {
+	if text == "" {
+		return nil
+	}
 	for _, p := range limitPhrases {
-		if p.re.MatchString(text) {
+		if containsAnyFoldASCII(text, p.keywords) && p.re.MatchString(text) {
 			return &LimitMatch{
 				Confidence: p.confidence,
 				WakeAt:     ParseLimitReset(text, now),
@@ -68,9 +177,14 @@ var (
 
 // ParseLimitReset extracts an absolute or relative reset time from error text, or zero.
 func ParseLimitReset(text string, now time.Time) time.Time {
-	if m := resetUnix.FindStringSubmatch(text); m != nil {
-		if sec, err := strconv.ParseInt(m[1], 10, 64); err == nil {
-			return FutureLimitReset(time.Unix(sec, 0), now)
+	if !hasASCIIDigit(text) {
+		return time.Time{}
+	}
+	if strings.IndexByte(text, '|') >= 0 {
+		if m := resetUnix.FindStringSubmatch(text); m != nil {
+			if sec, err := strconv.ParseInt(m[1], 10, 64); err == nil {
+				return FutureLimitReset(time.Unix(sec, 0), now)
+			}
 		}
 	}
 	if m := resetDelay.FindStringSubmatchIndex(text); m != nil && !delayIsClock.MatchString(text[m[1]:]) {
@@ -84,9 +198,11 @@ func ParseLimitReset(text string, now time.Time) time.Time {
 		}
 		return FutureLimitReset(now.Add(total), now)
 	}
-	if stamp := resetStamp.FindString(text); stamp != "" {
-		if at, err := time.Parse(time.RFC3339Nano, stamp); err == nil {
-			return FutureLimitReset(at, now)
+	if strings.IndexByte(text, 'T') >= 0 {
+		if stamp := resetStamp.FindString(text); stamp != "" {
+			if at, err := time.Parse(time.RFC3339Nano, stamp); err == nil {
+				return FutureLimitReset(at, now)
+			}
 		}
 	}
 	return time.Time{}

@@ -24,8 +24,16 @@ func TestClassifyLimitText(t *testing.T) {
 		{"http 429 too many requests", "HTTP 429 Too Many Requests; retry-after: 2m", true, now.Add(2 * time.Minute)},
 		{"google resource exhausted", "RESOURCE_EXHAUSTED: daily quota reached", true, time.Time{}},
 		{"timestamp reset", "usage limit reached, resets at 2026-06-01T13:00:00Z", true, now.Add(time.Hour)},
+		{"hit your limit", "You've reached your weekly usage limit", true, time.Time{}},
+		{"spend cap", "Monthly SPEND CAP exceeded", true, time.Time{}},
+		{"prepaid credits", "Out of AI credits; add prepaid credits", true, time.Time{}},
+		{"overloaded error", "API returned overloaded_error", true, time.Time{}},
+		{"model capacity", "Model is at capacity; try again in 1h 15m", true, now.Add(75 * time.Minute)},
+		{"unix pipe reset", "Usage limit reached|1780318800", true, time.Date(2026, 6, 1, 13, 0, 0, 0, time.UTC)},
+		{"unicode fold request limit", "too many reque\u017fts", true, time.Time{}},
 		{"local disk quota ignored", "write /workspace/out: disk quota exceeded", false, time.Time{}},
 		{"normal error ignored", "command exited with status 1", false, time.Time{}},
+		{"empty text ignored", "", false, time.Time{}},
 	}
 
 	for _, tt := range tests {

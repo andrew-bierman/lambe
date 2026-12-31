@@ -262,6 +262,8 @@ func (g *gatedReader) Read(p []byte) (int, error) {
 // maxMessageBytes bounds one inbound message, as the SDK does.
 const maxMessageBytes = 10 << 20
 
+var sessionUpdateMethodBytes = []byte(acpsdk.ClientMethodSessionUpdate)
+
 // updateReader handles session/update notifications itself and passes every
 // other message on to the SDK. The SDK queues notifications and drops the
 // connection when 1024 are waiting, which a burst of message chunks or a
@@ -272,6 +274,7 @@ type updateReader struct {
 	lines *bufio.Scanner
 	sink  inbound
 	log   *slog.Logger
+	buf   []byte // reusable scratch backing rest for lines larger than p
 	rest  []byte // the part of the current message not yet passed on
 }
 
@@ -294,19 +297,28 @@ func (u *updateReader) Read(p []byte) (int, error) {
 			return 0, io.EOF
 		}
 		if line := u.lines.Bytes(); !u.handle(line) {
-			u.rest = append(append(u.rest, line...), '\n')
+			if len(line)+1 <= len(p) {
+				n := copy(p, line)
+				p[n] = '\n'
+				return n + 1, nil
+			}
+			u.buf = append(append(u.buf[:0], line...), '\n')
+			u.rest = u.buf
 		}
 	}
 	n := copy(p, u.rest)
 	if u.rest = u.rest[n:]; len(u.rest) == 0 {
 		u.rest = nil
+		if cap(u.buf) > 64<<10 {
+			u.buf = nil
+		}
 	}
 	return n, nil
 }
 
 // handle delivers line to the sink if it is a session/update notification.
 func (u *updateReader) handle(line []byte) bool {
-	if !bytes.Contains(line, []byte(acpsdk.ClientMethodSessionUpdate)) {
+	if !bytes.Contains(line, sessionUpdateMethodBytes) {
 		return false
 	}
 	var msg struct {
@@ -393,24 +405,24 @@ func (c *clientCallbacks) WaitForTerminalExit(context.Context, acpsdk.WaitForTer
 // and otherwise answers cancelled. The denial is surfaced to the driver so
 // the supervisor can see why the agent's tool call will not proceed.
 func (c *clientCallbacks) RequestPermission(_ context.Context, params acpsdk.RequestPermissionRequest) (acpsdk.RequestPermissionResponse, error) {
-	outcome := acpsdk.RequestPermissionOutcome{Cancelled: &acpsdk.RequestPermissionOutcomeCancelled{}}
 	// Prefer reject-always wherever it appears: an agent that offers both
 	// reject kinds should not fall back to reject-once just because it listed
 	// that option first.
-	for _, kind := range []acpsdk.PermissionOptionKind{
-		acpsdk.PermissionOptionKindRejectAlways,
-		acpsdk.PermissionOptionKindRejectOnce,
-	} {
-		for _, opt := range params.Options {
-			if opt.Kind == kind {
-				outcome = acpsdk.RequestPermissionOutcome{
-					Selected: &acpsdk.RequestPermissionOutcomeSelected{OptionId: opt.OptionId},
-				}
-				break
-			}
-		}
-		if outcome.Selected != nil {
+	var chosen acpsdk.PermissionOptionId
+	var haveChosen bool
+	for _, opt := range params.Options {
+		if opt.Kind == acpsdk.PermissionOptionKindRejectAlways {
+			chosen, haveChosen = opt.OptionId, true
 			break
+		}
+		if opt.Kind == acpsdk.PermissionOptionKindRejectOnce && !haveChosen {
+			chosen, haveChosen = opt.OptionId, true
+		}
+	}
+	outcome := acpsdk.RequestPermissionOutcome{Cancelled: &acpsdk.RequestPermissionOutcomeCancelled{}}
+	if haveChosen {
+		outcome = acpsdk.RequestPermissionOutcome{
+			Selected: &acpsdk.RequestPermissionOutcomeSelected{OptionId: chosen},
 		}
 	}
 	toolTitle, _ := params.ToolCall.Title.Value()

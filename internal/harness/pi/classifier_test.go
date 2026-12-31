@@ -46,6 +46,11 @@ func TestLimitClassifierTable(t *testing.T) {
 			wantSuspect:  true,
 		},
 		{
+			name:         "unicode fold usage limit matches",
+			observations: []string{"u\u017fage limit", "u\u017fage limit"},
+			wantSuspect:  true,
+		},
+		{
 			name:         "unrelated errors never match",
 			observations: []string{"boom", "boom again"},
 			wantSuspect:  false,
