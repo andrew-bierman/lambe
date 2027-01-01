@@ -189,33 +189,6 @@ func recordStatuses() []Status {
 	return []Status{StatusOpen, StatusInProgress, StatusBlocked}
 }
 
-// StatusCounts implements StatusCounter by listing every record, including
-// closed ones, and counting the status each one reports.
-func (b *Beads) StatusCounts(ctx context.Context) (map[string]int, error) {
-	res, err := b.t.List(ctx, DispatchQuery{
-		IncludeClosed: true,
-		Unlimited:     true,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("count statuses: %w", err)
-	}
-	issues, err := decodeIssues(res)
-	if err != nil {
-		return nil, err
-	}
-	counts := make(map[string]int)
-	for _, issue := range issues {
-		name := issue.State.String()
-		if name == "" {
-			name = issue.Status.String()
-		}
-		if name != "" {
-			counts[name]++
-		}
-	}
-	return counts, nil
-}
-
 // ListByMetadata implements Tracker: one query returns every non-terminal
 // record carrying key=value, uncapped by the backend's default row limit.
 func (b *Beads) ListByMetadata(ctx context.Context, key, value string) ([]Issue, error) {

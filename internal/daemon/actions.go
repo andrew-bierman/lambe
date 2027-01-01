@@ -144,10 +144,6 @@ func (d *Daemon) apply(ctx context.Context, req httpstate.ActionRequest, key, re
 		if saved.Action != req.Action || saved.Issue != req.Issue || saved.Workflow != req.Workflow {
 			return empty, httpstate.NewActionError(httpstate.CodeIdempotencyConflict, "this key was used for a different action")
 		}
-		if saved.Done {
-			saved.Response.Replayed = true
-			return saved.Response, nil
-		}
 		if len(d.config().Trackers) == 0 || d.config().Trackers[0].Path != saved.Tracker {
 			return empty, httpstate.NewActionError(httpstate.CodeIdempotencyConflict, "this key belongs to another task store")
 		}

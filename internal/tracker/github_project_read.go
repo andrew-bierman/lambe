@@ -311,8 +311,14 @@ func (p *GitHubProject) Init(ctx context.Context) error {
 	return err
 }
 
+// ghNoStatusName is the label GitHub Projects displays for an item with no
+// value in the status field.
+const ghNoStatusName = "No Status"
+
 // StatusCounts implements StatusCounter: every item on the board is counted
-// under its displayed status name, including closed and done items.
+// under its displayed status name, including closed and done items. Items
+// without a status are counted as "No Status", and Lambe's own attempt
+// records are skipped.
 func (p *GitHubProject) StatusCounts(ctx context.Context) (map[string]int, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -327,11 +333,9 @@ func (p *GitHubProject) StatusCounts(ctx context.Context) (map[string]int, error
 		}
 		name := strings.TrimSpace(item.StatusName)
 		if name == "" {
-			name = p.cfg.StatusTodo
+			name = ghNoStatusName
 		}
-		if name != "" {
-			counts[name]++
-		}
+		counts[name]++
 	}
 	return counts, nil
 }

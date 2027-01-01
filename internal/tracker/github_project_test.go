@@ -1070,3 +1070,32 @@ func TestGitHubProjectExposesStatusOptions(t *testing.T) {
 		t.Fatalf("StatusOptions = %q", got)
 	}
 }
+
+// TestGitHubProjectStatusCounts pins the board size breakdown: status-less
+// items are counted under GitHub's "No Status" label rather than the
+// configured todo name, closed items are included, and attempt records are
+// skipped.
+func TestGitHubProjectStatusCounts(t *testing.T) {
+	t.Parallel()
+	statePath := fakeGHStateFile(t, fakeGHState{Items: []fakeGHItem{
+		{Repo: fakeLambeRepo, Number: 206, Title: "Todo task", Status: "Todo"},
+		{Repo: fakeLambeRepo, Number: 207, Title: "In progress task", Status: "In progress"},
+		{Repo: fakeLambeRepo, Number: 208, Title: "Closed without status", State: "CLOSED"},
+		{Repo: fakeLambeRepo, Number: 209, Title: "Open without status", State: "OPEN"},
+		{Repo: fakeLambeRepo, Number: 210, Title: "Attempt record", Labels: []string{"lambe-attempt"}, Status: "Blocked"},
+	}})
+	p := newFakeGitHubProject(t, writeFakeGHWrapper(t, statePath), "lambe@test")
+	got, err := p.StatusCounts(t.Context())
+	if err != nil {
+		t.Fatalf("StatusCounts: %v", err)
+	}
+	want := map[string]int{"Todo": 1, "In progress": 1, "No Status": 2}
+	if len(got) != len(want) {
+		t.Fatalf("StatusCounts = %+v, want %+v", got, want)
+	}
+	for name, n := range want {
+		if got[name] != n {
+			t.Errorf("StatusCounts[%q] = %d, want %d (all: %+v)", name, got[name], n, got)
+		}
+	}
+}
