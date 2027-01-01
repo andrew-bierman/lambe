@@ -170,13 +170,16 @@ func TestInitNonInteractive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("starter formula not written: %v", err)
 	}
-	for _, want := range []string{"formula = \"keep-tests-green\"", "[[steps]]", "[trigger]"} {
+	for _, want := range []string{"formula = \"keep-tests-green\"", "[[steps]]", "[trigger]", "type = \"shell\"", "command ="} {
 		if !strings.Contains(string(formulaBody), want) {
 			t.Errorf("formula template should contain %q", want)
 		}
 	}
 	if !strings.Contains(out.String(), "lambe run") || !strings.Contains(out.String(), "lambe status") {
 		t.Errorf("init should print next steps, got:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "type = \"shell\"") || !strings.Contains(out.String(), "command =") {
+		t.Errorf("init next steps should show a complete gate example, got:\n%s", out.String())
 	}
 
 	// The written config must load and resolve the workflow to the tracker.
