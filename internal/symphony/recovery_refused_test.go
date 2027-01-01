@@ -62,12 +62,17 @@ func (p *parkingTracker) Release(ctx context.Context, id string) error {
 
 var _ tracker.Parker = (*parkingTracker)(nil)
 
+// wrappedTracker hides Park the way the daemon's filtering wrapper does.
+type wrappedTracker struct{ tracker.Tracker }
+
+func (w wrappedTracker) Unwrap() tracker.Tracker { return w.Tracker }
+
 func TestRefusedTurnParksInsteadOfRetrying(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, "work {{ issue }}")
 	runner := &refusedRunner{fakeRunner: newFakeRunner()}
 	parker := &parkingTracker{fakeTracker: f.tr}
-	f.loop.Runner, f.loop.Tracker = runner, parker
+	f.loop.Runner, f.loop.Tracker = runner, wrappedTracker{parker}
 	for range 3 {
 		if err := f.loop.Tick(t.Context()); err != nil {
 			t.Fatal(err)
