@@ -315,9 +315,10 @@ func (p *GitHubProject) Init(ctx context.Context) error {
 // value in the status field.
 const ghNoStatusName = "No Status"
 
-// StatusCounts implements StatusCounter: every item on the board is counted
-// under its displayed status name, including closed and done items. Items
-// without a status are counted as "No Status", and Lambe's own attempt
+// StatusCounts implements StatusCounter: every issue and pull request on the
+// board is counted under its displayed status name, including closed and done
+// items. Draft items are not returned by the project read and are excluded.
+// Items without a status are counted as "No Status", and Lambe's own attempt
 // records are skipped.
 func (p *GitHubProject) StatusCounts(ctx context.Context) (map[string]int, error) {
 	p.mu.Lock()

@@ -135,7 +135,8 @@ type QueueBlocker struct {
 type Queue struct {
 	AsOf time.Time
 	Rows []QueueRow
-	// StatusCounts counts every board item by status name, when known.
+	// StatusCounts counts board issues and pull requests by status name, when
+	// known.
 	StatusCounts map[string]int
 }
 

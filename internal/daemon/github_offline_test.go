@@ -207,6 +207,32 @@ func TestGitHubProjectStatusAndBuildReportSingleBoardRead(t *testing.T) {
 	}
 }
 
+func TestGitHubProjectReadQueueSingleBoardRead(t *testing.T) {
+	dir := writeOfflineFakeGH(t)
+	logPath := filepath.Join(dir, "gh-calls.log")
+	t.Setenv("HOME", t.TempDir())
+	repoDir := t.TempDir()
+	cfg := &config.Config{
+		Trackers: []config.Tracker{{
+			Name: "hq", Type: "github-project", Path: repoDir,
+			Owner: "andrew-bierman", ProjectNumber: 5, Repo: "andrew-bierman/lambe",
+			StatusField: "Status", StatusTodo: "Todo", StatusInProgress: "In progress",
+			StatusInReview: "In review", StatusNeedsHuman: "Needs Human", StatusDone: "Done",
+		}},
+	}
+
+	queue, err := daemon.ReadQueue(context.Background(), cfg, "lambe@host")
+	if err != nil {
+		t.Fatalf("daemon.ReadQueue: %v", err)
+	}
+	if queue.StatusCounts["In progress"] != 1 || queue.StatusCounts["Todo"] != 1 {
+		t.Fatalf("ReadQueue status counts = %+v, want In progress=1 Todo=1", queue.StatusCounts)
+	}
+	if got := countLogLines(t, logPath, "project item-list"); got != 1 {
+		t.Fatalf("ReadQueue item-list board reads = %d, want 1 shared read", got)
+	}
+}
+
 type noopGate struct{}
 
 func (noopGate) Evaluate(context.Context, symphony.GateRequest) (symphony.GateOutcome, error) {

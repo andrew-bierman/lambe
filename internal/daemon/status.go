@@ -83,8 +83,8 @@ type Report struct {
 	// label lanes, read in the same grouped pass as every other section so
 	// the report, the queue route, and the TUI share one canonical result.
 	Queue []tracker.ReadinessRow
-	// StatusCounts counts every board item by status name when the tracker
-	// can count statuses, and is nil otherwise.
+	// StatusCounts counts board issues and pull requests by status name when
+	// the tracker can count statuses, and is nil otherwise.
 	StatusCounts map[string]int
 	// Orphaned lists recovered claims with no continuation state that the
 	// daemon keeps (or kept) heartbeating; see `lambe claims`.

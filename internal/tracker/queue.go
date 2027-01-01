@@ -178,7 +178,7 @@ func laneVerdict(issueLabels, every, anyLabels []string, anySet map[string]struc
 	return true, false, ""
 }
 
-// StatusCounter reports how many board items carry each status name. A
+// StatusCounter reports how many trackable issues carry each status name. A
 // tracker that cannot count cheaply leaves the interface unimplemented and
 // callers serve the queue without counts.
 type StatusCounter interface {

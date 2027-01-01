@@ -405,7 +405,7 @@ Readiness rows for every configured label. Fixture:
 | `daemon` | object | always | `DaemonDTO`. |
 | `as_of` | string | optional | When the readiness projection was read from the tracker; absent before the first read. Rows are served from that cached read, never re-read per request. |
 | `rows` | list | always, `[]` when empty | Ready rows first; blocked rows carry reason and blockers. |
-| `status_counts` | object | omitted when unknown | Count of every board item by displayed status name, including done and closed items. Items with no status are counted as `No Status`; Lambe attempt records are excluded. |
+| `status_counts` | object | omitted when unknown | Count of issues and pull requests on the board by displayed status name, including done and closed items. Draft items and Lambe attempt records are excluded; items with no status are counted as `No Status`. |
 
 `QueueRowDTO`:
 

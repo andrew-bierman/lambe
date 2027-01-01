@@ -276,8 +276,9 @@ type QueueResponse struct {
 	// Rows are the readiness rows for the configured labels, ready rows
 	// first. Empty (not null) when nothing is ready or blocked.
 	Rows []QueueRowDTO `json:"rows"`
-	// StatusCounts counts every board item by displayed status name, when
-	// the tracker can count cheaply. Omitted when unknown.
+	// StatusCounts counts the issues and pull requests on the board by
+	// displayed status name, when the tracker can count cheaply. Draft items
+	// are excluded; status-less items count as No Status. Omitted when unknown.
 	StatusCounts map[string]int `json:"status_counts,omitempty"`
 }
 
