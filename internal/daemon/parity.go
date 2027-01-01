@@ -193,6 +193,11 @@ func ReadQueue(ctx context.Context, cfg *config.Config, actor string) (httpstate
 		return httpstate.Queue{}, err
 	}
 	queue := httpstate.Queue{AsOf: time.Now(), Rows: make([]httpstate.QueueRow, 0, len(rows))}
+	if counter, ok := local.(tracker.StatusCounter); ok {
+		if counts, err := counter.StatusCounts(ctx); err == nil {
+			queue.StatusCounts = counts
+		}
+	}
 	for _, row := range rows {
 		qr := httpstate.QueueRow{
 			ID:      row.ID,

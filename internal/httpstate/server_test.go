@@ -346,7 +346,8 @@ func TestSnapshotFieldNamesExtendAdditively(t *testing.T) {
 // and POST is refused with the typed envelope.
 func TestQueueRoute(t *testing.T) {
 	src := &fakeSource{queue: Queue{
-		AsOf: time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC),
+		AsOf:         time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC),
+		StatusCounts: map[string]int{"Todo": 4, "Done": 9},
 		Rows: []QueueRow{
 			{ID: "Q-1", Title: "ready task", Reason: "no blockers"},
 			{
@@ -369,6 +370,9 @@ func TestQueueRoute(t *testing.T) {
 	}
 	if len(got.Rows) != 2 {
 		t.Fatalf("rows = %+v", got.Rows)
+	}
+	if got.StatusCounts["Todo"] != 4 || got.StatusCounts["Done"] != 9 {
+		t.Errorf("status_counts = %+v, want Todo=4 Done=9", got.StatusCounts)
 	}
 	if got.Rows[0].ID != "Q-1" || got.Rows[0].Title != "ready task" || got.Rows[0].Blocked {
 		t.Errorf("ready row = %+v", got.Rows[0])

@@ -55,6 +55,7 @@ func seedReportTracker(t *testing.T, nIssues int) (*fakeTracker, time.Time) {
 type readinessCountingTracker struct {
 	tracker.Tracker
 	rows           []tracker.ReadinessRow
+	counts         map[string]int
 	readinessErr   error
 	mu             sync.Mutex
 	readinessCalls int
@@ -69,6 +70,10 @@ func (t *readinessCountingTracker) Readiness(context.Context, []string, []string
 		return nil, t.readinessErr
 	}
 	return t.rows, nil
+}
+
+func (t *readinessCountingTracker) StatusCounts(context.Context) (map[string]int, error) {
+	return t.counts, nil
 }
 
 func (t *readinessCountingTracker) Dispatchable(ctx context.Context, q tracker.DispatchQuery) ([]tracker.Issue, error) {
@@ -157,6 +162,7 @@ func TestBuildReportQueueReadsTrackerOnce(t *testing.T) {
 			{ID: "ambiguous", Title: "tagged twice"},
 			{ID: "stray", Title: "outside every lane"},
 		},
+		counts: map[string]int{"Todo": 3, "In progress": 1},
 	}
 	// The label records the post-filter verifies against; the readiness
 	// rows above deliberately include issues the filters should have
@@ -191,6 +197,9 @@ func TestBuildReportQueueReadsTrackerOnce(t *testing.T) {
 	}
 	if _, ok := byID["stray"]; ok {
 		t.Errorf("row outside every configured lane served")
+	}
+	if rep.StatusCounts["Todo"] != 3 || rep.StatusCounts["In progress"] != 1 {
+		t.Errorf("status counts = %+v, want Todo=3 and In progress=1", rep.StatusCounts)
 	}
 }
 

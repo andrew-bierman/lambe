@@ -129,6 +129,7 @@ func canonicalQueue() QueueResponse {
 		SchemaVersion: SchemaVersion,
 		Daemon:        canonicalDaemon(),
 		AsOf:          "2026-11-19T12:00:00Z",
+		StatusCounts:  map[string]int{"Todo": 2, "In progress": 1, "Done": 7},
 		Rows: []QueueRowDTO{
 			{ID: "Q-1", Title: "ready task", Reason: "all blockers closed"},
 			{

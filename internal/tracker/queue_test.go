@@ -284,3 +284,25 @@ func TestQueueReadinessPostFiltersAgainstBdTracker(t *testing.T) {
 		}
 	}
 }
+
+// TestBeadsStatusCountsReadsEveryRecord pins the count query: it must not
+// filter by status (bd rejects custom statuses like needs-human until they
+// are registered) and must include closed records.
+func TestBeadsStatusCountsReadsEveryRecord(t *testing.T) {
+	t.Parallel()
+	ft := &fakeTransport{}
+	got, err := NewBeads(ft, "lambe@test").StatusCounts(context.Background())
+	if err != nil {
+		t.Fatalf("StatusCounts: %v", err)
+	}
+	if got["open"] != 1 {
+		t.Fatalf("counts = %+v, want open=1", got)
+	}
+	if len(ft.lists) != 1 {
+		t.Fatalf("list calls = %d, want 1", len(ft.lists))
+	}
+	q := ft.lists[0]
+	if len(q.Statuses) != 0 || !q.IncludeClosed || !q.Unlimited {
+		t.Fatalf("count query = %+v, want no status filter, closed included, unlimited", q)
+	}
+}

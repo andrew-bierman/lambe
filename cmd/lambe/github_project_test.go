@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/andrew-bierman/lambe/internal/config"
+	"github.com/andrew-bierman/lambe/internal/httpstate"
 )
 
 // writeCLIFakeGH installs a fake gh that fails GraphQL and serves a fixed
@@ -121,6 +122,19 @@ func TestGitHubProjectCLIWorksWithoutBeads(t *testing.T) {
 	code, out, errs := run(t, "status", "--config", cfgPath)
 	if code != 0 || !strings.Contains(out, "andrew-bierman/lambe#206") {
 		t.Fatalf("status code=%d stderr=%q stdout:\n%s", code, errs, out)
+	}
+
+	// queue --json carries per-status counts from the tracker read.
+	code, out, errs = run(t, "queue", "--json", "--config", cfgPath)
+	if code != 0 {
+		t.Fatalf("queue code=%d stderr=%q stdout:\n%s", code, errs, out)
+	}
+	var queueResp httpstate.QueueResponse
+	if err := json.Unmarshal([]byte(out), &queueResp); err != nil {
+		t.Fatalf("decode queue: %v\n%s", err, out)
+	}
+	if queueResp.StatusCounts["In progress"] != 1 {
+		t.Fatalf("queue status_counts = %+v, want In progress=1", queueResp.StatusCounts)
 	}
 
 	// Claims and doctor resolve through OpenTracker/init without Dolt or Beads.

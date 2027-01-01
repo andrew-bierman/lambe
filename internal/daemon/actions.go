@@ -30,16 +30,18 @@ const (
 )
 
 type auditLine struct {
-	Time        string `json:"time"`
-	Action      string `json:"action"`
-	Issue       string `json:"issue"`
-	Workflow    string `json:"workflow,omitempty"`
-	Via         string `json:"via,omitempty"`
-	Receipt     string `json:"receipt"`
-	Phase       string `json:"phase"`
-	StateBefore string `json:"state_before,omitempty"`
-	StateAfter  string `json:"state_after,omitempty"`
-	Error       string `json:"error,omitempty"`
+	Time           string `json:"time"`
+	Action         string `json:"action"`
+	Issue          string `json:"issue"`
+	Workflow       string `json:"workflow,omitempty"`
+	Via            string `json:"via,omitempty"`
+	Receipt        string `json:"receipt"`
+	IdempotencyKey string `json:"idempotency_key,omitempty"`
+	StopReason     string `json:"stop_reason,omitempty"`
+	Phase          string `json:"phase"`
+	StateBefore    string `json:"state_before,omitempty"`
+	StateAfter     string `json:"state_after,omitempty"`
+	Error          string `json:"error,omitempty"`
 }
 
 // actionReceipt is reserved before the tracker write and completed after it.
@@ -85,7 +87,28 @@ func (d *Daemon) act(ctx context.Context, req httpstate.ActionRequest, key strin
 	defer cancel()
 
 	receiptID, path := d.receipt("action", key)
-	line := auditLine{Action: req.Action, Issue: req.Issue, Workflow: req.Workflow, Via: req.Via, Receipt: receiptID, Phase: auditAttempt}
+	// A completed receipt is a replay: return the original result without
+	// writing a second audit pair or touching the tracker.
+	var saved actionReceipt
+	if found, err := readReceipt(path, &saved); err != nil {
+		return empty, unknownOutcome("read the action receipt", err)
+	} else if found && saved.Done && saved.Action == req.Action && saved.Issue == req.Issue && saved.Workflow == req.Workflow {
+		saved.Response.Replayed = true
+		d.log.Info("operator action applied", "action", req.Action, "issue", req.Issue, "receipt", receiptID, "replayed", true)
+		d.scheduleDispatch()
+		return saved.Response, nil
+	}
+	stopReason := ""
+	if req.Action == httpstate.ActionStop {
+		stopReason = req.Reason
+		if stopReason == "" {
+			stopReason = defaultStopReason
+		}
+	}
+	line := auditLine{
+		Action: req.Action, Issue: req.Issue, Workflow: req.Workflow, Via: req.Via,
+		Receipt: receiptID, IdempotencyKey: key, StopReason: stopReason, Phase: auditAttempt,
+	}
 	if err := d.audit(line); err != nil {
 		d.log.Error("action blocked: audit log is not writable", "error", err)
 		return empty, httpstate.NewActionError(httpstate.CodeDaemonUnavailable, "the audit log is not writable; nothing was written")
@@ -348,7 +371,11 @@ func (d *Daemon) stoppable(issue tracker.Issue) error {
 		if len(lanes) > 0 && !slices.ContainsFunc(lanes, func(lane string) bool {
 			return slices.ContainsFunc(issue.Labels, func(label string) bool { return strings.EqualFold(label, lane) })
 		}) {
-			return httpstate.NewActionError(httpstate.CodeNotStoppable, "the issue has no lambe workflow label")
+			quoted := make([]string, len(lanes))
+			for i, lane := range lanes {
+				quoted[i] = fmt.Sprintf("%q", lane)
+			}
+			return httpstate.NewActionError(httpstate.CodeNotStoppable, "the issue has no lambe workflow label; add one of "+strings.Join(quoted, ", ")+" to stop it")
 		}
 	default:
 		return httpstate.NewActionError(httpstate.CodeNotStoppable, "nothing to stop: the issue is "+issue.Status.String())

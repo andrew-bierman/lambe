@@ -199,6 +199,9 @@ func TestGitHubProjectStatusAndBuildReportSingleBoardRead(t *testing.T) {
 	if len(rep.Active) != 1 || len(rep.Queue) != 1 {
 		t.Fatalf("BuildReport active=%d queue=%d, want 1/1", len(rep.Active), len(rep.Queue))
 	}
+	if rep.StatusCounts["In progress"] != 1 || rep.StatusCounts["Todo"] != 1 {
+		t.Fatalf("BuildReport status counts = %+v, want In progress=1 Todo=1", rep.StatusCounts)
+	}
 	if got := countLogLines(t, logPath, "project item-list"); got != 2 {
 		t.Fatalf("cumulative item-list board reads after Status+BuildReport = %d, want 2 (1 each)", got)
 	}

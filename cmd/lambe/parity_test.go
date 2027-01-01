@@ -151,7 +151,8 @@ func TestParityCLIJSONAgainstLiveStateAPI(t *testing.T) {
 			TickAt: time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC),
 		},
 		queue: httpstate.Queue{
-			Rows: []httpstate.QueueRow{{ID: "Q-1", Title: "ready task"}},
+			Rows:         []httpstate.QueueRow{{ID: "Q-1", Title: "ready task"}},
+			StatusCounts: map[string]int{"Todo": 2, "Done": 1},
 		},
 		history: httpstate.History{
 			Runs: []httpstate.HistoryRun{{Issue: "H-1", Phase: "stopped: gate green", Attempt: 1}},
@@ -215,7 +216,7 @@ func TestParityCLIJSONAgainstLiveStateAPI(t *testing.T) {
 
 	var queue httpstate.QueueResponse
 	execJSON(&queue, "queue", "--json")
-	if len(queue.Rows) != 1 || queue.Rows[0].ID != "Q-1" {
+	if len(queue.Rows) != 1 || queue.Rows[0].ID != "Q-1" || queue.StatusCounts["Todo"] != 2 {
 		t.Fatalf("queue --json = %+v", queue)
 	}
 

@@ -283,6 +283,7 @@ func (a *StateSourceAdapter) Queue() httpstate.Queue {
 	}
 	rep, at := a.reports.Load()
 	queue.AsOf = at
+	queue.StatusCounts = rep.StatusCounts
 	for _, row := range rep.Queue {
 		qr := httpstate.QueueRow{
 			ID:      row.ID,

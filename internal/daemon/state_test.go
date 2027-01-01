@@ -170,7 +170,7 @@ func TestStateSourceIssue(t *testing.T) {
 func TestStateSourceQueueServesCanonicalReadiness(t *testing.T) {
 	t.Parallel()
 	cache := &ReportCache{}
-	cache.Store(Report{Queue: []tracker.ReadinessRow{
+	cache.Store(Report{StatusCounts: map[string]int{"Todo": 5}, Queue: []tracker.ReadinessRow{
 		{ID: "ready-1", Title: "first ready", Reason: "no blockers"},
 		{
 			ID: "blocked-1", Title: "blocked", Reason: "waiting on api", Blocked: true,
@@ -185,6 +185,9 @@ func TestStateSourceQueueServesCanonicalReadiness(t *testing.T) {
 		queue := src.Queue()
 		if len(queue.Rows) != 2 {
 			t.Fatalf("queue rows = %+v, want two", queue.Rows)
+		}
+		if queue.StatusCounts["Todo"] != 5 {
+			t.Errorf("status counts = %+v, want Todo=5", queue.StatusCounts)
 		}
 		if queue.Rows[0].ID != "ready-1" || queue.Rows[0].Blocked {
 			t.Errorf("ready row = %+v", queue.Rows[0])

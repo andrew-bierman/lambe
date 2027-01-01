@@ -405,6 +405,7 @@ Readiness rows for every configured label. Fixture:
 | `daemon` | object | always | `DaemonDTO`. |
 | `as_of` | string | optional | When the readiness projection was read from the tracker; absent before the first read. Rows are served from that cached read, never re-read per request. |
 | `rows` | list | always, `[]` when empty | Ready rows first; blocked rows carry reason and blockers. |
+| `status_counts` | object | omitted when unknown | Count of every board item by displayed status name, including done and closed items. |
 
 `QueueRowDTO`:
 
@@ -553,8 +554,11 @@ or `unknown`; `unknown_workflow` adds `workflows`.
 Authentication failures keep the `ErrorResponse` envelope every route uses.
 
 Every applied or refused apply is appended to `<state-dir>/actions.jsonl`
-(mode 0600) as an `attempt` line followed by `ok`, `error` or `unknown`. If the
-attempt line cannot be written, the action is not performed.
+(mode 0600) as an `attempt` line followed by `ok`, `error` or `unknown`. Each
+line carries the action, issue, receipt id, idempotency key and, for `stop`,
+the recorded stop reason; `via` is copied when supplied. A replay of a
+completed key returns the saved result without appending another line pair. If
+the attempt line cannot be written, the action is not performed.
 
 `retry` and `stop` need a Beads or GitHub Project task store. Command stores,
 multiplexed daemons and `--symphony` answer `unsupported`.

@@ -311,6 +311,31 @@ func (p *GitHubProject) Init(ctx context.Context) error {
 	return err
 }
 
+// StatusCounts implements StatusCounter: every item on the board is counted
+// under its displayed status name, including closed and done items.
+func (p *GitHubProject) StatusCounts(ctx context.Context) (map[string]int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	items, err := p.readItemsPolledLocked(ctx)
+	if err != nil {
+		return nil, err
+	}
+	counts := make(map[string]int)
+	for _, item := range items {
+		if hasFold(item.Labels, ghLabelAttempt) {
+			continue
+		}
+		name := strings.TrimSpace(item.StatusName)
+		if name == "" {
+			name = p.cfg.StatusTodo
+		}
+		if name != "" {
+			counts[name]++
+		}
+	}
+	return counts, nil
+}
+
 // Dispatchable reads the dispatch front from the GitHub Project board.
 func (p *GitHubProject) Dispatchable(ctx context.Context, q DispatchQuery) ([]Issue, error) {
 	if q.Empty() {

@@ -276,6 +276,9 @@ type QueueResponse struct {
 	// Rows are the readiness rows for the configured labels, ready rows
 	// first. Empty (not null) when nothing is ready or blocked.
 	Rows []QueueRowDTO `json:"rows"`
+	// StatusCounts counts every board item by displayed status name, when
+	// the tracker can count cheaply. Omitted when unknown.
+	StatusCounts map[string]int `json:"status_counts,omitempty"`
 }
 
 // QueueRowDTO is one readiness row: a task that is dispatchable, or blocked

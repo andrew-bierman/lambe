@@ -41,8 +41,9 @@ const (
 var errDoctorFailed = errors.New("doctor found problems")
 
 // githubDoctorTimeout covers a paged GitHub Project read; a board with
-// hundreds of items takes several GraphQL pages.
-const githubDoctorTimeout = 2 * time.Minute
+// hundreds of items takes several GraphQL pages. It is a variable so tests
+// can exercise the timeout path without waiting minutes.
+var githubDoctorTimeout = 2 * time.Minute
 
 // checkResult is one line of the doctor report.
 type checkResult struct {
@@ -424,15 +425,15 @@ func checkGates(cfg *config.Config) checkResult {
 }
 
 // checkGitHubStatusNames compares configured status names with the board's
-// status options. It returns nil when the board did not expose its options.
+// status options. Matching is trimmed and case-insensitive, the same rule the
+// tracker uses when it reads and writes statuses. It returns nil when the
+// board did not expose its options or every configured name matches.
 func checkGitHubStatusNames(tr config.Tracker, options []string) *checkResult {
 	if len(options) == 0 {
 		return nil
 	}
-	exact := make(map[string]bool, len(options))
 	byNorm := make(map[string]string, len(options))
 	for _, opt := range options {
-		exact[opt] = true
 		byNorm[normalizeStatusName(opt)] = opt
 	}
 	var missing []string
@@ -443,12 +444,16 @@ func checkGitHubStatusNames(tr config.Tracker, options []string) *checkResult {
 		{"status_needs_human", tr.StatusNeedsHuman},
 		{"status_done", tr.StatusDone},
 	} {
-		if exact[s.name] {
+		if _, ok := byNorm[normalizeStatusName(s.name)]; ok {
 			continue
 		}
 		detail := fmt.Sprintf("%s %q", s.field, s.name)
-		if actual, ok := byNorm[normalizeStatusName(s.name)]; ok {
-			detail += fmt.Sprintf(" (board has %q)", actual)
+		if s.field == "status_needs_human" {
+			if actual, ok := byNorm[normalizeStatusName("Blocked")]; ok {
+				detail += fmt.Sprintf(" (not on the board; parking falls back to %q)", actual)
+			} else {
+				detail += " (and no \"Blocked\" option to fall back to)"
+			}
 		}
 		missing = append(missing, detail)
 	}

@@ -135,6 +135,8 @@ type QueueBlocker struct {
 type Queue struct {
 	AsOf time.Time
 	Rows []QueueRow
+	// StatusCounts counts every board item by status name, when known.
+	StatusCounts map[string]int
 }
 
 // HistoryRun is one terminal or archived run in the history read.
@@ -612,6 +614,7 @@ func NewQueueResponse(queue Queue, id Daemon) QueueResponse {
 		Daemon:        daemonDTO(id),
 		AsOf:          formatTime(queue.AsOf),
 		Rows:          queueRowsDTO(queue.Rows),
+		StatusCounts:  queue.StatusCounts,
 	}
 }
 
