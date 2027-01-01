@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -86,6 +88,53 @@ func TestRefusedTurnParksInsteadOfRetrying(t *testing.T) {
 	}
 	if len(runner.discarded) != 1 || runner.discarded[0] != "i-1" {
 		t.Fatalf("discarded sessions = %v", runner.discarded)
+	}
+}
+
+func TestRefusedStageParksInsteadOfRetrying(t *testing.T) {
+	t.Parallel()
+	const refusal = "pi turn failed: 403: Model 'm' is not allowed for virtual key 'pi'"
+	for name, tc := range map[string]struct {
+		stages  []Stage
+		refused string
+		order   string
+	}{
+		"first stage": {
+			stages:  []Stage{{ID: "plan"}},
+			refused: "plan",
+			order:   "plan",
+		},
+		"downstream stage": {
+			stages:  []Stage{{ID: "plan"}, {ID: "build", DependsOn: []string{"plan"}}},
+			refused: "build",
+			order:   "plan build",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f, runner := stageFixture(t, tc.stages...)
+			parker := &parkingTracker{fakeTracker: f.tr}
+			f.loop.Tracker = wrappedTracker{parker}
+			runner.answers[tc.refused] = func(context.Context, TurnRequest) (TurnResult, error) {
+				return TurnResult{Exit: TurnFailure}, errors.New(refusal)
+			}
+			tick(t, f, 3)
+			if got := runner.order(); got != tc.order {
+				t.Fatalf("prompted stages = %q, want %q", got, tc.order)
+			}
+			if !strings.Contains(parker.reason, refusal) {
+				t.Fatalf("park reason = %q, want the provider's message", parker.reason)
+			}
+			if want := []string{StageSessionID("i-1", tc.refused)}; !slices.Equal(runner.discardedIDs(), want) {
+				t.Fatalf("discarded conversations = %v, want %v", runner.discardedIDs(), want)
+			}
+			if issue, _ := f.tr.get("i-1"); issue.Status != "needs-human" {
+				t.Errorf("issue status = %q, want needs-human", issue.Status)
+			}
+			if _, err := os.Stat(f.loop.checkpointPath("i-1")); !os.IsNotExist(err) {
+				t.Errorf("parked run kept a checkpoint: %v", err)
+			}
+		})
 	}
 }
 

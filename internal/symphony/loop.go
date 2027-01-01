@@ -1615,6 +1615,7 @@ func (w *worker) runTurn(ctx, daemonCtx context.Context, s *session, spaces Work
 	}
 
 	if err != nil && harness.PermanentFailure(err.Error()) && w.parkRefused(ctx, s, turnFailure(res.Exit, err), log) {
+		w.discardConversation(ctx, s.issue.ID)
 		return true
 	}
 
@@ -1753,15 +1754,16 @@ func (l *Loop) releaseSession(ctx context.Context, s *session, reason string) bo
 	return true
 }
 
-// SessionDiscarder is an optional AgentRunner seam: it forgets an issue's
-// backend conversation so the next run starts a new one.
+// SessionDiscarder is an optional AgentRunner seam: it forgets a runner
+// session's backend conversation so the next run starts a new one.
 type SessionDiscarder interface {
-	DiscardSession(ctx context.Context, issueID string)
+	DiscardSession(ctx context.Context, sessionID string)
 }
 
-// parkRefused hands a run the provider permanently refused to a human, and
-// drops its conversation, which can carry the refused model. It reports false
-// when the issue could not be parked, so the caller retries as usual.
+// parkRefused hands a run the provider permanently refused to a human. It
+// reports false when the issue could not be parked, so the caller retries as
+// usual. Callers drop the refused conversation after it succeeds, since it can
+// carry the refused model.
 func (w *worker) parkRefused(ctx context.Context, s *session, reason string, log *slog.Logger) bool {
 	tr := w.loop.Tracker
 	// The daemon's filtering wrapper embeds Tracker, which hides Park.
@@ -1778,12 +1780,17 @@ func (w *worker) parkRefused(ctx context.Context, s *session, reason string, log
 		return false
 	}
 	log.Error("provider refused the run; parked as needs-human", "error", reason)
-	if d, ok := w.loop.Runner.(SessionDiscarder); ok {
-		d.DiscardSession(ctx, s.issue.ID)
-	}
 	// The coordinator releases the claim and keeps the workspace.
 	w.refreshStop = issueInactive
 	return true
+}
+
+// discardConversation forgets a runner session's backend conversation so a
+// later retry does not resume it.
+func (w *worker) discardConversation(ctx context.Context, sessionID string) {
+	if d, ok := w.loop.Runner.(SessionDiscarder); ok {
+		d.DiscardSession(ctx, sessionID)
+	}
 }
 
 // fail schedules the backoff retry of an attempt that ended abnormally and

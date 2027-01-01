@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/andrew-bierman/lambe/internal/harness"
 	"github.com/andrew-bierman/lambe/internal/proc"
 )
 
@@ -108,6 +109,7 @@ const (
 	stageExitPaused              // resumes within the attempt
 	stageExitDeferred            // waits for a provider limit
 	stageExitEscalated           // its gate cannot be evaluated; a human is needed
+	stageExitParked              // the provider refused it for good; parked for a human
 )
 
 type stageResult struct {
@@ -130,6 +132,9 @@ type stagePass struct {
 	order     []string
 	stages    map[string]Stage
 	mu        sync.Mutex
+	// parkMu and parked keep parallel refusals from parking the issue twice.
+	parkMu sync.Mutex
+	parked bool
 }
 
 // runStages runs the workflow's stage graph inside the current attempt. When
@@ -159,6 +164,11 @@ func (w *worker) runStages(ctx, daemonCtx context.Context, s *session, nextAttem
 		byExit[res.exit] = append(byExit[res.exit], res)
 	}
 	switch {
+	case len(byExit[stageExitParked]) > 0:
+		// A failed park falls back to stageExitFailed, so reaching here means
+		// the issue is parked: the coordinator releases the claim and keeps
+		// the workspace, and nothing is retried.
+		w.interrupted = false
 	case len(byExit[stageExitFailed]) > 0:
 		// The failure is settled even if the rest of the pass was cut short.
 		w.interrupted = false
@@ -466,6 +476,13 @@ func (p *stagePass) prompt(ctx context.Context, stage Stage, log *slog.Logger) (
 			if !switched {
 				next = stageResult{exit: stageExitDeferred, until: until, reason: reason}
 			}
+		case err != nil && harness.PermanentFailure(err.Error()):
+			reason := turnFailure(res.Exit, err)
+			if p.parkRefused(ctx, id, reason, log) {
+				next = stageResult{exit: stageExitParked, reason: reason}
+			} else {
+				next = stageResult{exit: stageExitFailed, reason: reason, lost: lost}
+			}
 		case err != nil || res.Exit != TurnSuccess:
 			next = stageResult{exit: stageExitFailed, reason: turnFailure(res.Exit, err), lost: lost}
 		default:
@@ -473,9 +490,12 @@ func (p *stagePass) prompt(ctx context.Context, stage Stage, log *slog.Logger) (
 			l.harnessWorked(s, choice.Active, begun)
 		}
 		settled := next.exit == stageExitDone && res.Exit == TurnSuccess && res.Settled
+		parked := next.exit == stageExitParked
 		err = p.update(id, func(run *stageRun) {
 			run.Failover = choice.clone()
-			if res.ThreadID != "" {
+			if parked {
+				run.State, run.Turn, run.Thread, run.ThreadHarness = stagePending, 0, "", ""
+			} else if res.ThreadID != "" {
 				run.Thread, run.ThreadHarness = res.ThreadID, res.ThreadHarness
 			}
 			if rewind {
@@ -491,6 +511,8 @@ func (p *stagePass) prompt(ctx context.Context, stage Stage, log *slog.Logger) (
 		switch {
 		case settled:
 			return stageResult{}, true
+		case parked:
+			return next, false
 		case next.exit == stageExitFailed:
 			failed := p.fail(id, next.reason, log)
 			failed.lost = next.lost
@@ -501,6 +523,23 @@ func (p *stagePass) prompt(ctx context.Context, stage Stage, log *slog.Logger) (
 			l.closeRunnerSession(ctx, StageSessionID(s.issue.ID, id))
 		}
 	}
+}
+
+// parkRefused parks an issue whose stage the provider refused for good and
+// discards that stage's conversation. Parallel stages share one park; each
+// refused stage still drops its own session. It reports false when the issue
+// could not be parked, so the stage fails and retries as usual.
+func (p *stagePass) parkRefused(ctx context.Context, id, reason string, log *slog.Logger) bool {
+	p.parkMu.Lock()
+	defer p.parkMu.Unlock()
+	if !p.parked {
+		if !p.w.parkRefused(ctx, p.s, fmt.Sprintf("stage %q failed: %s", id, reason), log) {
+			return false
+		}
+		p.parked = true
+	}
+	p.w.discardConversation(ctx, StageSessionID(p.s.issue.ID, id))
+	return true
 }
 
 // render builds a stage's full prompt, or the guidance between its turns.
