@@ -30,6 +30,9 @@ type ActiveRun struct {
 	LastFrameAge time.Duration
 	// Assignee is the claim holder.
 	Assignee string
+	// LastError is why the run's last turn or gate failed, while a retry of
+	// it is pending.
+	LastError string
 }
 
 // DeferredRun is one parked issue with its wake time.
@@ -279,13 +282,13 @@ func renderReport(w io.Writer, rep Report, store string) error {
 	if store != "" {
 		release = "lambe claims release --store " + store + " ISSUE"
 	}
-	active := reportSection{title: "active runs:", header: "ISSUE\tSESSION\tATTEMPT\tLAST FRAME\tASSIGNEE", none: "(none)"}
+	active := reportSection{title: "active runs:", header: "ISSUE\tSESSION\tATTEMPT\tLAST FRAME\tASSIGNEE\tLAST ERROR", none: "(none)"}
 	for _, r := range rep.Active {
-		age := "unknown"
+		age := "-"
 		if r.LastFrameAge > 0 {
 			age = r.LastFrameAge.Truncate(time.Second).String() + " ago"
 		}
-		active.rows = append(active.rows, fmt.Sprintf("%s\t%s\t%d\t%s\t%s", r.Issue, r.Session, r.Attempt, age, orDash(r.Assignee)))
+		active.rows = append(active.rows, fmt.Sprintf("%s\t%s\t%d\t%s\t%s\t%s", r.Issue, r.Session, r.Attempt, age, orDash(r.Assignee), orDash(clip(r.LastError, 160))))
 	}
 	deferred := reportSection{title: "deferred:", header: "ISSUE\tWAKE AT", none: "(none)"}
 	for _, d := range rep.Deferred {
@@ -384,6 +387,10 @@ func readReport(ctx context.Context, cfg *config.Config, machine string) (Report
 	var oerr error
 	if rep.Orphaned, oerr = ListOrphanClaims(ctx, local, DefaultStateDir(), cfg); oerr != nil {
 		rep.OrphanedError = oerr.Error()
+	}
+	retryErrors := symphony.ScanRetryErrors(CheckpointDir(DefaultStateDir(), cfg))
+	for i := range rep.Active {
+		rep.Active[i].LastError = retryErrors[rep.Active[i].Issue]
 	}
 	// A failed read leaves the section "unavailable" rather than "none".
 	if recs, err := ReadGateRejections(GateRejectionLogPath(DefaultStateDir(), cfg), time.Now().Add(-GateRejectionWindow)); err == nil {

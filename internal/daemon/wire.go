@@ -457,6 +457,22 @@ func (r *harnessRunner) CloseSession(ctx context.Context, sessionID string) {
 	_, _ = sd.close(context.WithoutCancel(ctx), bound)
 }
 
+// DiscardSession implements symphony.SessionDiscarder. A driver that cannot
+// discard its conversation is only closed.
+func (r *harnessRunner) DiscardSession(ctx context.Context, sessionID string) {
+	r.mu.Lock()
+	sd := r.drivers[sessionID]
+	r.mu.Unlock()
+	if sd != nil {
+		if d, ok := sd.drv.(interface{ DiscardSession() error }); ok {
+			if err := d.DiscardSession(); err != nil {
+				slog.Default().Warn("discard agent session", "issue", sessionID, "error", err)
+			}
+		}
+	}
+	r.CloseSession(ctx, sessionID)
+}
+
 // open returns the session's started driver. A failure to start a remote
 // agent retires the driver, because its launch cannot be repeated.
 func (r *harnessRunner) open(ctx context.Context, req symphony.TurnRequest) (*supervisedDriver, error) {

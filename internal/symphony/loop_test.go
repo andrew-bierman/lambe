@@ -1026,7 +1026,7 @@ func TestAmbiguousOrCorruptMaterializationNeverPoursAgain(t *testing.T) {
 			if mode == "missing-root" {
 				result = "echo 'unexpected output'; exit 0"
 			}
-			body := fmt.Sprintf("#!/bin/sh\necho poured >> %q\n%s\n", pours, result)
+			body := fmt.Sprintf("#!/bin/sh\n[ \"$1\" = mol ] && echo poured >> %q\n%s\n", pours, result)
 			if err := os.WriteFile(script, []byte(body), 0o700); err != nil { // #nosec G306 -- private executable test fixture
 				t.Fatal(err)
 			}
