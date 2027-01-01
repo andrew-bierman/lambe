@@ -1018,3 +1018,55 @@ func TestGitHubProjectSnapshotIndexResolvesPrimaryAndSessionKeys(t *testing.T) {
 		t.Fatalf("graphql calls across 4 indexed lookups = %d, want 1", got)
 	}
 }
+
+func TestGitHubProjectReadOnlyRefusesWrites(t *testing.T) {
+	t.Parallel()
+	statePath := fakeGHStateFile(t, fakeGHState{Items: []fakeGHItem{
+		{Repo: fakeLambeRepo, Number: 206, Title: "Read only", Body: "Task body.\n", Labels: []string{"backend"}, Status: "Todo"},
+	}})
+	p, err := tracker.NewGitHubProject(tracker.GitHubProjectConfig{
+		Binary: writeFakeGHWrapper(t, statePath), Owner: "andrew-bierman", ProjectNumber: 5, Repo: fakeLambeRepo,
+		Actor: "lambe@test", ReadOnly: true,
+	})
+	if err != nil {
+		t.Fatalf("NewGitHubProject: %v", err)
+	}
+	ctx := t.Context()
+	if err := p.Init(ctx); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	ready, err := p.Dispatchable(ctx, tracker.DispatchQuery{Statuses: []tracker.Status{tracker.StatusReady}})
+	if err != nil || len(ready) != 1 {
+		t.Fatalf("Dispatchable = %v, %v", dispIDs(ready), err)
+	}
+	checks := []error{
+		func() error { _, err := p.Claim(ctx, fakeIssue206); return err }(),
+		func() error { return p.Park(ctx, fakeIssue206, "stop", "ro-park") }(),
+		func() error { return p.Comment(ctx, fakeIssue206, "hello") }(),
+		func() error { _, err := p.CreateTask(ctx, "new", nil); return err }(),
+		func() error { return p.AddWorkflowLabelWithReceipt(ctx, fakeIssue206, "workflow", "ro-enqueue") }(),
+	}
+	for i, err := range checks {
+		if !errors.Is(err, tracker.ErrReadOnly) {
+			t.Errorf("write %d = %v, want ErrReadOnly", i, err)
+		}
+	}
+	if writes := fakeWriteCalls(readFakeState(t, statePath).Calls); writes != 0 {
+		t.Fatalf("read-only tracker made %d write call(s)", writes)
+	}
+}
+
+func TestGitHubProjectExposesStatusOptions(t *testing.T) {
+	t.Parallel()
+	statePath := fakeGHStateFile(t, fakeGHState{Items: []fakeGHItem{
+		{Repo: fakeLambeRepo, Number: 206, Title: "Task", Status: "Todo"},
+	}})
+	p := newFakeGitHubProject(t, writeFakeGHWrapper(t, statePath), "lambe@test")
+	if err := p.Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(p.StatusOptions(), ",")
+	if !strings.Contains(got, "Todo") || !strings.Contains(got, "In progress") || !strings.Contains(got, "Done") {
+		t.Fatalf("StatusOptions = %q", got)
+	}
+}

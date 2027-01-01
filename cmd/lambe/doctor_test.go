@@ -647,3 +647,40 @@ func TestServicePATHExtra(t *testing.T) {
 		t.Errorf("PATH = %q", got)
 	}
 }
+
+func TestDoctorGitHubTimeoutCoversPagedRead(t *testing.T) {
+	t.Parallel()
+	if githubDoctorTimeout < 2*time.Minute {
+		t.Fatalf("githubDoctorTimeout = %s, want at least 2m for a paged read", githubDoctorTimeout)
+	}
+}
+
+func TestDoctorReportsMissingGitHubStatusNames(t *testing.T) {
+	t.Parallel()
+	tr := config.Tracker{
+		StatusTodo: "Todo", StatusInProgress: "In Progress", StatusInReview: "In Review",
+		StatusNeedsHuman: "Needs Human", StatusDone: "Done",
+	}
+	got := checkGitHubStatusNames(tr, []string{"Backlog", "Ready", "Todo", "In progress", "In review", "Blocked", "Done"})
+	if got == nil || got.Status != statusWarn {
+		t.Fatalf("checkGitHubStatusNames = %+v, want warn", got)
+	}
+	for _, want := range []string{
+		`status_in_progress "In Progress" (board has "In progress")`,
+		`status_in_review "In Review" (board has "In review")`,
+		`status_needs_human "Needs Human"`,
+	} {
+		if !strings.Contains(got.Detail, want) {
+			t.Errorf("detail = %q, want %q", got.Detail, want)
+		}
+	}
+	if strings.Contains(got.Detail, "status_todo") || strings.Contains(got.Detail, "status_done") {
+		t.Errorf("matched names reported missing: %q", got.Detail)
+	}
+	if got := checkGitHubStatusNames(tr, []string{"Todo", "In Progress", "In Review", "Needs Human", "Done"}); got != nil {
+		t.Fatalf("matching board reported %+v", got)
+	}
+	if got := checkGitHubStatusNames(tr, nil); got != nil {
+		t.Fatalf("unknown options reported %+v", got)
+	}
+}

@@ -108,6 +108,8 @@ type Tracker struct {
 	StatusInReview   string
 	StatusNeedsHuman string
 	StatusDone       string
+	// ReadOnly refuses every tracker mutation. Only used by github-project.
+	ReadOnly bool
 	// Statuses is a derived map of workflow status names by slot.
 	Statuses map[string]string
 }
@@ -946,6 +948,13 @@ const (
 )
 
 func loadGitHubTracker(tr *Tracker, raw *koanf.Koanf, index int) error {
+	if raw.Exists("read_only") {
+		readOnly, ok := raw.Get("read_only").(bool)
+		if !ok {
+			return fmt.Errorf("trackers[%d].read_only must be true or false", index)
+		}
+		tr.ReadOnly = readOnly
+	}
 	tr.Owner = strings.TrimSpace(raw.String("owner"))
 	if raw.Exists("project_number") || raw.Exists("project") {
 		key := "project_number"

@@ -40,6 +40,10 @@ const (
 // itself is the message, so main exits 1 without logging it again.
 var errDoctorFailed = errors.New("doctor found problems")
 
+// githubDoctorTimeout covers a paged GitHub Project read; a board with
+// hundreds of items takes several GraphQL pages.
+const githubDoctorTimeout = 2 * time.Minute
+
 // checkResult is one line of the doctor report.
 type checkResult struct {
 	Name   string `json:"name"`
@@ -375,7 +379,7 @@ func checkTracker(ctx context.Context, cfg *config.Config) []checkResult {
 		}
 	case "github-project", "github":
 		_, actor := hostIdentity(cfg)
-		probe, cancel := context.WithTimeout(ctx, 15*time.Second)
+		probe, cancel := context.WithTimeout(ctx, githubDoctorTimeout)
 		store, err := daemon.OpenTracker(tr, "", actor)
 		if err == nil {
 			err = store.Init(probe)
@@ -385,6 +389,14 @@ func checkTracker(ctx context.Context, cfg *config.Config) []checkResult {
 			return []checkResult{{Name: "tracker", Status: statusFail, Detail: fmt.Sprintf("%s: %v", tr.Name, err), Fix: "verify gh is installed and authenticated and the project owner/number and repo are correct"}}
 		}
 		location = fmt.Sprintf("%s/#%d", tr.Owner, tr.ProjectNumber)
+		if src, ok := store.(interface{ StatusOptions() []string }); ok {
+			statusResult := checkGitHubStatusNames(tr, src.StatusOptions())
+			rs := []checkResult{{Name: "tracker", Status: statusOK, Detail: fmt.Sprintf("%s (%s) at %s", tr.Name, tr.Type, location)}}
+			if statusResult != nil {
+				rs = append(rs, *statusResult)
+			}
+			return append(rs, checkGates(cfg))
+		}
 	default:
 		if _, err := os.Stat(filepath.Join(tr.Path, ".beads")); err != nil {
 			return []checkResult{{Name: "tracker", Status: statusFail, Detail: fmt.Sprintf("%s: %v", tr.Name, err), Fix: "run `bd init` in " + tr.Path}}
@@ -393,6 +405,10 @@ func checkTracker(ctx context.Context, cfg *config.Config) []checkResult {
 		}
 	}
 	rs := []checkResult{{Name: "tracker", Status: statusOK, Detail: fmt.Sprintf("%s (%s) at %s", tr.Name, tr.Type, location)}}
+	return append(rs, checkGates(cfg))
+}
+
+func checkGates(cfg *config.Config) checkResult {
 	gates := checkResult{Name: "gates"}
 	if err := requireGates(cfg); err != nil {
 		gates.Status, gates.Detail = statusFail, err.Error()
@@ -404,7 +420,51 @@ func checkTracker(ctx context.Context, cfg *config.Config) []checkResult {
 	} else {
 		gates.Status, gates.Detail = statusOK, describeGates(cfg)
 	}
-	return append(rs, gates)
+	return gates
+}
+
+// checkGitHubStatusNames compares configured status names with the board's
+// status options. It returns nil when the board did not expose its options.
+func checkGitHubStatusNames(tr config.Tracker, options []string) *checkResult {
+	if len(options) == 0 {
+		return nil
+	}
+	exact := make(map[string]bool, len(options))
+	byNorm := make(map[string]string, len(options))
+	for _, opt := range options {
+		exact[opt] = true
+		byNorm[normalizeStatusName(opt)] = opt
+	}
+	var missing []string
+	for _, s := range []struct{ field, name string }{
+		{"status_todo", tr.StatusTodo},
+		{"status_in_progress", tr.StatusInProgress},
+		{"status_in_review", tr.StatusInReview},
+		{"status_needs_human", tr.StatusNeedsHuman},
+		{"status_done", tr.StatusDone},
+	} {
+		if exact[s.name] {
+			continue
+		}
+		detail := fmt.Sprintf("%s %q", s.field, s.name)
+		if actual, ok := byNorm[normalizeStatusName(s.name)]; ok {
+			detail += fmt.Sprintf(" (board has %q)", actual)
+		}
+		missing = append(missing, detail)
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return &checkResult{
+		Name:   "tracker-status",
+		Status: statusWarn,
+		Detail: "configured status name(s) not on the board: " + strings.Join(missing, "; "),
+		Fix:    "set each status_* to an option on the project's status field, or add the missing options to the board",
+	}
+}
+
+func normalizeStatusName(s string) string {
+	return strings.ToLower(strings.TrimSpace(s))
 }
 
 // describeGates counts the completion gates of each route.

@@ -59,6 +59,9 @@ const (
 // closing comment could not be recorded.
 var ErrCloseComment = errors.New("close comment failed")
 
+// ErrReadOnly reports that a tracker configured read-only refused a write.
+var ErrReadOnly = errors.New("github project tracker is read-only")
+
 // GitHubProjectConfig configures a tracker backed directly by GitHub Issues
 // and a GitHub Projects v2 board.
 type GitHubProjectConfig struct {
@@ -73,6 +76,8 @@ type GitHubProjectConfig struct {
 	StatusNeedsHuman string
 	StatusDone       string
 	Actor            string
+	// ReadOnly refuses every mutation before gh is invoked.
+	ReadOnly bool
 }
 
 // GitHubProject is a tracker.Tracker backed by GitHub Issues and Projects v2.
@@ -205,6 +210,33 @@ func NewGitHubProject(cfg GitHubProjectConfig) (*GitHubProject, error) {
 // Config returns the normalized configuration used by the tracker.
 func (p *GitHubProject) Config() GitHubProjectConfig { return p.cfg }
 
+// ghArgsMutate reports whether one gh invocation changes GitHub state.
+func ghArgsMutate(args []string) bool {
+	if len(args) < 2 {
+		return false
+	}
+	switch args[0] {
+	case "project":
+		return args[1] == "item-edit" || args[1] == "item-add"
+	case "issue":
+		return args[1] == "edit" || args[1] == "comment" || args[1] == "close" || args[1] == "create"
+	}
+	return false
+}
+
+// StatusOptions returns the configured status field's option names learned
+// by the last read. It returns nil before any read or when the board did not
+// expose the field options.
+func (p *GitHubProject) StatusOptions() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	names := make([]string, 0, len(p.meta.Options))
+	for _, opt := range p.meta.Options {
+		names = append(names, opt.Name)
+	}
+	return names
+}
+
 func resolveGHBinary(explicit string) (string, error) {
 	if strings.TrimSpace(explicit) != "" {
 		path, err := exec.LookPath(explicit)
@@ -242,6 +274,9 @@ func (c *cappedBuffer) Write(p []byte) (int, error) {
 }
 
 func (p *GitHubProject) runGH(ctx context.Context, args ...string) ([]byte, error) {
+	if p.cfg.ReadOnly && ghArgsMutate(args) {
+		return nil, fmt.Errorf("%w: refusing gh %s", ErrReadOnly, strings.Join(args[:min(2, len(args))], " "))
+	}
 	// #nosec G204 -- the gh binary is resolved by NewGitHubProject and argv is fixed flags.
 	cmd := exec.CommandContext(ctx, p.bin, args...)
 	stdout := &cappedBuffer{limit: ghCommandOutputCap}

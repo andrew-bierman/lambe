@@ -49,6 +49,7 @@ func newGitHubProjectTracker(t config.Tracker, actor string) (*tracker.GitHubPro
 		StatusNeedsHuman: t.StatusNeedsHuman,
 		StatusDone:       t.StatusDone,
 		Actor:            actor,
+		ReadOnly:         t.ReadOnly,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("github project tracker: %w", err)

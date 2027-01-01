@@ -220,3 +220,35 @@ trackers:
 		t.Errorf("negative project error = %v", err)
 	}
 }
+
+func TestGitHubProjectTrackerReadOnly(t *testing.T) {
+	t.Parallel()
+	file := writeTemp(t, `
+trackers:
+  - name: hq
+    type: github-project
+    owner: acme
+    project_number: 12
+    repo: acme/widgets
+    read_only: true
+`)
+	cfg, err := Load(Options{File: file})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.Trackers[0].ReadOnly {
+		t.Fatal("read_only was not loaded")
+	}
+	file = writeTemp(t, `
+trackers:
+  - name: hq
+    type: github-project
+    owner: acme
+    project_number: 12
+    repo: acme/widgets
+    read_only: maybe
+`)
+	if _, err := Load(Options{File: file}); err == nil || !strings.Contains(err.Error(), "trackers[0].read_only must be true or false") {
+		t.Fatalf("Load error = %v, want read_only type error", err)
+	}
+}
