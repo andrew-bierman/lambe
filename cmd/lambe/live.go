@@ -39,9 +39,10 @@ func runLive(args []string, useTUI bool, in io.Reader, out io.Writer) error {
 	store := storeFlag(fs)
 	var issue, snapshotSource string
 	var snapshotMode bool
-	var demo, follow, asJSON, brief bool
+	var demo, follow, asJSON, brief, bridge bool
 	if useTUI {
 		fs.BoolVar(&demo, "demo", false, "print the sample dashboard command")
+		fs.BoolVar(&bridge, "bridge", false, "serve dashboard data as JSON lines for an external UI")
 		fs.Func("snapshot", "read a saved dashboard snapshot from FILE or - for stdin", func(value string) error {
 			if value == "" {
 				return errors.New("snapshot requires a file path or - for stdin")
@@ -168,6 +169,10 @@ func runLive(args []string, useTUI bool, in io.Reader, out io.Writer) error {
 					Queue:   func(title string) (string, error) { return create(title, []string{route.Label}) },
 				})
 			}
+		}
+		if bridge {
+			b := &tuiBridge{path: path, queue: queue, readiness: readiness, rename: rename, actions: taskActions, workflows: workflows}
+			return b.serve(ctx, cfg.Supervisor.StallAfter, trackerPath, in, out)
 		}
 		return tui.Run(ctx, path, cfg.Supervisor.StallAfter, trackerPath, queue, readiness, rename, taskActions, workflows...)
 	}
