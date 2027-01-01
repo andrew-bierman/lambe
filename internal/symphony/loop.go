@@ -13,7 +13,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -625,7 +624,7 @@ type session struct {
 	gateErrors int
 	// startFailures counts consecutive turns whose agent could not be
 	// started; see startsExhausted.
-	startFailures atomic.Int32
+	startFailures int // guarded by Loop.startMu
 	// failover is the run's position in its harness chain.
 	failover failover
 	// agentMark is the private marker exported to every agent of this session,
@@ -646,6 +645,8 @@ type claimRelease struct {
 // Tick coordinates independent workers without waiting for agent turns.
 // Coordinator operations (Tick, Wait, Close) must be serialized by the caller.
 type Loop struct {
+	// startMu guards session.startFailures, which parallel stages update.
+	startMu sync.Mutex
 	// Observe receives progress from concurrent workers; it must be concurrency-safe.
 	Observe func(Progress)
 	// OnGateRed, when set, is told about every red gate verdict so the
@@ -1774,7 +1775,13 @@ const maxStartFailures = 3
 // startsExhausted counts a start failure that no fallback harness took over
 // and reports whether the run should stop retrying.
 func (w *worker) startsExhausted(s *session) bool {
-	return !w.interrupted && s.startFailures.Add(1) >= maxStartFailures
+	if w.interrupted {
+		return false
+	}
+	w.loop.startMu.Lock()
+	defer w.loop.startMu.Unlock()
+	s.startFailures++
+	return s.startFailures >= maxStartFailures
 }
 
 // parkRefused hands a run the provider permanently refused to a human. It

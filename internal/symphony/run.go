@@ -265,7 +265,9 @@ func (w *worker) startFailed(s *session, f *failover, chain []HarnessChoice, cau
 
 // harnessStarted tells the loop that an agent of the harness just started.
 func (l *Loop) harnessStarted(s *session, active HarnessChoice) {
-	s.startFailures.Store(0)
+	l.startMu.Lock()
+	s.startFailures = 0
+	l.startMu.Unlock()
 	key := l.limitedHarness(s, active)
 	if l.outages.succeeded(key, time.Now()) {
 		l.Log.Info("harness starts again; resuming dispatch to it", "harness", key.choice.String(), "host", hostName(key.host))
