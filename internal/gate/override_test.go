@@ -20,7 +20,7 @@ func TestRequestCheckTimeoutOverridesTheRunner(t *testing.T) {
 		{0, time.Hour, 50 * time.Minute},
 		{time.Minute, time.Minute, 30 * time.Second},
 	} {
-		if _, _, _, _, err := r.evaluateSpec(t.Context(), Config{Kind: KindShell, Command: "true"}, symphony.GateRequest{CheckTimeout: tc.request}); err != nil {
+		if _, _, _, _, err := r.evaluateSpec(t.Context(), Spec{Config: Config{Kind: KindShell, Command: "true"}}, symphony.GateRequest{CheckTimeout: tc.request}); err != nil {
 			t.Fatal(err)
 		}
 		if left > tc.atMost || left < tc.atLeast {

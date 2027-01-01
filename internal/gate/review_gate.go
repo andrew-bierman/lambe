@@ -278,10 +278,11 @@ func splitReviewCommand(raw string) ([]string, error) {
 // verdict shape. Review failures are red verdicts; reviewer configuration,
 // self-review, contract and structured-output errors are infrastructure
 // errors so they never consume a review cycle.
-func (r *Runner) evaluateReviewGate(ctx context.Context, cfg Config, req symphony.GateRequest, timeout time.Duration) (symphony.GateVerdict, string, bool, bool, error) {
+func (r *Runner) evaluateReviewGate(ctx context.Context, spec Spec, req symphony.GateRequest, timeout time.Duration) (symphony.GateVerdict, string, bool, bool, error) {
 	if req.Host != symphony.LocalHost {
 		return symphony.GateErr, "review gates run on the worker host", true, false, nil
 	}
+	cfg := spec.Config
 	builder := cfg.Builder
 	switch {
 	case strings.TrimSpace(req.Builder.Name) != "" || strings.TrimSpace(req.Builder.Model) != "":
@@ -301,6 +302,7 @@ func (r *Runner) evaluateReviewGate(ctx context.Context, cfg Config, req symphon
 		KV:     kv,
 		Hub:    r.Hub,
 	}
+	start := time.Now()
 	outcome, err := g.Evaluate(ctx, ReviewAttempt{
 		IssueID:      req.Issue.ID,
 		Workspace:    req.Workspace,
@@ -312,6 +314,7 @@ func (r *Runner) evaluateReviewGate(ctx context.Context, cfg Config, req symphon
 	if err != nil {
 		return symphony.GateErr, "review: " + err.Error(), true, false, nil
 	}
+	r.logReviewGate(req, spec, outcome.Result, time.Since(start))
 	if outcome.Passed() {
 		out := strings.TrimSpace(outcome.Result.Summary)
 		if out == "" {
