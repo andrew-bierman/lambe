@@ -388,7 +388,7 @@ func (r *Runner) Evaluate(ctx context.Context, req symphony.GateRequest) (sympho
 	var output, errOutput string
 	var infra, anyRed, reviewEscalated bool
 	for _, spec := range specs {
-		v, out, isInfra, parked, err := r.evaluateSpec(ctx, spec.Config, req)
+		v, out, isInfra, parked, err := r.evaluateSpec(ctx, spec, req)
 		if errors.Is(err, remote.ErrUnreachable) {
 			return symphony.GateOutcome{Verdict: symphony.GateErr, Output: out}, fmt.Errorf("gate on host %s: %w", req.Host, err)
 		}
@@ -423,19 +423,45 @@ func (r *Runner) Evaluate(ctx context.Context, req symphony.GateRequest) (sympho
 	return r.settleGreen(ctx, req, output)
 }
 
-// evaluateSpec runs one gate config and returns its verdict, output, whether
+// logReviewGate emits one diagnostic line after a reviewer returned a
+// result, with the gate's name, reviewer, model, result and duration.
+func (r *Runner) logReviewGate(req symphony.GateRequest, spec Spec, result ReviewResult, duration time.Duration) {
+	logger := r.Log
+	if logger == nil {
+		logger = slog.Default()
+	}
+	name := spec.Name
+	if name == "" {
+		name = spec.Config.Kind.String()
+	}
+	reviewer := ParseReviewIdentity(spec.Config.Reviewer.Name, spec.Config.Reviewer.Model)
+	attrs := []any{
+		"issue", req.Issue.ID,
+		"gate", name,
+		"reviewer", reviewer.String(),
+		"result", string(result.Verdict),
+		"duration", duration.String(),
+	}
+	if reviewer.Model != "" {
+		attrs = append(attrs, "model", reviewer.Model)
+	}
+	logger.Info("review gate checked", attrs...)
+}
+
+// evaluateSpec runs one gate spec and returns its verdict, output, whether
 // a GateErr verdict was an infra failure (as opposed to a pending external
 // condition), and whether a red verdict already parked the issue in
 // needs-human (the review cycle cap). The error is the shell command's, when
 // it could not be judged.
-func (r *Runner) evaluateSpec(ctx context.Context, cfg Config, req symphony.GateRequest) (symphony.GateVerdict, string, bool, bool, error) {
+func (r *Runner) evaluateSpec(ctx context.Context, spec Spec, req symphony.GateRequest) (symphony.GateVerdict, string, bool, bool, error) {
+	cfg := spec.Config
 	reviewBound := cmp.Or(max(req.CheckTimeout, 0), max(r.CheckTimeout, 0))
 	bound := reviewBound
 	if bound <= 0 {
 		bound = tracker.DefaultCommandTimeout
 	}
 	if cfg.Kind == KindReview {
-		return r.evaluateReviewGate(ctx, cfg, req, reviewBound)
+		return r.evaluateReviewGate(ctx, spec, req, reviewBound)
 	}
 	if cfg.Kind == KindShell {
 		out, err := r.runShell(ctx, cfg.Command, req, bound)

@@ -11,11 +11,22 @@ import (
 	"github.com/andrew-bierman/lambe/internal/symphony"
 )
 
-// MetaReviewFindings is the metadata key carrying the latest failed review's
-// structured findings as JSON. It is stamped alongside the cycle counter so
-// the needs-human escalation's findings are readable through the tracker and
-// the state API after the review session has ended.
-const MetaReviewFindings = "lambe_review_findings"
+// Review metadata keys. Findings are the latest failed review's structured
+// output as JSON; verdict and summary record every completed review on the
+// task so a passing review leaves a readable record after the issue closes.
+const (
+	// MetaReviewFindings is the metadata key carrying the latest failed
+	// review's structured findings as JSON. It is stamped alongside the cycle
+	// counter so the needs-human escalation's findings are readable through
+	// the tracker and the state API after the review session has ended.
+	MetaReviewFindings = "lambe_review_findings"
+	// MetaReviewVerdict is the metadata key carrying the latest review's
+	// structured verdict: "pass" or "fail".
+	MetaReviewVerdict = "lambe_review_verdict"
+	// MetaReviewSummary is the metadata key carrying the latest review's
+	// one-line summary.
+	MetaReviewSummary = "lambe_review_summary"
+)
 
 // ReviewAttempt is the per-attempt input to one review-gate evaluation. The
 // review gate config supplies the reviewer, read-only posture, contract files
@@ -154,12 +165,18 @@ func (g *ReviewGate) Evaluate(ctx context.Context, attempt ReviewAttempt) (Revie
 		if err := g.KV.Put(ctx, issue, MetaReviewFindings, ""); err != nil {
 			return ReviewCycleOutcome{}, fmt.Errorf("review gate: clear findings %s: %w", issue, err)
 		}
+		if err := g.storeReviewRecord(ctx, issue, res); err != nil {
+			return ReviewCycleOutcome{}, err
+		}
 		return ReviewCycleOutcome{Result: res}, nil
 	}
 
 	findingsText := res.FindingsText()
 	if err := g.KV.Put(ctx, issue, MetaReviewFindings, EncodeReviewFindings(res.Findings)); err != nil {
 		return ReviewCycleOutcome{}, fmt.Errorf("review gate: store findings %s: %w", issue, err)
+	}
+	if err := g.storeReviewRecord(ctx, issue, res); err != nil {
+		return ReviewCycleOutcome{}, err
 	}
 	cycle, err := esc.RecordReviewCycle(ctx, issue)
 	if err != nil {
@@ -180,6 +197,18 @@ func (g *ReviewGate) Evaluate(ctx context.Context, attempt ReviewAttempt) (Revie
 	outcome.Escalated = true
 	outcome.Reason = reason
 	return outcome, nil
+}
+
+// storeReviewRecord writes the review verdict and summary to the task's
+// metadata so both passing and failing reviews leave a durable record.
+func (g *ReviewGate) storeReviewRecord(ctx context.Context, issue string, res ReviewResult) error {
+	if err := g.KV.Put(ctx, issue, MetaReviewVerdict, string(res.Verdict)); err != nil {
+		return fmt.Errorf("review gate: store verdict %s: %w", issue, err)
+	}
+	if err := g.KV.Put(ctx, issue, MetaReviewSummary, strings.TrimSpace(res.Summary)); err != nil {
+		return fmt.Errorf("review gate: store summary %s: %w", issue, err)
+	}
+	return nil
 }
 
 // splitReviewCommand splits a configured reviewer command string into argv,
@@ -249,10 +278,11 @@ func splitReviewCommand(raw string) ([]string, error) {
 // verdict shape. Review failures are red verdicts; reviewer configuration,
 // self-review, contract and structured-output errors are infrastructure
 // errors so they never consume a review cycle.
-func (r *Runner) evaluateReviewGate(ctx context.Context, cfg Config, req symphony.GateRequest, timeout time.Duration) (symphony.GateVerdict, string, bool, bool, error) {
+func (r *Runner) evaluateReviewGate(ctx context.Context, spec Spec, req symphony.GateRequest, timeout time.Duration) (symphony.GateVerdict, string, bool, bool, error) {
 	if req.Host != symphony.LocalHost {
 		return symphony.GateErr, "review gates run on the worker host", true, false, nil
 	}
+	cfg := spec.Config
 	builder := cfg.Builder
 	switch {
 	case strings.TrimSpace(req.Builder.Name) != "" || strings.TrimSpace(req.Builder.Model) != "":
@@ -272,6 +302,7 @@ func (r *Runner) evaluateReviewGate(ctx context.Context, cfg Config, req symphon
 		KV:     kv,
 		Hub:    r.Hub,
 	}
+	start := time.Now()
 	outcome, err := g.Evaluate(ctx, ReviewAttempt{
 		IssueID:      req.Issue.ID,
 		Workspace:    req.Workspace,
@@ -283,6 +314,7 @@ func (r *Runner) evaluateReviewGate(ctx context.Context, cfg Config, req symphon
 	if err != nil {
 		return symphony.GateErr, "review: " + err.Error(), true, false, nil
 	}
+	r.logReviewGate(req, spec, outcome.Result, time.Since(start))
 	if outcome.Passed() {
 		out := strings.TrimSpace(outcome.Result.Summary)
 		if out == "" {
