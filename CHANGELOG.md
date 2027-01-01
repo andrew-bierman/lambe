@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A shell gate that moves its task itself, for example to needs-human with its own reason, is no longer overwritten by "attempt cap reached" on the last attempt. (#277)
 - An agent that cannot start three times in a row parks the task as needs-human instead of retrying for ever.
 - The daemon now really parks a refused run: its tracker wrapper hid the park operation.
 - `lambe status` shows why an issue needs a human, not only its last gate output.
@@ -25,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A workflow stage can have a `when` shell command that decides, just before the stage starts, whether it runs or is skipped. It can send hard tasks to another model. See [Order and concurrency](docs/REFERENCE.md#order-and-concurrency).
 - `stateapi.actions` turns operator actions on separately from read access. It is off by default, so enabling the state API no longer lets a client add, retry or stop tasks.
 - `lambe global --json` lists the tasks waiting for a person in `needs_human` per queue, and state API `needs_human` items carry a `title`.
 - `lambe act add|retry|stop` runs those actions from the command line, on this machine or with `--host` on another over SSH or Rex. See [Operator actions](docs/REFERENCE.md#operator-actions).

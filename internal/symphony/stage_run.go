@@ -340,6 +340,12 @@ func (p *stagePass) failure(failed []stageResult) string {
 func (p *stagePass) exec(ctx context.Context, id string) stageResult {
 	stage, log := p.stages[id], p.log.With("stage", id)
 	if p.get(id).State != stageGating {
+		if stage.When != "" {
+			wanted, res := p.wanted(ctx, stage, log)
+			if !wanted {
+				return res
+			}
+		}
 		log.Info("stage started")
 		res, settled := p.prompt(ctx, stage, log)
 		// Nothing may change the workspace while the gates look at it, and no
@@ -360,6 +366,40 @@ func (p *stagePass) exec(ctx context.Context, id string) stageResult {
 		log.Info("stage completed")
 	}
 	return res
+}
+
+// wanted asks the stage's when command whether the stage should run. Otherwise
+// it returns how the stage left the pass: a skipped stage is completed with no
+// output, and a command that decides neither way fails the stage.
+func (p *stagePass) wanted(ctx context.Context, stage Stage, log *slog.Logger) (bool, stageResult) {
+	l, s := p.w.loop, p.s
+	checker, ok := l.Gates.(StageChecker)
+	if !ok {
+		return false, p.fail(stage.ID, "its when command cannot be run here", log)
+	}
+	req := GateRequest{Issue: s.issue, Attempt: s.attempt, Host: s.host, Workspace: p.workspace, Stage: stage.ID}
+	if run := s.wf.Run; run != nil {
+		req.CheckTimeout = run.GateCheckTimeout
+	}
+	run, err := checker.CheckStage(ctx, req, stage.When)
+	switch {
+	case err != nil && ctx.Err() != nil:
+		return false, stageResult{exit: stageExitPaused}
+	case l.hostLost(ctx, s, err):
+		return false, stageResult{exit: stageExitPaused, lost: true}
+	case err != nil:
+		return false, p.fail(stage.ID, "when: "+err.Error(), log)
+	case run:
+		return true, stageResult{}
+	}
+	err = p.update(stage.ID, func(run *stageRun) {
+		run.State, run.Output, run.LastGate, run.GateErrors = stageCompleted, "", "", 0
+	})
+	if err != nil {
+		log.Error("persist skipped stage", "error", err)
+	}
+	log.Info("stage not needed; its when command said no")
+	return false, stageResult{exit: stageExitDone}
 }
 
 // fail records a stage failure.

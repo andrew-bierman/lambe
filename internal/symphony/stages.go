@@ -32,6 +32,9 @@ type Stage struct {
 	Harness HarnessChoice `json:"harness,omitzero"`
 	// Prompt is a Liquid template, rendered after the WORKFLOW.md body.
 	Prompt string `json:"prompt,omitempty"`
+	// When is a shell command, run in the workspace before the stage's agent:
+	// exit 0 runs the stage and exit 1 skips it. Empty always runs it.
+	When string `json:"when,omitempty"`
 	// Parallel lets the stage run at the same time as other parallel stages.
 	Parallel bool `json:"parallel,omitempty"`
 	// Gates is the gates mapping as written. The daemon resolves it into
@@ -52,7 +55,7 @@ var stageID = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]{0,63}$`)
 const maxStages = 100
 
 // stageKeys lists the keys of a stage mapping, for error messages.
-var stageKeys = []string{"id", "depends_on", "harness", "prompt", "gates", "parallel"}
+var stageKeys = []string{"id", "depends_on", "harness", "prompt", "gates", "parallel", "when"}
 
 // takeStages removes the stages and dag keys from the front matter and decodes
 // the graph they define. It returns nil when neither is set. Prompts and gate
@@ -165,6 +168,10 @@ func parseStage(at string, item any, env EnvLookup, trackerSecrets []string) (St
 		case "prompt":
 			if stage.Prompt, ok = value.(string); !ok {
 				return stage, bad(key, "a string")
+			}
+		case "when":
+			if stage.When, ok = value.(string); !ok || strings.TrimSpace(stage.When) == "" {
+				return stage, bad(key, "a shell command")
 			}
 		case "parallel":
 			if stage.Parallel, ok = value.(bool); !ok {

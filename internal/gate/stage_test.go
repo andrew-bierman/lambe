@@ -113,3 +113,40 @@ func TestLastTryAlwaysReachesAHuman(t *testing.T) {
 		}
 	})
 }
+
+func TestCheckStageReadsTheExitCode(t *testing.T) {
+	t.Parallel()
+	r := gate.NewRunner(t.TempDir(), newFakeHub(), nil, "lambe", discardLog())
+	for command, want := range map[string]struct{ run, fails bool }{
+		`test "$LAMBE_ISSUE_ID" = i-1`: {run: true},
+		"exit 1":                       {},
+		"exit 2":                       {fails: true},
+		"no-such-command-here":         {fails: true},
+	} {
+		run, err := r.CheckStage(t.Context(), symphony.GateRequest{Issue: tracker.Issue{ID: "i-1"}, Workspace: t.TempDir()}, command)
+		if run != want.run || (err != nil) != want.fails {
+			t.Errorf("%q = %v, %v", command, run, err)
+		}
+	}
+}
+
+// A gate that parks the task itself keeps its own reason at the attempt cap.
+func TestAttemptCapKeepsTheGatesOwnPark(t *testing.T) {
+	t.Parallel()
+	for status, escalates := range map[tracker.Status]bool{
+		tracker.StatusInProgress: true,
+		tracker.StatusNeedsHuman: false,
+		tracker.StatusOpen:       false,
+	} {
+		hub := newFakeHub()
+		hub.statuses["i-1"] = status
+		r := gate.NewRunner(t.TempDir(), hub, gate.NewEscalator(newMemKV()), "lambe", discardLog())
+		got, err := r.Evaluate(t.Context(), symphony.GateRequest{
+			Issue: tracker.Issue{ID: "i-1"}, Attempt: 2, AttemptCap: 2, Workspace: t.TempDir(),
+			GateSpec: []byte(`[{"Name":"g","Config":{"Kind":1,"Command":"exit 1"}}]`),
+		})
+		if err != nil || got.Verdict != symphony.GateRed || (len(hub.needHuman) == 1) != escalates {
+			t.Errorf("%s: outcome %+v, %v, escalations %+v", status, got, err, hub.needHuman)
+		}
+	}
+}

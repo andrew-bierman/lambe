@@ -43,6 +43,7 @@ func TestParseWorkflowRejectsInvalidStageGraphs(t *testing.T) {
 		"scalar depends_on":   {"stages: [{id: a}, {id: b, depends_on: a}]", nil, "depends_on must be a list"},
 		"bad harness":         {"stages: [{id: a, harness: claude/}]", nil, "harness must be"},
 		"bad parallel":        {"stages: [{id: a, parallel: 2}]", nil, "parallel must be true or false"},
+		"bad when":            {"stages: [{id: a, when: true}]", nil, "when must be a shell command"},
 		"bad gates":           {"stages: [{id: a, gates: [x]}]", nil, "gates must be a mapping"},
 		"bad template":        {`stages: [{id: a, prompt: "{% nope %}"}]`, nil, "template_parse_error"},
 		"unrelated upstream":  {`stages: [{id: a}, {id: b, prompt: "{{ upstream.a.summary }}"}]`, ErrStageDependency, "upstream.a"},
@@ -76,6 +77,7 @@ func TestParseWorkflowDecodesStages(t *testing.T) {
     depends_on: [plan]
     harness: ${H}/vendor/model
     parallel: true
+    when: test -n "$HOME"
     prompt: "{{ upstream.plan.summary }}"
     gates: {checks: [{type: shell, command: 'test -n "$LAMBE_ISSUE_ID"'}]}
 `
@@ -83,6 +85,7 @@ func TestParseWorkflowDecodesStages(t *testing.T) {
 		{ID: "plan", Prompt: "cost is $5 in $HOME: {{ issue.title }}"},
 		{
 			ID: "build-api", DependsOn: []string{"plan"}, Harness: HarnessChoice{Name: "pi", Model: "vendor/model"}, Parallel: true,
+			When:   `test -n "$HOME"`,
 			Prompt: "{{ upstream.plan.summary }}",
 			Gates:  map[string]any{"checks": []any{map[string]any{"type": "shell", "command": `test -n "$LAMBE_ISSUE_ID"`}}},
 		},

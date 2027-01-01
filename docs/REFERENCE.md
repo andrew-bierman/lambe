@@ -252,6 +252,7 @@ list under `stages`. Setting both keys is an error.
 | `harness` | the run's harness | A built-in harness or [profile](#harness-profiles-and-git-identity), optionally with a model: `claude` or `claude/opus`. The name ends at the first `/`, so `pi/vendor/model` works. Expands `$VAR` |
 | `prompt` | the body alone | Liquid template, added after the `WORKFLOW.md` body |
 | `gates` | none | `dir` or `checks`, and `check_timeout`, as in [`gates`](OVERRIDES.md#keys). Without it, the stage completes when its agent finishes |
+| `when` | always run | Shell command run in the workspace, like a `shell` gate, just before the stage starts: exit 0 runs the stage, 1 skips it, and anything else fails it |
 | `parallel` | `false` | Lets the stage run at the same time as other parallel stages |
 
 Lambe rejects the file when an ID is missing, malformed or repeated, a
@@ -277,6 +278,21 @@ last. `max_turns` applies to each stage separately.
   [many stores](OPERATIONS.md#many-stores), each extra agent also takes a
   `multiplex.max_workers` slot; without a free one the stage waits.
 - On an SSH worker host, stages always run one at a time.
+
+`when` chooses between stages at run time. A skipped stage counts as completed
+with an empty output, so the stages after it run. This sends hard tasks to
+another model, as decided by an earlier stage that wrote `hard` or `easy`:
+
+```yaml
+stages:
+  - {id: triage, harness: claude/sonnet, prompt: Write easy or hard to .git/difficulty.}
+  - {id: build, depends_on: [triage], prompt: Solve it., when: '! grep -q hard .git/difficulty'}
+  - {id: build-hard, depends_on: [build], harness: claude/opus, prompt: Solve it., when: grep -q hard .git/difficulty}
+```
+
+A `when` is asked again each time its stage is about to start, including after
+a rejection. Chain the alternatives with `depends_on`, as above, so that a gate
+of the first can hand the task to the second on the next attempt.
 
 Parallel stages edit the same files without isolation. Mark stages parallel only
 when they do not write to the same paths or run conflicting Git commands. A stage

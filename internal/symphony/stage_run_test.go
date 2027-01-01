@@ -741,3 +741,55 @@ func TestResumeStages(t *testing.T) {
 		})
 	}
 }
+
+// whenGate answers when commands from a table and judges like the gate it wraps.
+type whenGate struct {
+	GateEvaluator
+	answer func(command string, attempt int) (bool, error)
+}
+
+func (g whenGate) CheckStage(_ context.Context, req GateRequest, command string) (bool, error) {
+	return g.answer(command, req.Attempt)
+}
+
+// A skipped stage is completed without an agent, and a rejected attempt asks
+// again, so the work can move from one stage to its alternative.
+func TestWhenChoosesTheStageOnEveryAttempt(t *testing.T) {
+	t.Parallel()
+	f, runner := stageFixture(t,
+		Stage{ID: "easy", When: "easy", GateSpec: []byte(gateSpec)},
+		Stage{ID: "hard", DependsOn: []string{"easy"}, When: "hard"},
+		Stage{ID: "review", DependsOn: []string{"hard"}, Prompt: "[{{ upstream.hard.output }}]"},
+	)
+	f.gate.outcomes = []GateOutcome{{Verdict: GateRed, Output: "nothing written"}, {Verdict: GateRed, Output: "rejected"}, {Verdict: GateGreen}}
+	f.loop.Gates = whenGate{f.loop.Gates, func(command string, attempt int) (bool, error) {
+		return (command == "hard") == (attempt > 1), nil
+	}}
+	tick(t, f, 3)
+	if got := runner.order(); got != "easy hard review hard review" {
+		t.Fatalf("order = %q", got)
+	}
+	if got := runner.recorded()[2].Prompt; !strings.Contains(got, "[hard output]") {
+		t.Errorf("review prompt = %q", got)
+	}
+}
+
+func TestUndecidedWhenFailsTheStage(t *testing.T) {
+	t.Parallel()
+	f, runner := stageFixture(t, Stage{ID: "a", When: "a"}, Stage{ID: "b", DependsOn: []string{"a"}})
+	f.gate.outcomes = []GateOutcome{{Verdict: GateGreen}}
+	f.loop.Gates = whenGate{f.loop.Gates, func(_ string, attempt int) (bool, error) {
+		if attempt == 1 {
+			return false, errors.New("exit 2: no such file")
+		}
+		return true, nil
+	}}
+	tick(t, f, 1)
+	if got := runner.order(); got != "" {
+		t.Fatalf("stages ran without a decision: %q", got)
+	}
+	tick(t, f, 1)
+	if got := runner.order(); got != "a b" {
+		t.Errorf("order after the retry = %q", got)
+	}
+}
