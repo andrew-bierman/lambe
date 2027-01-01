@@ -18,6 +18,7 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/gofrs/flock"
 
+	"github.com/andrew-bierman/lambe/internal/harness"
 	"github.com/andrew-bierman/lambe/internal/logging"
 	"github.com/andrew-bierman/lambe/internal/proc"
 	"github.com/andrew-bierman/lambe/internal/remote"
@@ -416,6 +417,41 @@ func (m *BeadsMaterializer) pouredRootOpen(ctx context.Context, entry materializ
 	return entry.RootID, payload.Status != tracker.StatusClosed, nil
 }
 
+// recoverPour looks for the molecule a pending pour may have created. bd
+// titles a poured root with the formula's name.
+func (m *BeadsMaterializer) recoverPour(ctx context.Context, name string, pending materializedEntry) (materializedEntry, bool, error) {
+	pouredAt, err := time.Parse(time.RFC3339, pending.PouredAt)
+	if err != nil {
+		return pending, true, err
+	}
+	out, err := m.run(ctx, "list", "--all", "--type", "molecule", "--limit", "0", "--json")
+	if err != nil {
+		return pending, true, fmt.Errorf("list molecules: %w: %s", err, out)
+	}
+	var rows []struct {
+		ID        string    `json:"id"`
+		Title     string    `json:"title"`
+		CreatedAt time.Time `json:"created_at"`
+	}
+	// bd may print warnings before the array.
+	start := strings.Index(out, "[")
+	if start < 0 {
+		return pending, true, fmt.Errorf("list molecules: no JSON in %q", out)
+	}
+	if err := json.NewDecoder(strings.NewReader(out[start:])).Decode(&rows); err != nil {
+		return pending, true, fmt.Errorf("list molecules: %w", err)
+	}
+	for _, row := range rows {
+		// Both timestamps are truncated to the second.
+		if row.Title == name && !row.CreatedAt.Before(pouredAt) {
+			m.Log.Info("adopted the molecule of an interrupted pour", "formula", name, "root", row.ID)
+			return materializedEntry{RootID: row.ID, PouredAt: pending.PouredAt}, true, nil
+		}
+	}
+	m.Log.Warn("unresolved pour left no molecule; pouring again", "formula", name)
+	return materializedEntry{}, false, nil
+}
+
 // run executes the bd CLI in the tracker directory. The first argv element
 // is the bd subcommand; the binary path is prepended here so callers pass
 // logical arguments only.
@@ -482,7 +518,19 @@ func (m *BeadsMaterializer) Materialize(ctx context.Context, f Formula) error {
 		return err
 	}
 	if entry.Pending {
-		return fmt.Errorf("formula %s has an unresolved pour; inspect tracker and reconcile %s before retrying", f.Name, m.ledgerPath())
+		// A pour was interrupted or failed. The tracker says which: adopt the
+		// molecule it left, or forget the intent and pour again.
+		if entry, exists, err = m.recoverPour(ctx, f.Name, entry); err != nil {
+			return fmt.Errorf("recover unresolved pour of %s: %w", f.Name, err)
+		}
+		if exists {
+			entries[f.Name] = entry
+		} else {
+			delete(entries, f.Name)
+		}
+		if err := m.saveLedger(entries); err != nil {
+			return err
+		}
 	}
 	if rootID, live, err := m.pouredRootOpen(ctx, entry); err != nil {
 		return err
@@ -1566,6 +1614,10 @@ func (w *worker) runTurn(ctx, daemonCtx context.Context, s *session, spaces Work
 		return true
 	}
 
+	if err != nil && harness.PermanentFailure(err.Error()) && w.parkRefused(ctx, s, turnFailure(res.Exit, err), log) {
+		return true
+	}
+
 	if err != nil || res.Exit != TurnSuccess {
 		log.Info("turn failed, scheduling failure retry", "turn", s.turn, "error", err)
 		w.fail(s, turnFailure(res.Exit, err))
@@ -1698,6 +1750,34 @@ func (l *Loop) releaseSession(ctx context.Context, s *session, reason string) bo
 	}
 	l.progress(s, "stopped: "+reason, nil)
 	l.removeCheckpoint(s.issue.ID)
+	return true
+}
+
+// SessionDiscarder is an optional AgentRunner seam: it forgets an issue's
+// backend conversation so the next run starts a new one.
+type SessionDiscarder interface {
+	DiscardSession(ctx context.Context, issueID string)
+}
+
+// parkRefused hands a run the provider permanently refused to a human, and
+// drops its conversation, which can carry the refused model. It reports false
+// when the issue could not be parked, so the caller retries as usual.
+func (w *worker) parkRefused(ctx context.Context, s *session, reason string, log *slog.Logger) bool {
+	parker, ok := w.loop.Tracker.(tracker.Parker)
+	if !ok {
+		return false
+	}
+	reason = strings.ToValidUTF8(reason[:min(len(reason), maxRetryError)], "")
+	if err := parker.Park(ctx, s.issue.ID, reason, ""); err != nil {
+		log.Error("park refused run", "error", err)
+		return false
+	}
+	log.Error("provider refused the run; parked as needs-human", "error", reason)
+	if d, ok := w.loop.Runner.(SessionDiscarder); ok {
+		d.DiscardSession(ctx, s.issue.ID)
+	}
+	// The coordinator releases the claim and keeps the workspace.
+	w.refreshStop = issueInactive
 	return true
 }
 

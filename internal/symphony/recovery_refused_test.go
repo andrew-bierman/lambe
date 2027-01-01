@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package symphony
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/andrew-bierman/lambe/internal/tracker"
+)
+
+type refusedRunner struct {
+	*fakeRunner
+	discarded []string
+}
+
+func (r *refusedRunner) RunTurn(ctx context.Context, req TurnRequest) (TurnResult, error) {
+	res, _ := r.fakeRunner.RunTurn(ctx, req)
+	return res, errors.New("pi turn failed: 403: Model 'm' is not allowed for virtual key 'pi'")
+}
+
+func (r *refusedRunner) DiscardSession(_ context.Context, id string) {
+	r.discarded = append(r.discarded, id)
+}
+
+type parkingTracker struct {
+	*fakeTracker
+	reason string
+}
+
+func (p *parkingTracker) Park(_ context.Context, id, reason, _ string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.reason = reason
+	issue := p.issues[id]
+	issue.Status, issue.State = "needs-human", "needs-human"
+	p.issues[id] = issue
+	return nil
+}
+
+func (p *parkingTracker) Unpark(context.Context, string, string) error { return nil }
+
+func (p *parkingTracker) HasActionReceipt(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+
+// Release matches bd, which only unclaims running or open work.
+func (p *parkingTracker) Release(ctx context.Context, id string) error {
+	p.mu.Lock()
+	parked := p.issues[id].Status == "needs-human"
+	p.mu.Unlock()
+	if parked {
+		return tracker.ErrNotOwner
+	}
+	return p.fakeTracker.Release(ctx, id)
+}
+
+var _ tracker.Parker = (*parkingTracker)(nil)
+
+func TestRefusedTurnParksInsteadOfRetrying(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, "work {{ issue }}")
+	runner := &refusedRunner{fakeRunner: newFakeRunner()}
+	parker := &parkingTracker{fakeTracker: f.tr}
+	f.loop.Runner, f.loop.Tracker = runner, parker
+	for range 3 {
+		if err := f.loop.Tick(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if runner.count() != 1 {
+		t.Fatalf("turns = %d, want 1", runner.count())
+	}
+	if parker.reason == "" {
+		t.Fatal("issue was not parked with the provider's message")
+	}
+	if len(runner.discarded) != 1 || runner.discarded[0] != "i-1" {
+		t.Fatalf("discarded sessions = %v", runner.discarded)
+	}
+}
+
+func TestUnresolvedPourRecoversItself(t *testing.T) {
+	t.Parallel()
+	pouredAt := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+	later := time.Now().UTC().Format(time.RFC3339)
+	for name, tc := range map[string]struct{ list, want string }{
+		"nothing poured": {"[]", "new-root"},
+		"left a root":    {`[{"id":"left-root","title":"repeat","created_at":"` + later + `"}]`, "left-root"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			script := filepath.Join(dir, "bd")
+			body := "#!/bin/sh\ncase \"$1\" in\n list) echo '" + tc.list + "';;\n show) echo '[{\"status\":\"open\"}]';;\n mol) echo 'Root issue: new-root';;\nesac\n"
+			if err := os.WriteFile(script, []byte(body), 0o700); err != nil { // #nosec G306 -- private executable test fixture
+				t.Fatal(err)
+			}
+			m := &BeadsMaterializer{Bin: script, Dir: dir, Log: slog.Default()}
+			if err := m.saveLedger(map[string]materializedEntry{"repeat": {Pending: true, PouredAt: pouredAt}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.Materialize(t.Context(), Formula{Name: "repeat"}); err != nil {
+				t.Fatal(err)
+			}
+			entries, err := m.loadLedger()
+			if err != nil || entries["repeat"].Pending || entries["repeat"].RootID != tc.want {
+				t.Fatalf("ledger = %+v, %v", entries, err)
+			}
+		})
+	}
+}

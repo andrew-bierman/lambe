@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -98,6 +99,8 @@ type Driver struct {
 
 	classifier *LimitClassifier
 	sessionID  string // adopted from get_state when Options.SessionID is empty
+	// sessionFile is where Pi keeps the conversation, from get_state.
+	sessionFile string
 
 	runMu  sync.Mutex // serializes Run
 	lifeMu sync.Mutex // serializes Start, Resume and Close
@@ -495,6 +498,21 @@ func (d *Driver) Close(ctx context.Context) error {
 	return err
 }
 
+// DiscardSession renames the conversation file so that the next start under
+// the same session id begins a new one. The old file is kept for reading.
+func (d *Driver) DiscardSession() error {
+	d.mu.Lock()
+	path := d.sessionFile
+	d.mu.Unlock()
+	if path == "" {
+		return nil
+	}
+	if err := os.Rename(path, path+".discarded"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("discard session: %w", err)
+	}
+	return nil
+}
+
 // --- internals ---
 
 // errClosed is returned for a Start or Resume after Close: a process spawned
@@ -577,6 +595,7 @@ func (d *Driver) refreshState(ctx context.Context, client *Client) error {
 	}
 	d.mu.Lock()
 	d.streaming = state.IsStreaming
+	d.sessionFile = state.SessionFile
 	if d.sessionID == "" {
 		d.sessionID = state.SessionID
 	}
