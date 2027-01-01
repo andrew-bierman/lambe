@@ -381,7 +381,10 @@ The reviewer executes a separate session against the HEAD-pinned copies of
 `WORKFLOW.md`), so uncommitted working-tree edits cannot weaken the gate. A
 non-clean verdict retries the build with the findings; after `max_cycles`
 failed cycles the issue moves to needs-human and its findings are readable
-through the state API. `edits` must be `false` and `max_cycles` must be at
+through the state API. Every completed review records its verdict and summary
+in the task's `lambe_review_verdict` and `lambe_review_summary` metadata, and
+the daemon logs one `review gate checked` line with the gate name, reviewer,
+model, result and duration. `edits` must be `false` and `max_cycles` must be at
 least 1; both are validated when the gate is parsed.
 
 ## Watching agent work

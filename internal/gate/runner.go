@@ -388,7 +388,9 @@ func (r *Runner) Evaluate(ctx context.Context, req symphony.GateRequest) (sympho
 	var output, errOutput string
 	var infra, anyRed, reviewEscalated bool
 	for _, spec := range specs {
+		start := time.Now()
 		v, out, isInfra, parked, err := r.evaluateSpec(ctx, spec.Config, req)
+		r.logGateCheck(req, spec, v, time.Since(start), err)
 		if errors.Is(err, remote.ErrUnreachable) {
 			return symphony.GateOutcome{Verdict: symphony.GateErr, Output: out}, fmt.Errorf("gate on host %s: %w", req.Host, err)
 		}
@@ -421,6 +423,49 @@ func (r *Runner) Evaluate(ctx context.Context, req symphony.GateRequest) (sympho
 		return symphony.GateOutcome{Verdict: symphony.GateGreen, Output: output}, nil
 	}
 	return r.settleGreen(ctx, req, output)
+}
+
+// logGateCheck emits one diagnostic line per gate check with the gate's
+// name, result and duration. Review gates also name the reviewer and model
+// that produced the verdict.
+func (r *Runner) logGateCheck(req symphony.GateRequest, spec Spec, verdict symphony.GateVerdict, duration time.Duration, err error) {
+	logger := r.Log
+	if logger == nil {
+		logger = slog.Default()
+	}
+	name := spec.Name
+	if name == "" {
+		name = spec.Config.Kind.String()
+	}
+	result := "pass"
+	switch {
+	case err != nil || verdict == symphony.GateErr:
+		result = "error"
+	case verdict == symphony.GateRed:
+		result = "fail"
+	}
+	attrs := []any{
+		"issue", req.Issue.ID,
+		"gate", name,
+		"name", name,
+		"kind", spec.Config.Kind.String(),
+		"result", result,
+		"verdict", result,
+		"duration", duration.String(),
+	}
+	if err != nil {
+		attrs = append(attrs, "error", err)
+	}
+	if spec.Config.Kind == KindReview {
+		reviewer := ParseReviewIdentity(spec.Config.Reviewer.Name, spec.Config.Reviewer.Model)
+		attrs = append(attrs, "reviewer", reviewer.String())
+		if reviewer.Model != "" {
+			attrs = append(attrs, "model", reviewer.Model)
+		}
+		logger.Info("review gate checked", attrs...)
+		return
+	}
+	logger.Info("gate check", attrs...)
 }
 
 // evaluateSpec runs one gate config and returns its verdict, output, whether
