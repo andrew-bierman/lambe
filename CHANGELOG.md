@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The daemon now really parks a refused run: its tracker wrapper hid the park operation.
+- `lambe status` shows why an issue needs a human, not only its last gate output.
 - A provider's "unknown model" refusal also parks the task instead of retrying.
 - A turn the provider refuses for good, such as a model the key does not allow or an invalid API key, parks the task as needs-human with the provider's message instead of retrying. Pi's conversation is set aside, so a later retry does not resume it on the refused model.
 - A formula pour that failed or was interrupted recovers on the next scan: lambe adopts the molecule it left, or pours again. It no longer stops until the ledger is edited by hand.

@@ -294,9 +294,9 @@ func renderReport(w io.Writer, rep Report, store string) error {
 	for _, d := range rep.Deferred {
 		deferred.rows = append(deferred.rows, fmt.Sprintf("%s\t%s", d.Issue, d.WakeAt.Format(time.RFC3339)))
 	}
-	human := reportSection{title: "needs human:", header: "ISSUE\tLAST GATE OUTPUT", none: "(none)"}
+	human := reportSection{title: "needs human:", header: "ISSUE\tREASON", none: "(none)"}
 	for _, n := range rep.NeedsHuman {
-		human.rows = append(human.rows, fmt.Sprintf("%s\t%s", n.Issue, orDash(n.LastGateOutput)))
+		human.rows = append(human.rows, fmt.Sprintf("%s\t%s", n.Issue, orDash(summarizeGateOutput(n.Reason))))
 	}
 	orphaned := reportSection{
 		title:  "orphaned claims (no continuation state; release with `" + release + "`):",

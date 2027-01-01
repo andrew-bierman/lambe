@@ -117,6 +117,9 @@ type FilteredTracker struct {
 	Eligible func(labels []string) bool
 }
 
+// Unwrap returns the filtered tracker, for its optional interfaces.
+func (f *FilteredTracker) Unwrap() tracker.Tracker { return f.Tracker }
+
 // Dispatchable implements tracker.Tracker with the machine filter applied.
 func (f *FilteredTracker) Dispatchable(ctx context.Context, q tracker.DispatchQuery) ([]tracker.Issue, error) {
 	issues, err := f.Tracker.Dispatchable(ctx, q)

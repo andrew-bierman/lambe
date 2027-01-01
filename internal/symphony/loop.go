@@ -1763,7 +1763,12 @@ type SessionDiscarder interface {
 // drops its conversation, which can carry the refused model. It reports false
 // when the issue could not be parked, so the caller retries as usual.
 func (w *worker) parkRefused(ctx context.Context, s *session, reason string, log *slog.Logger) bool {
-	parker, ok := w.loop.Tracker.(tracker.Parker)
+	tr := w.loop.Tracker
+	// The daemon's filtering wrapper embeds Tracker, which hides Park.
+	if u, wrapped := tr.(interface{ Unwrap() tracker.Tracker }); wrapped {
+		tr = u.Unwrap()
+	}
+	parker, ok := tr.(tracker.Parker)
 	if !ok {
 		return false
 	}
