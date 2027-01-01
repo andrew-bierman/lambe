@@ -107,7 +107,7 @@ func planRun(cfg *config.Config, layers overrides.Layers, route config.NamedWork
 	}
 	front, err := overrides.FromWorkflow(wf, filepath.Dir(route.Path))
 	if err != nil {
-		return fail(err)
+		return fail(fmt.Errorf("%s: %w", route.Path, err))
 	}
 	harnessName := cmp.Or(route.Harness, cfg.Harness, "pi")
 	target := overrides.Target{Role: route.Name}
@@ -129,7 +129,7 @@ func planRun(cfg *config.Config, layers overrides.Layers, route config.NamedWork
 		return fail(fmt.Errorf("supervisor.turn_timeout (%s) must exceed silence_timeout (%s)", turn, silence))
 	}
 	if plan.Stages, err = planStages(cfg, filepath.Dir(route.Path), wf); err != nil {
-		return fail(err)
+		return fail(fmt.Errorf("%s: %w", route.Path, err))
 	}
 	if plan.Gates, err = planGates(cfg, route, plan.Settings); err != nil {
 		return fail(fmt.Errorf("%w: %w", errGates, err))
@@ -159,7 +159,7 @@ func planStages(cfg *config.Config, dir string, wf *symphony.Workflow) ([]sympho
 		if settings.GateDir != nil {
 			specs, err = gate.LoadDir(*settings.GateDir)
 			if err == nil && len(specs) == 0 {
-				err = fmt.Errorf("no completion gates in %s", *settings.GateDir)
+				err = fmt.Errorf("%w in %s", ErrNoGates, *settings.GateDir)
 			}
 			if err != nil {
 				unloaded = cmp.Or(unloaded, fail(fmt.Errorf("%w: %w", errGates, err)))
@@ -187,6 +187,10 @@ func CheckStages(cfg *config.Config, path string, wf *symphony.Workflow) error {
 // errGates marks a plan whose settings are valid but whose gates cannot load.
 var errGates = errors.New("completion gates unavailable")
 
+// ErrNoGates marks a gate source that defines no completion gates at all. It
+// is the only gate error whose fix is to add one.
+var ErrNoGates = errors.New("no completion gates")
+
 // planGates loads the completion gates a run is judged by.
 func planGates(cfg *config.Config, route config.NamedWorkflow, s overrides.Settings) ([]gate.Spec, error) {
 	dir := route.GateDir
@@ -205,7 +209,7 @@ func planGates(cfg *config.Config, route config.NamedWorkflow, s overrides.Setti
 		return nil, err
 	}
 	if len(specs) == 0 {
-		return nil, fmt.Errorf("no completion gates in %s", dir)
+		return nil, fmt.Errorf("%w in %s", ErrNoGates, dir)
 	}
 	return specs, nil
 }
