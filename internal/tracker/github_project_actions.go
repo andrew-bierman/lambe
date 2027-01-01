@@ -114,7 +114,14 @@ func (p *GitHubProject) Release(ctx context.Context, id string) error {
 		return fmt.Errorf("release %s: not owned by %s: %w", id, p.cfg.Actor, ErrNotOwner)
 	}
 	status := slotTodo
-	if now := p.logicalStatus(*item); now == StatusNeedsHuman || now == StatusBlocked {
+	switch p.logicalStatus(*item) {
+	case StatusNeedsHuman:
+		// A label or reason alone can mark it parked. Its column must not stay
+		// "In progress" without an owner, which nothing would pick up.
+		if _, err := p.parkStatusLocked(); err == nil {
+			status = slotNeedsHuman
+		}
+	case StatusBlocked:
 		status = slotNone
 	}
 	meta := cloneMeta(item.Meta)

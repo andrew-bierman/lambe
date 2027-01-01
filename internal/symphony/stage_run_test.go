@@ -808,6 +808,25 @@ func TestWhenIsNotAskedAgainForAStartedStage(t *testing.T) {
 	}
 }
 
+// The reason reaches the stage that takes over even across a skipped one.
+func TestHandoffReasonCrossesASkippedStage(t *testing.T) {
+	t.Parallel()
+	f, runner := stageFixture(t,
+		Stage{ID: "cheap", When: "cheap", GateSpec: []byte(gateSpec)},
+		Stage{ID: "mid", DependsOn: []string{"cheap"}, When: "mid"},
+		Stage{ID: "hard", DependsOn: []string{"mid"}, When: "hard"},
+	)
+	f.gate.outcomes = []GateOutcome{{Verdict: GateRed, Output: "no tests"}, {Verdict: GateGreen}}
+	f.loop.Gates = whenGate{f.loop.Gates, func(command string, attempt int) (bool, error) {
+		return command == map[int]string{1: "cheap", 2: "hard"}[attempt], nil
+	}}
+	tick(t, f, 2)
+	calls := runner.recorded()
+	if got := runner.order(); got != "cheap hard" || !strings.Contains(calls[1].Prompt, "no tests") {
+		t.Errorf("order = %q, last prompt = %q", got, calls[len(calls)-1].Prompt)
+	}
+}
+
 func TestSkippedLastStageLeavesTheOutputBeforeIt(t *testing.T) {
 	t.Parallel()
 	f, _ := stageFixture(t, Stage{ID: "easy"}, Stage{ID: "hard", DependsOn: []string{"easy"}, When: "hard"})

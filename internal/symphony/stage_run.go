@@ -640,15 +640,27 @@ func (p *stagePass) render(stage Stage, run stageRun, turn int) (string, error) 
 	if s.lastGate != "" {
 		prompt += "\n\nPrevious attempt was rejected by the gate. Gate output:\n" + s.lastGate
 	}
-	for _, dep := range stage.DependsOn {
-		if before := p.get(dep); before.When == whenSkip && before.LastGate != "" {
-			prompt += fmt.Sprintf("\n\nStage %q did this work before and its gate rejected it. Gate output:\n%s", dep, before.LastGate)
+	for _, id := range p.skippedBefore(stage) {
+		if before := p.get(id); before.LastGate != "" {
+			prompt += fmt.Sprintf("\n\nStage %q did this work before and its gate rejected it. Gate output:\n%s", id, before.LastGate)
 		}
 	}
 	if run.LastGate != "" {
 		prompt += "\n\nThe previous attempt at this stage was rejected by its gate. Gate output:\n" + run.LastGate
 	}
 	return prompt, nil
+}
+
+// skippedBefore lists the stages skipped by their when command directly before
+// stage: the alternatives whose work it may be taking over.
+func (p *stagePass) skippedBefore(stage Stage) []string {
+	var skipped []string
+	for _, dep := range stage.DependsOn {
+		if p.get(dep).When == whenSkip && !slices.Contains(skipped, dep) {
+			skipped = append(append(skipped, p.skippedBefore(p.stages[dep])...), dep)
+		}
+	}
+	return skipped
 }
 
 // judge evaluates the stage's own gates on its settled output. A gate that

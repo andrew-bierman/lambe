@@ -293,9 +293,10 @@ stages:
   - {id: build-hard, depends_on: [build], harness: claude/opus, prompt: Solve it., when: grep -qx hard .git/difficulty}
 ```
 
-A `when` is asked once per attempt, so a stage it started is finished even if
-the stage's own work would change the answer. It is asked again after a
-rejection. Chain the alternatives with `depends_on`, as above: a gate of the
+A stage that `when` has started is finished without asking again, even if its
+own work would change the answer or another stage's failure ends the attempt.
+After a rejection it is asked again. If it then says no, the stage's own gates
+do not run again, so only later stages and the run's gates judge that work. Chain the alternatives with `depends_on`, as above: a gate of the
 first can then hand the task to the second on the next attempt, whose prompt
 includes that gate's output. If the last stage is skipped, the run's gates get
 the output of the stages before it. A `when` that still decides neither way at
