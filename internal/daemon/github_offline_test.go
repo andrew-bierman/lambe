@@ -199,8 +199,37 @@ func TestGitHubProjectStatusAndBuildReportSingleBoardRead(t *testing.T) {
 	if len(rep.Active) != 1 || len(rep.Queue) != 1 {
 		t.Fatalf("BuildReport active=%d queue=%d, want 1/1", len(rep.Active), len(rep.Queue))
 	}
+	if rep.StatusCounts["In progress"] != 1 || rep.StatusCounts["Todo"] != 1 {
+		t.Fatalf("BuildReport status counts = %+v, want In progress=1 Todo=1", rep.StatusCounts)
+	}
 	if got := countLogLines(t, logPath, "project item-list"); got != 2 {
 		t.Fatalf("cumulative item-list board reads after Status+BuildReport = %d, want 2 (1 each)", got)
+	}
+}
+
+func TestGitHubProjectReadQueueSingleBoardRead(t *testing.T) {
+	dir := writeOfflineFakeGH(t)
+	logPath := filepath.Join(dir, "gh-calls.log")
+	t.Setenv("HOME", t.TempDir())
+	repoDir := t.TempDir()
+	cfg := &config.Config{
+		Trackers: []config.Tracker{{
+			Name: "hq", Type: "github-project", Path: repoDir,
+			Owner: "andrew-bierman", ProjectNumber: 5, Repo: "andrew-bierman/lambe",
+			StatusField: "Status", StatusTodo: "Todo", StatusInProgress: "In progress",
+			StatusInReview: "In review", StatusNeedsHuman: "Needs Human", StatusDone: "Done",
+		}},
+	}
+
+	queue, err := daemon.ReadQueue(context.Background(), cfg, "lambe@host")
+	if err != nil {
+		t.Fatalf("daemon.ReadQueue: %v", err)
+	}
+	if queue.StatusCounts["In progress"] != 1 || queue.StatusCounts["Todo"] != 1 {
+		t.Fatalf("ReadQueue status counts = %+v, want In progress=1 Todo=1", queue.StatusCounts)
+	}
+	if got := countLogLines(t, logPath, "project item-list"); got != 1 {
+		t.Fatalf("ReadQueue item-list board reads = %d, want 1 shared read", got)
 	}
 }
 

@@ -183,6 +183,8 @@ func ReadQueue(ctx context.Context, cfg *config.Config, actor string) (httpstate
 	if len(cfg.Trackers) == 0 {
 		return httpstate.Queue{}, errors.New("no trackers configured")
 	}
+	ctx, release := tracker.WithReadSnapshotScope(ctx)
+	defer release()
 	local, err := OpenTracker(cfg.Trackers[0], "", actor)
 	if err != nil {
 		return httpstate.Queue{}, fmt.Errorf("open tracker %s: %w", cfg.Trackers[0].Name, err)
@@ -193,6 +195,11 @@ func ReadQueue(ctx context.Context, cfg *config.Config, actor string) (httpstate
 		return httpstate.Queue{}, err
 	}
 	queue := httpstate.Queue{AsOf: time.Now(), Rows: make([]httpstate.QueueRow, 0, len(rows))}
+	if counter, ok := local.(tracker.StatusCounter); ok {
+		if counts, err := counter.StatusCounts(ctx); err == nil {
+			queue.StatusCounts = counts
+		}
+	}
 	for _, row := range rows {
 		qr := httpstate.QueueRow{
 			ID:      row.ID,

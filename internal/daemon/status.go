@@ -83,6 +83,9 @@ type Report struct {
 	// label lanes, read in the same grouped pass as every other section so
 	// the report, the queue route, and the TUI share one canonical result.
 	Queue []tracker.ReadinessRow
+	// StatusCounts counts board issues and pull requests by status name when
+	// the tracker can count statuses, and is nil otherwise.
+	StatusCounts map[string]int
 	// Orphaned lists recovered claims with no continuation state that the
 	// daemon keeps (or kept) heartbeating; see `lambe claims`.
 	Orphaned []symphony.OrphanClaim
@@ -119,6 +122,11 @@ func BuildReport(ctx context.Context, tr tracker.Tracker, labels, routeLabels []
 	// retries it.
 	if rows, err := tracker.QueueReadiness(ctx, tr, labels, routeLabels); err == nil {
 		rep.Queue = rows
+	}
+	if counter, ok := tr.(tracker.StatusCounter); ok {
+		if counts, err := counter.StatusCounts(ctx); err == nil {
+			rep.StatusCounts = counts
+		}
 	}
 	return rep, nil
 }

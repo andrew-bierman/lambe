@@ -647,3 +647,141 @@ func TestServicePATHExtra(t *testing.T) {
 		t.Errorf("PATH = %q", got)
 	}
 }
+
+// fakeDoctorGH installs a fake gh for github-project doctor checks. Reads
+// serve an empty project and the given status field options; calls are
+// appended to calls.log so a test can tell whether a write escaped.
+func fakeDoctorGH(t *testing.T, options []string, graphqlBody string) (callsPath string) {
+	t.Helper()
+	dir := t.TempDir()
+	callsPath = filepath.Join(dir, "calls.log")
+	items := `{"items":[]}`
+	fields := `{"fields":[{"id":"PVTSSF_status","name":"Status","options":[`
+	for i, name := range options {
+		if i > 0 {
+			fields += ","
+		}
+		raw, err := json.Marshal(name)
+		must(t, err)
+		fields += `{"id":"opt` + string(rune('a'+i)) + `","name":` + string(raw) + `}`
+	}
+	fields += `]}]}`
+	if graphqlBody == "" {
+		graphqlBody = `exec sh -c 'echo "no graphql in offline test" >&2; exit 1'`
+	}
+	script := `#!/bin/sh
+echo "$*" >> '` + callsPath + `'
+case "$1 $2" in
+  "api graphql") ` + graphqlBody + ` ;;
+  "project item-list") echo '` + items + `' ;;
+  "project field-list") echo '` + fields + `' ;;
+  "project item-edit"|"project item-add"|"issue edit"|"issue comment"|"issue close"|"issue create") exit 0 ;;
+  *) echo "unexpected fake gh: $*" >&2; exit 2 ;;
+esac
+`
+	gh := filepath.Join(dir, "gh")
+	must(t, os.WriteFile(gh, []byte(script), 0o700)) // #nosec G306 -- private test fixture executable
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return callsPath
+}
+
+// githubDoctorConfig loads a github-project config with the given status
+// names and a gate outside .beads, ready for checkTracker.
+func githubDoctorConfig(t *testing.T, extraTracker string) *config.Config {
+	t.Helper()
+	dir := t.TempDir()
+	repo := filepath.Join(dir, "repo")
+	must(t, os.MkdirAll(filepath.Join(repo, "gates"), 0o750))
+	must(t, os.WriteFile(filepath.Join(repo, "gates", "g.formula.toml"), []byte("[gate]\ntype = \"shell\"\ncommand = \"true\"\n"), 0o600))
+	wf := filepath.Join(repo, "WORKFLOW.md")
+	must(t, os.WriteFile(wf, []byte("---\n---\nWork {{ issue }}\n"), 0o600))
+	cfgPath := filepath.Join(dir, "config.yaml")
+	yaml := "harness: acp\nacp:\n  command: [\"sh\"]\nworkflow_path: " + wf +
+		"\nworkflows:\n  - name: general\n    label: lambe:general\n    path: " + wf +
+		"\n    gate_dir: " + filepath.Join(repo, "gates") +
+		"\ntrackers:\n  - name: hq\n    type: github-project\n    path: " + repo +
+		"\n    owner: andrew-bierman\n    project_number: 5\n    repo: andrew-bierman/lambe\n" + extraTracker
+	must(t, os.WriteFile(cfgPath, []byte(yaml), 0o600))
+	cfg, err := config.Load(config.Options{File: cfgPath, Env: []string{}})
+	must(t, err)
+	return cfg
+}
+
+func trackerStatusResult(t *testing.T, rs []checkResult) *checkResult {
+	t.Helper()
+	for i := range rs {
+		if rs[i].Name == "tracker-status" {
+			return &rs[i]
+		}
+	}
+	return nil
+}
+
+// TestDoctorGitHubStatusNamesUseTrimmedCaseInsensitiveMatch drives
+// checkTracker against a real board option list. Default "In Progress" and
+// "In Review" work with "In progress" and "In review", so only the genuinely
+// absent default is warned, with its Blocked fallback named.
+func TestDoctorGitHubStatusNamesUseTrimmedCaseInsensitiveMatch(t *testing.T) {
+	fakeDoctorGH(t, []string{"Backlog", "Ready", "Todo", "In progress", "In review", "Blocked", "Done"}, "")
+	cfg := githubDoctorConfig(t, "")
+	rs := checkTracker(context.Background(), cfg)
+	warn := trackerStatusResult(t, rs)
+	if warn == nil || warn.Status != statusWarn {
+		t.Fatalf("checkTracker = %+v, want a tracker-status warning", rs)
+	}
+	if !strings.Contains(warn.Detail, `status_needs_human "Needs Human"`) || !strings.Contains(warn.Detail, `falls back to "Blocked"`) {
+		t.Errorf("warning = %q, want the absent Needs Human and its Blocked fallback", warn.Detail)
+	}
+	for _, matched := range []string{"status_todo", "status_in_progress", "status_in_review", "status_done"} {
+		if strings.Contains(warn.Detail, matched) {
+			t.Errorf("warning names %s, which matches the board case-insensitively: %q", matched, warn.Detail)
+		}
+	}
+}
+
+func TestDoctorGitHubStatusNamesFlagRealMismatch(t *testing.T) {
+	fakeDoctorGH(t, []string{"Todo", "Doing", "Review", "Done"}, "")
+	cfg := githubDoctorConfig(t, "")
+	cfg.Trackers[0].StatusInProgress = "Doing"
+	cfg.Trackers[0].StatusInReview = "Review"
+	cfg.Trackers[0].StatusNeedsHuman = "Needs Human"
+	rs := checkTracker(context.Background(), cfg)
+	warn := trackerStatusResult(t, rs)
+	if warn == nil || warn.Status != statusWarn {
+		t.Fatalf("checkTracker = %+v, want tracker-status warning for absent names", rs)
+	}
+	if !strings.Contains(warn.Detail, `status_needs_human "Needs Human"`) {
+		t.Errorf("warning = %q, want absent needs-human", warn.Detail)
+	}
+	if strings.Contains(warn.Detail, "status_in_progress") || strings.Contains(warn.Detail, "status_in_review") || strings.Contains(warn.Detail, "status_todo") || strings.Contains(warn.Detail, "status_done") {
+		t.Errorf("warning names configured board options as missing: %q", warn.Detail)
+	}
+	if strings.Contains(warn.Detail, "falls back") {
+		t.Errorf("warning claims a fallback the board does not have: %q", warn.Detail)
+	}
+}
+
+// TestDoctorGitHubProbeDeadline pins that checkTracker probes under the
+// paged-read deadline and does not hang on a stalled board.
+func TestDoctorGitHubProbeDeadline(t *testing.T) {
+	old := githubDoctorTimeout
+	defer func() { githubDoctorTimeout = old }()
+	if old < 2*time.Minute {
+		t.Fatalf("githubDoctorTimeout = %s, want at least 2m for a paged read", old)
+	}
+	githubDoctorTimeout = 150 * time.Millisecond
+	fakeDoctorGH(t, []string{"Todo", "Done"}, "exec sleep 30")
+	cfg := githubDoctorConfig(t, "")
+	start := time.Now()
+	rs := checkTracker(context.Background(), cfg)
+	elapsed := time.Since(start)
+	if elapsed > 3*time.Second {
+		t.Fatalf("checkTracker took %s, want the short probe deadline enforced", elapsed)
+	}
+	if len(rs) == 0 || rs[0].Name != "tracker" || rs[0].Status != statusFail {
+		t.Fatalf("checkTracker = %+v, want a failed tracker probe", rs)
+	}
+	if !strings.Contains(rs[0].Detail, "deadline") && !strings.Contains(rs[0].Detail, "context") {
+		t.Errorf("failure = %q, want a timeout/cancellation from the probe deadline", rs[0].Detail)
+	}
+}

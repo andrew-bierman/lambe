@@ -311,16 +311,33 @@ func TestActionsStopRestartRetry(t *testing.T) {
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("audit mode = %v, %v", info.Mode(), err)
 	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
 	var phases []string
-	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n")[:4] {
+	var stopReceipt string
+	stopLines := 0
+	for _, line := range lines {
 		var got auditLine
 		if err := json.Unmarshal([]byte(line), &got); err != nil {
 			t.Fatal(err)
 		}
 		phases = append(phases, got.Action+"/"+got.Phase)
+		if got.Action == "stop" && got.IdempotencyKey == "stop-1" {
+			if got.StopReason != "wrong branch" || got.Receipt == "" {
+				t.Errorf("stop audit line = %+v, want key stop-1 and reason wrong branch", got)
+			}
+			if stopReceipt == "" {
+				stopReceipt = got.Receipt
+			} else if got.Receipt != stopReceipt {
+				t.Errorf("stop receipt = %q, want %q", got.Receipt, stopReceipt)
+			}
+			stopLines++
+		}
 	}
-	if want := "add/attempt add/ok stop/attempt stop/ok"; strings.Join(phases, " ") != want {
-		t.Fatalf("audit = %v, want %s", phases, want)
+	if stopLines != 2 {
+		t.Fatalf("stop-1 audit lines = %d, want exactly attempt+ok without replay duplicates: %v", stopLines, phases)
+	}
+	if want := "add/attempt add/ok stop/attempt stop/ok"; len(phases) < 4 || strings.Join(phases[:4], " ") != want {
+		t.Fatalf("audit = %v, want prefix %s", phases, want)
 	}
 }
 
@@ -389,7 +406,10 @@ func TestActionsReconcileAndRefuse(t *testing.T) {
 	}
 	r.refused(stop("missing"), "k0", http.StatusNotFound, httpstate.CodeNotFound)
 	r.refused(stop("other"), "k1", http.StatusUnprocessableEntity, httpstate.CodeNotOwner)
-	r.refused(stop("bare"), "k2", http.StatusUnprocessableEntity, httpstate.CodeNotStoppable)
+	bare := r.refused(stop("bare"), "k2", http.StatusUnprocessableEntity, httpstate.CodeNotStoppable)
+	if !strings.Contains(bare.Message, `"lambe:repo"`) {
+		t.Errorf("not_stoppable message = %q, want the configured workflow label named", bare.Message)
+	}
 	got := r.refused(httpstate.ActionRequest{Action: httpstate.ActionAdd, Issue: "bare", Workflow: "nope"}, "k3", http.StatusUnprocessableEntity, httpstate.CodeUnknownWorkflow)
 	if len(got.Workflows) != 1 || got.Workflows[0] != "Repo tasks" {
 		t.Fatalf("workflows = %v", got.Workflows)

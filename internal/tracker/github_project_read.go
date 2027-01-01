@@ -311,6 +311,36 @@ func (p *GitHubProject) Init(ctx context.Context) error {
 	return err
 }
 
+// ghNoStatusName is the label GitHub Projects displays for an item with no
+// value in the status field.
+const ghNoStatusName = "No Status"
+
+// StatusCounts implements StatusCounter: every issue and pull request on the
+// board is counted under its displayed status name, including closed and done
+// items. Draft items are not returned by the project read and are excluded.
+// Items without a status are counted as "No Status", and Lambe's own attempt
+// records are skipped.
+func (p *GitHubProject) StatusCounts(ctx context.Context) (map[string]int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	items, err := p.readItemsPolledLocked(ctx)
+	if err != nil {
+		return nil, err
+	}
+	counts := make(map[string]int)
+	for _, item := range items {
+		if hasFold(item.Labels, ghLabelAttempt) {
+			continue
+		}
+		name := strings.TrimSpace(item.StatusName)
+		if name == "" {
+			name = ghNoStatusName
+		}
+		counts[name]++
+	}
+	return counts, nil
+}
+
 // Dispatchable reads the dispatch front from the GitHub Project board.
 func (p *GitHubProject) Dispatchable(ctx context.Context, q DispatchQuery) ([]Issue, error) {
 	if q.Empty() {
