@@ -486,6 +486,11 @@ needs = ["diagnose"]
 # Add a [gate] table here or in a separate *.formula.toml before running
 # Lambe. All configured gates apply to every issue in this tracker.
 # A gate must verify the task independently of the agent's final message.
+# Example (replace the command with your test/check):
+#
+# [gate]
+# type = "shell"
+# command = "go test ./..."
 `
 
 // say prints init progress output; a broken terminal pipe is not a setup
@@ -714,7 +719,7 @@ func runInit(args []string, in io.Reader, out io.Writer) error {
 	}
 	say(out, "  edit %s to taste (prompt, hooks, gates)\n", workflowDst)
 	if found {
-		say(out, "  add a [gate] completion check to %s (or a separate formula); all gates apply to every task\n", formulaDst)
+		say(out, "  add a [gate] table with type = \"shell\" and command = \"...\" to %s (or a separate formula); all gates apply to every task\n", formulaDst)
 	}
 	say(out, "  configure the gate before starting: existing ready issues are dispatched automatically; the starter trigger is disabled\n")
 	say(out, "  lambe doctor   # check config, the task store, the agent, and stall risks\n")

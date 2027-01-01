@@ -169,6 +169,11 @@ func TestDoctorFlagsBrokenPieces(t *testing.T) {
 			t.Errorf("%s = %q, want fail (all: %v)", name, got[name], got)
 		}
 	}
+	for _, r := range diagnose(context.Background(), f.env, f.configPath) {
+		if r.Name == "gates" && (!strings.Contains(r.Fix, "[gate]") || !strings.Contains(r.Fix, "type = \"shell\"") || !strings.Contains(r.Fix, "command =")) {
+			t.Errorf("gates fix should show a complete gate example, got %q", r.Fix)
+		}
+	}
 }
 
 func TestDoctorRejectsStubBeadsDir(t *testing.T) {
