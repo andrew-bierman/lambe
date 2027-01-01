@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -622,6 +623,9 @@ type session struct {
 	// a permanent gate condition is escalated to a human instead of retrying
 	// forever (issue #18).
 	gateErrors int
+	// startFailures counts consecutive turns whose agent could not be
+	// started; see startsExhausted.
+	startFailures atomic.Int32
 	// failover is the run's position in its harness chain.
 	failover failover
 	// agentMark is the private marker exported to every agent of this session,
@@ -1604,6 +1608,9 @@ func (w *worker) runTurn(ctx, daemonCtx context.Context, s *session, spaces Work
 	if errors.Is(err, ErrHarnessStart) && w.startFailed(s, &s.failover, wf.harnessChain(), err) {
 		return replay()
 	}
+	if errors.Is(err, ErrHarnessStart) && w.startsExhausted(s) && w.parkRefused(ctx, s, turnFailure(res.Exit, err), log) {
+		return true
+	}
 
 	if res.Exit == TurnDeferred {
 		switched, until, reason := w.limitReached(s, &s.failover, wf.harnessChain(), res)
@@ -1760,6 +1767,16 @@ type SessionDiscarder interface {
 	DiscardSession(ctx context.Context, sessionID string)
 }
 
+// maxStartFailures is how many times in a row an agent may fail to start
+// before the run is parked: a broken workspace or install does not heal.
+const maxStartFailures = 3
+
+// startsExhausted counts a start failure that no fallback harness took over
+// and reports whether the run should stop retrying.
+func (w *worker) startsExhausted(s *session) bool {
+	return !w.interrupted && s.startFailures.Add(1) >= maxStartFailures
+}
+
 // parkRefused hands a run the provider permanently refused to a human. It
 // reports false when the issue could not be parked, so the caller retries as
 // usual. Callers drop the refused conversation after it succeeds, since it can
@@ -1779,7 +1796,7 @@ func (w *worker) parkRefused(ctx context.Context, s *session, reason string, log
 		log.Error("park refused run", "error", err)
 		return false
 	}
-	log.Error("provider refused the run; parked as needs-human", "error", reason)
+	log.Error("run cannot proceed; parked as needs-human", "error", reason)
 	// The coordinator releases the claim and keeps the workspace.
 	w.refreshStop = issueInactive
 	return true

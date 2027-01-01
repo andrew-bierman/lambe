@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An agent that cannot start three times in a row parks the task as needs-human instead of retrying for ever.
 - The daemon now really parks a refused run: its tracker wrapper hid the park operation.
 - `lambe status` shows why an issue needs a human, not only its last gate output.
 - A provider's "unknown model" refusal also parks the task instead of retrying.
