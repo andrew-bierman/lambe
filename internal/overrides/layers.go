@@ -254,11 +254,7 @@ func ParseLocal(content []byte, dir string, env symphony.EnvLookup) (*Scope, err
 
 // FromWorkflow decodes the settings Lambe adds to WORKFLOW.md front matter.
 func FromWorkflow(wf *symphony.Workflow, dir string) (*Settings, error) {
-	s, err := decoder{dir: dir, expanded: true}.settings("", wf.Extensions)
-	if err != nil {
-		return nil, fmt.Errorf("WORKFLOW.md: %w", err)
-	}
-	return s, nil
+	return decoder{dir: dir, expanded: true}.settings("", wf.Extensions)
 }
 
 // FromStage decodes the gates mapping of one workflow stage, which has the same

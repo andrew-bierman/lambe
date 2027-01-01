@@ -396,7 +396,11 @@ func checkTracker(ctx context.Context, cfg *config.Config) []checkResult {
 	gates := checkResult{Name: "gates"}
 	if err := requireGates(cfg); err != nil {
 		gates.Status, gates.Detail = statusFail, err.Error()
-		gates.Fix = "add a [gate] table with type = \"shell\" and command = \"...\" to a formula in the directory reported above"
+		if errors.Is(err, errNoGatesConfigured) || errors.Is(err, daemon.ErrNoGates) {
+			gates.Fix = "add a [gate] table with type = \"shell\" and command = \"...\" to a formula in the directory reported above"
+		} else {
+			gates.Fix = "correct the gate declaration: " + err.Error()
+		}
 	} else {
 		gates.Status, gates.Detail = statusOK, describeGates(cfg)
 	}

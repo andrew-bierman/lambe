@@ -877,13 +877,17 @@ func requireGates(cfg *config.Config) error {
 	return nil
 }
 
+// errNoGatesConfigured marks a store with no completion gate at all. Only
+// this gate error suggests adding a formula.
+var errNoGatesConfigured = errors.New("no completion gate configured")
+
 func requireGateDir(dir string) error {
 	specs, err := gate.LoadDir(dir)
 	if err != nil {
 		return fmt.Errorf("completion gates invalid: %w", err)
 	}
 	if len(specs) == 0 {
-		return fmt.Errorf("no completion gate configured in %s; add a [gate] table with a check that proves completion before starting Lambe", dir)
+		return fmt.Errorf("%w in %s; add a [gate] table with a check that proves completion before starting Lambe", errNoGatesConfigured, dir)
 	}
 	return nil
 }

@@ -284,3 +284,105 @@ func TestReviewerExecutable(t *testing.T) {
 		}
 	}
 }
+
+func TestDoctorGatesFixNamesBadGateSource(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+
+	writeWorkflow := func(t *testing.T, path, front string) {
+		t.Helper()
+		must(t, os.WriteFile(path, []byte("---\n"+front+"\n---\nWork."), 0o600))
+	}
+	badReview := "gates: {checks: [{type: review, reviewer: mystery}]}"
+	badCommand := "gates: {checks: [{type: shell, command: [go, test]}]}"
+	cases := []struct {
+		name       string
+		extra      string
+		setup      func(*testing.T, *doctorFixture)
+		wantDetail []string
+		wantFix    []string
+		addGate    bool
+	}{
+		{
+			name: "missing gate suggests adding one",
+			setup: func(t *testing.T, f *doctorFixture) {
+				t.Helper()
+				must(t, os.Remove(filepath.Join(f.tracker, ".beads", "formulas", "g.formula.toml")))
+			},
+			wantDetail: []string{"no completion gate configured"},
+			wantFix:    []string{"[gate]", `type = "shell"`, `command = "`},
+			addGate:    true,
+		},
+		{
+			name: "bad formula names its file",
+			setup: func(t *testing.T, f *doctorFixture) {
+				t.Helper()
+				addGate(t, f.tracker, "bad", "formula = \"bad\"\nversion = 1\ntype = \"workflow\"\n[gate]\ntype = \"review\"\nreviewer = \"mystery\"\n")
+			},
+			wantDetail: []string{"bad.formula.toml", "unknown reviewer harness"},
+			wantFix:    []string{"bad.formula.toml", "unknown reviewer harness"},
+		},
+		{
+			name: "bad workflow gates quote the parser error and file",
+			setup: func(t *testing.T, f *doctorFixture) {
+				t.Helper()
+				writeWorkflow(t, f.cfg.WorkflowPath, badReview)
+			},
+			wantDetail: []string{"WORKFLOW.md", "unknown reviewer harness"},
+			wantFix:    []string{"WORKFLOW.md", "unknown reviewer harness"},
+		},
+		{
+			name: "bad workflow command names its file",
+			setup: func(t *testing.T, f *doctorFixture) {
+				t.Helper()
+				writeWorkflow(t, f.cfg.WorkflowPath, badCommand)
+			},
+			wantDetail: []string{"WORKFLOW.md", "gates.checks[0].command must be a string"},
+			wantFix:    []string{"WORKFLOW.md", "gates.checks[0].command must be a string"},
+		},
+		{
+			name:  "bad named workflow names its own file",
+			extra: "workflows:\n  - {name: Review, label: review, path: REVIEW.md}\n",
+			setup: func(t *testing.T, f *doctorFixture) {
+				t.Helper()
+				writeWorkflow(t, f.cfg.Workflows[0].Path, badReview)
+			},
+			wantDetail: []string{"REVIEW.md", "unknown reviewer harness"},
+			wantFix:    []string{"REVIEW.md", "unknown reviewer harness"},
+		},
+		{
+			name: "bad override gates name the override file",
+			setup: func(t *testing.T, f *doctorFixture) {
+				t.Helper()
+				path := filepath.Join(f.tracker, ".lambe.local.yaml")
+				must(t, os.WriteFile(path, []byte(badCommand+"\n"), 0o600))
+			},
+			wantDetail: []string{".lambe.local.yaml", "gates.checks[0].command must be a string"},
+			wantFix:    []string{".lambe.local.yaml", "gates.checks[0].command must be a string"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDoctorFixture(t, tc.extra)
+			tc.setup(t, f)
+			r := doctorResult(t, diagnose(t.Context(), f.env, f.configPath), "gates")
+			if r.Status != statusFail {
+				t.Fatalf("gates = %+v, want fail", r)
+			}
+			for _, want := range tc.wantDetail {
+				if !strings.Contains(r.Detail, want) {
+					t.Errorf("detail %q missing %q", r.Detail, want)
+				}
+			}
+			for _, want := range tc.wantFix {
+				if !strings.Contains(r.Fix, want) {
+					t.Errorf("fix %q missing %q", r.Fix, want)
+				}
+			}
+			if !tc.addGate && strings.Contains(r.Fix, "add a [gate]") {
+				t.Errorf("bad gate fix suggests adding a formula: %q", r.Fix)
+			}
+		})
+	}
+}
