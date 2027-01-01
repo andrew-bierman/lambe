@@ -113,3 +113,59 @@ func TestLastTryAlwaysReachesAHuman(t *testing.T) {
 		}
 	})
 }
+
+func TestCheckStageReadsTheExitCode(t *testing.T) {
+	t.Parallel()
+	r := gate.NewRunner(t.TempDir(), newFakeHub(), gate.NewEscalator(newMemKV()), "lambe", discardLog())
+	for command, want := range map[string]struct{ run, fails bool }{
+		`test "$LAMBE_ISSUE_ID" = i-1`: {run: true},
+		"exit 1":                       {},
+		"exit 2":                       {fails: true},
+		"no-such-command-here":         {fails: true},
+	} {
+		run, err := r.CheckStage(t.Context(), symphony.GateRequest{Issue: tracker.Issue{ID: "i-1"}, Workspace: t.TempDir()}, command)
+		if run != want.run || (err != nil) != want.fails {
+			t.Errorf("%q = %v, %v", command, run, err)
+		}
+	}
+}
+
+// No gate runs after an undecided when, so its own check applies the cap.
+func TestUndecidedWhenReachesAHumanAtTheCap(t *testing.T) {
+	t.Parallel()
+	hub := newFakeHub()
+	hub.statuses["i-1"] = tracker.StatusInProgress
+	r := gate.NewRunner(t.TempDir(), hub, gate.NewEscalator(newMemKV()), "lambe", discardLog())
+	r.Esc.AttemptCap = 2 // the daemon's cap; the run sets none
+	for attempt, parked := range map[int]int{1: 0, 2: 1} {
+		hub.needHuman = nil
+		req := symphony.GateRequest{Issue: tracker.Issue{ID: "i-1"}, Attempt: attempt, Workspace: t.TempDir(), Stage: "a"}
+		if _, err := r.CheckStage(t.Context(), req, "exit 1"); err != nil || len(hub.needHuman) != 0 {
+			t.Errorf("attempt %d: a skip is not a failure: %v, %+v", attempt, err, hub.needHuman)
+		}
+		if _, err := r.CheckStage(t.Context(), req, "exit 2"); err == nil || len(hub.needHuman) != parked {
+			t.Errorf("attempt %d: %v, escalations %+v", attempt, err, hub.needHuman)
+		}
+	}
+}
+
+// A gate that parks the task itself keeps its own reason at the attempt cap.
+func TestAttemptCapKeepsTheGatesOwnPark(t *testing.T) {
+	t.Parallel()
+	for status, escalates := range map[tracker.Status]bool{
+		tracker.StatusInProgress: true,
+		tracker.StatusNeedsHuman: false,
+		tracker.StatusOpen:       false,
+	} {
+		hub := newFakeHub()
+		hub.statuses["i-1"] = status
+		r := gate.NewRunner(t.TempDir(), hub, gate.NewEscalator(newMemKV()), "lambe", discardLog())
+		got, err := r.Evaluate(t.Context(), symphony.GateRequest{
+			Issue: tracker.Issue{ID: "i-1"}, Attempt: 2, AttemptCap: 2, Workspace: t.TempDir(),
+			GateSpec: []byte(`[{"Name":"g","Config":{"Kind":1,"Command":"exit 1"}}]`),
+		})
+		if err != nil || got.Verdict != symphony.GateRed || (len(hub.needHuman) == 1) != escalates {
+			t.Errorf("%s: outcome %+v, %v, escalations %+v", status, got, err, hub.needHuman)
+		}
+	}
+}

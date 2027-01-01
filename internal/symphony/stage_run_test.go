@@ -741,3 +741,99 @@ func TestResumeStages(t *testing.T) {
 		})
 	}
 }
+
+// whenGate answers when commands from a table and judges like the gate it wraps.
+type whenGate struct {
+	GateEvaluator
+	answer func(command string, attempt int) (bool, error)
+}
+
+func (g whenGate) CheckStage(_ context.Context, req GateRequest, command string) (bool, error) {
+	return g.answer(command, req.Attempt)
+}
+
+// A skipped stage is completed without an agent, and a rejected attempt asks
+// again, so the work can move from one stage to its alternative.
+func TestWhenChoosesTheStageOnEveryAttempt(t *testing.T) {
+	t.Parallel()
+	f, runner := stageFixture(t,
+		Stage{ID: "easy", When: "easy", GateSpec: []byte(gateSpec)},
+		Stage{ID: "hard", DependsOn: []string{"easy"}, When: "hard"},
+		Stage{ID: "review", DependsOn: []string{"hard"}, Prompt: "[{{ upstream.hard.output }}]"},
+	)
+	f.gate.outcomes = []GateOutcome{{Verdict: GateRed, Output: "nothing written"}, {Verdict: GateRed, Output: "rejected"}, {Verdict: GateGreen}}
+	f.loop.Gates = whenGate{f.loop.Gates, func(command string, attempt int) (bool, error) {
+		return (command == "hard") == (attempt > 1), nil
+	}}
+	tick(t, f, 3)
+	if got := runner.order(); got != "easy hard review hard review" {
+		t.Fatalf("order = %q", got)
+	}
+	if got := runner.recorded()[1].Prompt; !strings.Contains(got, "nothing written") {
+		t.Errorf("the stage that took over was not told why: %q", got)
+	}
+	if got := runner.recorded()[2].Prompt; !strings.Contains(got, "[hard output]") {
+		t.Errorf("review prompt = %q", got)
+	}
+}
+
+// A stage that started is finished, even when its own work changes the answer.
+func TestWhenIsNotAskedAgainForAStartedStage(t *testing.T) {
+	t.Parallel()
+	f, runner := stageFixture(t,
+		Stage{ID: "a", When: "a", GateSpec: []byte(gateSpec)},
+		Stage{ID: "b", DependsOn: []string{"a"}},
+	)
+	f.loop.Tracker = &deferTracker{Tracker: f.tr, calls: new([]deferCall)}
+	wake := time.Now().Add(50 * time.Millisecond)
+	runner.answers["a"] = answerOnce(TurnResult{Exit: TurnDeferred, WakeAt: wake, Output: "quota"}, nil)
+	f.gate.outcomes = []GateOutcome{{Verdict: GateGreen}, {Verdict: GateGreen}}
+	asked := 0
+	f.loop.Gates = whenGate{f.loop.Gates, func(string, int) (bool, error) {
+		asked++
+		return asked == 1, nil
+	}}
+	tick(t, f, 1)
+	time.Sleep(time.Until(wake))
+	if err := f.tr.Release(t.Context(), "i-1"); err != nil {
+		t.Fatal(err)
+	}
+	f.tr.set("i-1", tracker.StatusReady)
+	tick(t, f, 1)
+	if got := runner.order(); got != "a a b" || asked != 1 {
+		t.Fatalf("order = %q after asking %d times", got, asked)
+	}
+	if len(f.gate.calls) != 2 || f.gate.calls[0].Stage != "a" {
+		t.Errorf("gate calls = %+v", f.gate.calls)
+	}
+}
+
+// The reason reaches the stage that takes over even across a skipped one.
+func TestHandoffReasonCrossesASkippedStage(t *testing.T) {
+	t.Parallel()
+	f, runner := stageFixture(t,
+		Stage{ID: "cheap", When: "cheap", GateSpec: []byte(gateSpec)},
+		Stage{ID: "mid", DependsOn: []string{"cheap"}, When: "mid"},
+		Stage{ID: "hard", DependsOn: []string{"mid"}, When: "hard"},
+	)
+	f.gate.outcomes = []GateOutcome{{Verdict: GateRed, Output: "no tests"}, {Verdict: GateGreen}}
+	f.loop.Gates = whenGate{f.loop.Gates, func(command string, attempt int) (bool, error) {
+		return command == map[int]string{1: "cheap", 2: "hard"}[attempt], nil
+	}}
+	tick(t, f, 2)
+	calls := runner.recorded()
+	if got := runner.order(); got != "cheap hard" || !strings.Contains(calls[1].Prompt, "no tests") {
+		t.Errorf("order = %q, last prompt = %q", got, calls[len(calls)-1].Prompt)
+	}
+}
+
+func TestSkippedLastStageLeavesTheOutputBeforeIt(t *testing.T) {
+	t.Parallel()
+	f, _ := stageFixture(t, Stage{ID: "easy"}, Stage{ID: "hard", DependsOn: []string{"easy"}, When: "hard"})
+	f.gate.outcomes = []GateOutcome{{Verdict: GateGreen}}
+	f.loop.Gates = whenGate{f.loop.Gates, func(string, int) (bool, error) { return false, nil }}
+	tick(t, f, 1)
+	if len(f.gate.calls) != 1 || f.gate.calls[0].Output != "easy output" {
+		t.Errorf("gate calls = %+v", f.gate.calls)
+	}
+}

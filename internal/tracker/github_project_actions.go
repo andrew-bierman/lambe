@@ -97,7 +97,8 @@ func (p *GitHubProject) claimedIssue(item projectItem) Issue {
 	return issue
 }
 
-// Release returns a held claim to the open pool.
+// Release returns a held claim to the open pool. An issue that someone parked
+// or blocked meanwhile keeps that status.
 func (p *GitHubProject) Release(ctx context.Context, id string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -112,6 +113,16 @@ func (p *GitHubProject) Release(ctx context.Context, id string) error {
 	if owner == "" || !actorMatches(owner, p.cfg.Actor) {
 		return fmt.Errorf("release %s: not owned by %s: %w", id, p.cfg.Actor, ErrNotOwner)
 	}
+	status := slotTodo
+	if now := p.logicalStatus(*item); now == StatusBlocked {
+		status = slotNone
+	} else if now == StatusNeedsHuman {
+		// A label or reason alone can mark it parked. Its column must not stay
+		// "In progress" without an owner, which nothing would pick up.
+		if _, err := p.parkStatusLocked(); err == nil {
+			status = slotNeedsHuman
+		}
+	}
 	meta := cloneMeta(item.Meta)
 	delete(meta, ghMetaOwner)
 	delete(meta, ghMetaHeartbeatAt)
@@ -122,7 +133,7 @@ func (p *GitHubProject) Release(ctx context.Context, id string) error {
 	if err := p.applyItemChanges(ctx, item, itemChange{
 		metaChanged:  true,
 		removeLabels: []string{ghLabelClaimed, ghLabelInProgress, ghLabelInReview, ghLabelDeferred},
-		status:       slotTodo,
+		status:       status,
 	}); err != nil {
 		return err
 	}

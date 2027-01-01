@@ -27,6 +27,14 @@ const (
 	stageSkipped   stageState = "skipped" // an upstream stage failed
 )
 
+// whenAnswer is the decision of a stage's when command.
+type whenAnswer string
+
+const (
+	whenRun  whenAnswer = "run"
+	whenSkip whenAnswer = "skip" // completed without an agent
+)
+
 // stageRun is the durable progress of one stage. It mirrors the fields a
 // session keeps for a single-stage run.
 type stageRun struct {
@@ -39,6 +47,8 @@ type stageRun struct {
 	LastGate   string   `json:"last_gate,omitempty"`
 	GateErrors int      `json:"gate_errors,omitempty"`
 	Failover   failover `json:"failover,omitzero"`
+	// When is what the stage's when command decided in this attempt.
+	When whenAnswer `json:"when,omitempty"`
 	// PGID and ProcessIdentity identify the stage's last agent, for recovery.
 	PGID            int    `json:"pgid,omitempty"`
 	ProcessIdentity string `json:"process_identity,omitempty"`
@@ -55,7 +65,7 @@ func (f failover) clone() failover {
 func restartStages(stages map[string]stageRun) map[string]stageRun {
 	restarted := make(map[string]stageRun, len(stages))
 	for id, run := range stages {
-		run.State, run.Turn, run.Output, run.LastGate, run.GateErrors = stagePending, 0, "", "", 0
+		run.State, run.Turn, run.Output, run.LastGate, run.GateErrors, run.When = stagePending, 0, "", "", 0, ""
 		run.Failover = run.Failover.clone()
 		run.Failover.Reselect = true
 		restarted[id] = run
@@ -77,7 +87,7 @@ func resumeStages(stages map[string]stageRun, nextAttempt bool) map[string]stage
 		case stagePending:
 			// Already rewound by a pass that ended before the stage ran again.
 		case stageFailed, stageSkipped:
-			run.Turn, run.GateErrors, run.State = 0, 0, stagePending
+			run.Turn, run.GateErrors, run.State, run.When = 0, 0, stagePending, ""
 		}
 		if nextAttempt && run.State == stagePending {
 			run.Turn = 0
@@ -288,7 +298,8 @@ func (p *stagePass) outputs(include func(id string) bool) []completedStage {
 }
 
 // finalOutput is what the run's gates see: the output of the stages nothing
-// else depends on.
+// else depends on. A stage its when command skipped has none, so the stages
+// before it count instead.
 func (p *stagePass) finalOutput() string {
 	upstream := map[string]bool{}
 	for _, stage := range p.stages {
@@ -296,7 +307,23 @@ func (p *stagePass) finalOutput() string {
 			upstream[dep] = true
 		}
 	}
-	final := p.outputs(func(id string) bool { return !upstream[id] })
+	last := map[string]bool{}
+	var add func(id string)
+	add = func(id string) {
+		if p.get(id).When != whenSkip {
+			last[id] = true
+			return
+		}
+		for _, dep := range p.stages[id].DependsOn {
+			add(dep)
+		}
+	}
+	for _, id := range p.order {
+		if !upstream[id] {
+			add(id)
+		}
+	}
+	final := p.outputs(func(id string) bool { return last[id] })
 	if len(final) == 1 {
 		return final[0].output
 	}
@@ -340,6 +367,12 @@ func (p *stagePass) failure(failed []stageResult) string {
 func (p *stagePass) exec(ctx context.Context, id string) stageResult {
 	stage, log := p.stages[id], p.log.With("stage", id)
 	if p.get(id).State != stageGating {
+		if stage.When != "" && p.get(id).When != whenRun {
+			wanted, res := p.wanted(ctx, stage, log)
+			if !wanted {
+				return res
+			}
+		}
 		log.Info("stage started")
 		res, settled := p.prompt(ctx, stage, log)
 		// Nothing may change the workspace while the gates look at it, and no
@@ -360,6 +393,49 @@ func (p *stagePass) exec(ctx context.Context, id string) stageResult {
 		log.Info("stage completed")
 	}
 	return res
+}
+
+// wanted asks the stage's when command whether the stage should run, once per
+// attempt: the stage's own work must not change the answer. Otherwise it returns
+// how the stage left the pass: a skipped stage is completed with no output, and
+// a command that decides neither way fails the stage.
+func (p *stagePass) wanted(ctx context.Context, stage Stage, log *slog.Logger) (bool, stageResult) {
+	l, s := p.w.loop, p.s
+	checker, ok := l.Gates.(StageChecker)
+	if !ok {
+		return false, p.fail(stage.ID, "its when command cannot be run here", log)
+	}
+	req := GateRequest{Issue: s.issue, Attempt: s.attempt, Host: s.host, Workspace: p.workspace, Stage: stage.ID}
+	if run := s.wf.Run; run != nil {
+		req.CheckTimeout, req.AttemptCap = run.GateCheckTimeout, run.AttemptCap
+	}
+	// As in judge: this can move the issue to a human.
+	p.w.stageGates.Add(1)
+	defer p.w.stageGates.Add(-1)
+	run, err := checker.CheckStage(ctx, req, stage.When)
+	switch {
+	case err != nil && ctx.Err() != nil:
+		return false, stageResult{exit: stageExitPaused}
+	case l.hostLost(ctx, s, err):
+		return false, stageResult{exit: stageExitPaused, lost: true}
+	case err != nil:
+		return false, p.fail(stage.ID, "when: "+err.Error(), log)
+	case run:
+		if err := p.update(stage.ID, func(run *stageRun) { run.When = whenRun }); err != nil {
+			log.Error("checkpoint failed; not starting stage", "error", err)
+			return false, stageResult{exit: stageExitPaused}
+		}
+		return true, stageResult{}
+	}
+	// LastGate stays, for the stage that takes the work over.
+	err = p.update(stage.ID, func(run *stageRun) {
+		run.State, run.Output, run.GateErrors, run.When = stageCompleted, "", 0, whenSkip
+	})
+	if err != nil {
+		log.Error("persist skipped stage", "error", err)
+	}
+	log.Info("stage not needed; its when command said no")
+	return false, stageResult{exit: stageExitDone}
 }
 
 // fail records a stage failure.
@@ -564,10 +640,27 @@ func (p *stagePass) render(stage Stage, run stageRun, turn int) (string, error) 
 	if s.lastGate != "" {
 		prompt += "\n\nPrevious attempt was rejected by the gate. Gate output:\n" + s.lastGate
 	}
+	for _, id := range p.skippedBefore(stage) {
+		if before := p.get(id); before.LastGate != "" {
+			prompt += fmt.Sprintf("\n\nStage %q did this work before and its gate rejected it. Gate output:\n%s", id, before.LastGate)
+		}
+	}
 	if run.LastGate != "" {
 		prompt += "\n\nThe previous attempt at this stage was rejected by its gate. Gate output:\n" + run.LastGate
 	}
 	return prompt, nil
+}
+
+// skippedBefore lists the stages skipped by their when command directly before
+// stage: the alternatives whose work it may be taking over.
+func (p *stagePass) skippedBefore(stage Stage) []string {
+	var skipped []string
+	for _, dep := range stage.DependsOn {
+		if p.get(dep).When == whenSkip && !slices.Contains(skipped, dep) {
+			skipped = append(append(skipped, p.skippedBefore(p.stages[dep])...), dep)
+		}
+	}
+	return skipped
 }
 
 // judge evaluates the stage's own gates on its settled output. A gate that
