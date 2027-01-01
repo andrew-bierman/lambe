@@ -181,6 +181,26 @@ func TestGitHubProjectDispatchReadAndFallback(t *testing.T) {
 	}
 }
 
+// A gate can park or block the issue on the board while lambe still owns it.
+func TestGitHubProjectReleaseKeepsAParkedIssue(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"Needs human", "Blocked"} {
+		statePath := fakeGHStateFile(t, fakeGHState{Items: []fakeGHItem{
+			{
+				Repo: fakeLambeRepo, Number: 206, Title: "Tracker", Status: status,
+				Body: "Build it.\n\n<!-- lambe:metadata -->\n{\"lambe_owner\":\"lambe@host-a\"}\n<!-- /lambe:metadata -->\n",
+			},
+		}})
+		p := newFakeGitHubProject(t, writeFakeGHWrapper(t, statePath), "lambe@host-a")
+		if err := p.Release(t.Context(), fakeIssue206); err != nil {
+			t.Fatalf("Release: %v", err)
+		}
+		if item := fakeItemByID(t, readFakeState(t, statePath), fakeLambeRepo, 206); item.Status != status || strings.Contains(item.Body, "host-a") {
+			t.Errorf("released item = %+v, want status %q and no owner", item, status)
+		}
+	}
+}
+
 func TestGitHubProjectClaimLeaseReleaseDefer(t *testing.T) {
 	t.Parallel()
 	statePath := fakeGHStateFile(t, fakeGHState{Items: []fakeGHItem{

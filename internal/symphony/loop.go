@@ -139,7 +139,8 @@ type GateEvaluator interface {
 
 // StageChecker is an optional GateEvaluator seam: it runs a stage's when
 // command in the workspace and reports whether the stage should run. An error
-// means the command decided neither.
+// means the command decided neither; at the attempt cap the checker has then
+// also moved the issue to needs-human.
 type StageChecker interface {
 	CheckStage(ctx context.Context, req GateRequest, command string) (bool, error)
 }

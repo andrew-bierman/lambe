@@ -769,27 +769,52 @@ func TestWhenChoosesTheStageOnEveryAttempt(t *testing.T) {
 	if got := runner.order(); got != "easy hard review hard review" {
 		t.Fatalf("order = %q", got)
 	}
+	if got := runner.recorded()[1].Prompt; !strings.Contains(got, "nothing written") {
+		t.Errorf("the stage that took over was not told why: %q", got)
+	}
 	if got := runner.recorded()[2].Prompt; !strings.Contains(got, "[hard output]") {
 		t.Errorf("review prompt = %q", got)
 	}
 }
 
-func TestUndecidedWhenFailsTheStage(t *testing.T) {
+// A stage that started is finished, even when its own work changes the answer.
+func TestWhenIsNotAskedAgainForAStartedStage(t *testing.T) {
 	t.Parallel()
-	f, runner := stageFixture(t, Stage{ID: "a", When: "a"}, Stage{ID: "b", DependsOn: []string{"a"}})
-	f.gate.outcomes = []GateOutcome{{Verdict: GateGreen}}
-	f.loop.Gates = whenGate{f.loop.Gates, func(_ string, attempt int) (bool, error) {
-		if attempt == 1 {
-			return false, errors.New("exit 2: no such file")
-		}
-		return true, nil
+	f, runner := stageFixture(t,
+		Stage{ID: "a", When: "a", GateSpec: []byte(gateSpec)},
+		Stage{ID: "b", DependsOn: []string{"a"}},
+	)
+	f.loop.Tracker = &deferTracker{Tracker: f.tr, calls: new([]deferCall)}
+	wake := time.Now().Add(50 * time.Millisecond)
+	runner.answers["a"] = answerOnce(TurnResult{Exit: TurnDeferred, WakeAt: wake, Output: "quota"}, nil)
+	f.gate.outcomes = []GateOutcome{{Verdict: GateGreen}, {Verdict: GateGreen}}
+	asked := 0
+	f.loop.Gates = whenGate{f.loop.Gates, func(string, int) (bool, error) {
+		asked++
+		return asked == 1, nil
 	}}
 	tick(t, f, 1)
-	if got := runner.order(); got != "" {
-		t.Fatalf("stages ran without a decision: %q", got)
+	time.Sleep(time.Until(wake))
+	if err := f.tr.Release(t.Context(), "i-1"); err != nil {
+		t.Fatal(err)
 	}
+	f.tr.set("i-1", tracker.StatusReady)
 	tick(t, f, 1)
-	if got := runner.order(); got != "a b" {
-		t.Errorf("order after the retry = %q", got)
+	if got := runner.order(); got != "a a b" || asked != 1 {
+		t.Fatalf("order = %q after asking %d times", got, asked)
+	}
+	if len(f.gate.calls) != 2 || f.gate.calls[0].Stage != "a" {
+		t.Errorf("gate calls = %+v", f.gate.calls)
+	}
+}
+
+func TestSkippedLastStageLeavesTheOutputBeforeIt(t *testing.T) {
+	t.Parallel()
+	f, _ := stageFixture(t, Stage{ID: "easy"}, Stage{ID: "hard", DependsOn: []string{"easy"}, When: "hard"})
+	f.gate.outcomes = []GateOutcome{{Verdict: GateGreen}}
+	f.loop.Gates = whenGate{f.loop.Gates, func(string, int) (bool, error) { return false, nil }}
+	tick(t, f, 1)
+	if len(f.gate.calls) != 1 || f.gate.calls[0].Output != "easy output" {
+		t.Errorf("gate calls = %+v", f.gate.calls)
 	}
 }

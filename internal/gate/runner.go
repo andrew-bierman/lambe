@@ -481,7 +481,8 @@ func (r *Runner) evaluateSpec(ctx context.Context, spec Spec, req symphony.GateR
 }
 
 // CheckStage implements symphony.StageChecker: exit 0 runs the stage, exit 1
-// skips it, and any other result is an error.
+// skips it, and any other result is an error. No gate runs after an error, so
+// the attempt cap is applied here.
 func (r *Runner) CheckStage(ctx context.Context, req symphony.GateRequest, command string) (bool, error) {
 	bound := cmp.Or(max(req.CheckTimeout, 0), max(r.CheckTimeout, 0), tracker.DefaultCommandTimeout)
 	_, err := r.runShell(ctx, command, req, bound)
@@ -489,7 +490,29 @@ func (r *Runner) CheckStage(ctx context.Context, req symphony.GateRequest, comma
 	if errors.As(err, &exit) && exit.Code == 1 {
 		return false, nil
 	}
+	if err != nil && ctx.Err() == nil && !errors.Is(err, remote.ErrUnreachable) {
+		if attemptCap, reached := r.attemptCap(req); reached && !r.movedByGate(ctx, req.Issue.ID) {
+			r.needsHumanAtCap(ctx, req, fmt.Sprintf("attempt cap %d reached and the when command still fails%s", attemptCap, atStage(req)), err.Error())
+		}
+	}
 	return err == nil, err
+}
+
+// attemptCap returns the cap that applies to the run, and whether this attempt
+// reaches it.
+func (r *Runner) attemptCap(req symphony.GateRequest) (int, bool) {
+	if req.AttemptCap > 0 {
+		return req.AttemptCap, req.Attempt >= req.AttemptCap
+	}
+	return r.Esc.AttemptCap, r.Esc.CapReached(req.Attempt)
+}
+
+func (r *Runner) needsHumanAtCap(ctx context.Context, req symphony.GateRequest, reason, output string) {
+	id := req.Issue.ID
+	r.Log.Error("attempt cap reached, escalating to needs-human", "issue", id, "attempt", req.Attempt)
+	if err := r.Hub.NeedsHuman(ctx, id, reason, output); err != nil {
+		r.Log.Error("needs-human transition failed", "issue", id, "error", err)
+	}
 }
 
 // runShell runs a shell gate where the workspace is.
@@ -620,16 +643,8 @@ func (r *Runner) settleRed(ctx context.Context, req symphony.GateRequest, output
 	if err := r.Esc.ResetCounters(ctx, id); err != nil {
 		r.Log.Warn("counter reset failed", "issue", id, "error", err)
 	}
-	attemptCap := r.Esc.AttemptCap
-	reached := r.Esc.CapReached(req.Attempt)
-	if req.AttemptCap > 0 {
-		attemptCap, reached = req.AttemptCap, req.Attempt >= req.AttemptCap
-	}
-	if reached && !reviewEscalated && !r.movedByGate(ctx, id) {
-		r.Log.Error("attempt cap reached, escalating to needs-human", "issue", id, "attempt", req.Attempt)
-		if err := r.Hub.NeedsHuman(ctx, id, fmt.Sprintf("attempt cap %d reached with the gate still red%s", attemptCap, atStage(req)), output); err != nil {
-			r.Log.Error("needs-human transition failed", "issue", id, "error", err)
-		}
+	if attemptCap, reached := r.attemptCap(req); reached && !reviewEscalated && !r.movedByGate(ctx, id) {
+		r.needsHumanAtCap(ctx, req, fmt.Sprintf("attempt cap %d reached with the gate still red%s", attemptCap, atStage(req)), output)
 		return symphony.GateOutcome{Verdict: symphony.GateRed, Output: output}, nil
 	}
 	body := fmt.Sprintf("lambe gate rejected attempt %d%s.\nGate output:\n%s", req.Attempt, atStage(req), boundOutput(output))

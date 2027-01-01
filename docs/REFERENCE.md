@@ -285,14 +285,21 @@ another model, as decided by an earlier stage that wrote `hard` or `easy`:
 
 ```yaml
 stages:
-  - {id: triage, harness: claude/sonnet, prompt: Write easy or hard to .git/difficulty.}
-  - {id: build, depends_on: [triage], prompt: Solve it., when: '! grep -q hard .git/difficulty'}
-  - {id: build-hard, depends_on: [build], harness: claude/opus, prompt: Solve it., when: grep -q hard .git/difficulty}
+  - id: triage
+    harness: claude/sonnet
+    prompt: Write easy or hard to .git/difficulty.
+    gates: {checks: [{type: shell, command: "grep -qxE 'easy|hard' .git/difficulty"}]}
+  - {id: build, depends_on: [triage], prompt: Solve it., when: grep -qx easy .git/difficulty}
+  - {id: build-hard, depends_on: [build], harness: claude/opus, prompt: Solve it., when: grep -qx hard .git/difficulty}
 ```
 
-A `when` is asked again each time its stage is about to start, including after
-a rejection. Chain the alternatives with `depends_on`, as above, so that a gate
-of the first can hand the task to the second on the next attempt.
+A `when` is asked once per attempt, so a stage it started is finished even if
+the stage's own work would change the answer. It is asked again after a
+rejection. Chain the alternatives with `depends_on`, as above: a gate of the
+first can then hand the task to the second on the next attempt, whose prompt
+includes that gate's output. If the last stage is skipped, the run's gates get
+the output of the stages before it. A `when` that still decides neither way at
+`supervisor.attempt_cap` sends the issue to needs-human.
 
 Parallel stages edit the same files without isolation. Mark stages parallel only
 when they do not write to the same paths or run conflicting Git commands. A stage

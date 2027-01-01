@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A shell gate that moves its task itself, for example to needs-human with its own reason, is no longer overwritten by "attempt cap reached" on the last attempt. (#277)
+- On a GitHub Project, releasing a claim no longer moves an issue that was parked or blocked meanwhile back to Todo.
 - An agent that cannot start three times in a row parks the task as needs-human instead of retrying for ever.
 - The daemon now really parks a refused run: its tracker wrapper hid the park operation.
 - `lambe status` shows why an issue needs a human, not only its last gate output.
