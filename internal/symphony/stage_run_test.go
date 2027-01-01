@@ -21,12 +21,13 @@ import (
 // stageRunner is an AgentRunner that answers by stage id. A stage without an
 // answer settles with "<id> output". It is safe for concurrent stages.
 type stageRunner struct {
-	mu      sync.Mutex
-	calls   []TurnRequest
-	closed  []string
-	active  int
-	peak    int
-	answers map[string]func(ctx context.Context, req TurnRequest) (TurnResult, error)
+	mu        sync.Mutex
+	calls     []TurnRequest
+	closed    []string
+	discarded []string
+	active    int
+	peak      int
+	answers   map[string]func(ctx context.Context, req TurnRequest) (TurnResult, error)
 }
 
 func (r *stageRunner) RunTurn(ctx context.Context, req TurnRequest) (TurnResult, error) {
@@ -51,6 +52,18 @@ func (r *stageRunner) CloseSession(_ context.Context, id string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.closed = append(r.closed, id)
+}
+
+func (r *stageRunner) DiscardSession(_ context.Context, id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.discarded = append(r.discarded, id)
+}
+
+func (r *stageRunner) discardedIDs() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.discarded)
 }
 
 func settledStage(req TurnRequest) TurnResult {

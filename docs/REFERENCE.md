@@ -322,6 +322,11 @@ The next attempt keeps completed stages and runs the rest. A rejected stage
 gets its gate output in the prompt. Failures count toward
 `supervisor.attempt_cap`, like those of a single-stage run.
 
+A turn the provider refuses for good, such as a model the key does not allow or
+an invalid API key, does not count as an ordinary stage failure. The issue goes
+to needs-human with the provider's message, that stage's conversation is set
+aside, no further stage starts, and the run is not retried.
+
 A gate that cannot be evaluated is retried without running the agent again.
 After 5 errors in a row, the issue goes to a human.
 
