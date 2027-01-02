@@ -64,6 +64,59 @@ func TestRestorePreservesRetryAndInterruptedTurn(t *testing.T) {
 	}
 }
 
+// claimedOnly behaves as bd does: only an issue in progress can be
+// heartbeated, and its own assignee can claim an open one again.
+type claimedOnly struct{ *fakeTracker }
+
+func (c claimedOnly) Heartbeat(_ context.Context, id string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if status := c.issues[id].Status; status != tracker.StatusInProgress {
+		return fmt.Errorf("heartbeat %s: %w: issue not claimable: status %s", id, tracker.ErrNotOwner, status)
+	}
+	return nil
+}
+
+func (c claimedOnly) Claim(_ context.Context, id string) (tracker.Issue, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	issue := c.issues[id]
+	if issue.Assignee != "" && issue.Assignee != "lambe" {
+		return tracker.Issue{}, tracker.ErrLostRace
+	}
+	issue.Assignee, issue.Status = "lambe", tracker.StatusInProgress
+	c.issues[id] = issue
+	return issue, nil
+}
+
+func TestRestartResumesDeferredTurnOnceItsTimePasses(t *testing.T) {
+	f := newFixture(t, "work {{ issue }}")
+	l := f.loop.Loop
+	l.Tracker = claimedOnly{f.tr}
+	l.CheckpointDir = filepath.Join(f.dir, "sessions")
+	issue := tracker.Issue{ID: "i-1", Status: tracker.StatusDeferred, Assignee: "lambe"}
+	f.tr.issues[issue.ID] = issue
+	s := &session{issue: issue, wf: f.loader.Current(), key: issue.ID, attempt: 2, turn: 3, thread: "native-thread"}
+	if err := l.saveCheckpoint(s, checkpointRetry, &Retry{IssueID: issue.ID, Kind: RetryContinuation, At: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Restore(t.Context(), "lambe"); err != nil {
+		t.Fatal(err)
+	}
+	if l.sessions[issue.ID] != nil || f.tr.issues[issue.ID].Status != tracker.StatusDeferred {
+		t.Fatal("resumed a turn that is still deferred")
+	}
+	f.tr.set(issue.ID, tracker.StatusOpen)
+	l.recoverPending(t.Context())
+	got := l.sessions[issue.ID]
+	if got == nil || got.attempt != 2 || got.turn != 3 || got.thread != s.thread {
+		t.Fatalf("deferred turn not resumed: %+v, blocked by %q", got, l.recovery[issue.ID].Error)
+	}
+	if claimed := f.tr.issues[issue.ID]; claimed.Status != tracker.StatusInProgress {
+		t.Fatalf("resumed without a claim: %+v", claimed)
+	}
+}
+
 func TestRestoreStandsDownForForeignAndLegacyClaims(t *testing.T) {
 	for _, foreign := range []bool{false, true} {
 		t.Run(map[bool]string{false: "legacy", true: "foreign"}[foreign], func(t *testing.T) {
