@@ -81,11 +81,24 @@ func (s *Status) UnmarshalJSON(data []byte) error {
 
 // joinStatuses renders statuses as bd's comma-separated --status value.
 func joinStatuses(ss []Status) string {
-	parts := make([]string, len(ss))
-	for i, s := range ss {
-		parts[i] = string(s)
+	switch len(ss) {
+	case 0:
+		return ""
+	case 1:
+		return string(ss[0])
 	}
-	return strings.Join(parts, ",")
+	n := len(ss) - 1
+	for _, s := range ss {
+		n += len(s)
+	}
+	var b strings.Builder
+	b.Grow(n)
+	b.WriteString(string(ss[0]))
+	for _, s := range ss[1:] {
+		b.WriteByte(',')
+		b.WriteString(string(s))
+	}
+	return b.String()
 }
 
 // State is the provider-native state name of an issue, kept verbatim from

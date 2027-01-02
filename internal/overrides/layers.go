@@ -59,9 +59,16 @@ type Layers struct {
 // Stack returns the layers that apply to target, lowest precedence first.
 // base holds the layers below every override: configuration and WORKFLOW.md.
 func (l Layers) Stack(target Target, base ...Layer) []Layer {
-	out := slices.Clone(base)
+	var out []Layer
+	if len(base) > 0 {
+		out = make([]Layer, len(base), len(base)+8)
+		copy(out, base)
+	}
 	add := func(name string, s *Settings) {
 		if s != nil {
+			if out == nil {
+				out = make([]Layer, 0, 8)
+			}
 			out = append(out, Layer{name, s})
 		}
 	}
@@ -71,20 +78,31 @@ func (l Layers) Stack(target Target, base ...Layer) []Layer {
 		case !roles:
 			add(name, s.Settings)
 		case target.Role != "":
-			add(name+" roles."+target.Role, s.Roles[target.Role])
+			if rs := s.Roles[target.Role]; rs != nil {
+				add(name+" roles."+target.Role, rs)
+			}
 		}
 	}
 	scope(LocalFileName, l.Local, false)
 	scope(LocalFileName, l.Local, true)
 	if f := l.User; f != nil {
 		projectKey, project := matchProject(f.Projects, target.Dir)
-		projectName, storeName := "overrides.yaml projects."+projectKey, "overrides.yaml stores."+target.Store
+		var projectName string
+		if project != nil {
+			projectName = "overrides.yaml projects." + projectKey
+		}
 		store := f.Stores[target.Store]
+		var storeName string
+		if store != nil {
+			storeName = "overrides.yaml stores." + target.Store
+		}
 		add("overrides.yaml global", f.Global)
 		scope(projectName, project, false)
 		scope(storeName, store, false)
 		if target.Role != "" {
-			add("overrides.yaml roles."+target.Role, f.Roles[target.Role])
+			if rs := f.Roles[target.Role]; rs != nil {
+				add("overrides.yaml roles."+target.Role, rs)
+			}
 		}
 		scope(projectName, project, true)
 		scope(storeName, store, true)
@@ -95,20 +113,38 @@ func (l Layers) Stack(target Target, base ...Layer) []Layer {
 
 // matchProject finds the section for dir; a full path beats a bare name.
 func matchProject(projects map[string]*Scope, dir string) (string, *Scope) {
-	if dir == "" {
+	if dir == "" || len(projects) == 0 {
 		return "", nil
 	}
-	resolved := canonical(dir)
-	for _, key := range slices.Sorted(maps.Keys(projects)) {
+	var pathKeys []string
+	for key := range projects {
 		if strings.ContainsRune(key, filepath.Separator) {
-			if path, err := expandHome(key); err == nil && canonical(path) == resolved {
-				return key, projects[key]
+			pathKeys = append(pathKeys, key)
+		}
+	}
+	abs, absErr := filepath.Abs(dir)
+	if len(pathKeys) == 0 {
+		// Fast path: no full-path project entries exist, so check the lexical
+		// basename first without paying an EvalSymlinks syscall.
+		if absErr == nil {
+			if name := filepath.Base(abs); projects[name] != nil {
+				return name, projects[name]
 			}
+		}
+		resolved := evalCanonical(dir, abs, absErr)
+		name := filepath.Base(resolved)
+		return name, projects[name]
+	}
+	slices.Sort(pathKeys)
+	resolved := evalCanonical(dir, abs, absErr)
+	for _, key := range pathKeys {
+		if path, err := expandHome(key); err == nil && canonical(path) == resolved {
+			return key, projects[key]
 		}
 	}
 	// The configured name comes first: behind a symlink the resolved path can
 	// end in a name the operator never wrote.
-	if abs, err := filepath.Abs(dir); err == nil {
+	if absErr == nil {
 		if name := filepath.Base(abs); projects[name] != nil {
 			return name, projects[name]
 		}
@@ -117,14 +153,20 @@ func matchProject(projects map[string]*Scope, dir string) (string, *Scope) {
 	return name, projects[name]
 }
 
+func evalCanonical(dir, abs string, absErr error) string {
+	base := dir
+	if absErr == nil {
+		base = abs
+	}
+	if resolved, err := filepath.EvalSymlinks(base); err == nil {
+		return resolved
+	}
+	return base
+}
+
 func canonical(path string) string {
-	if abs, err := filepath.Abs(path); err == nil {
-		path = abs
-	}
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		path = resolved
-	}
-	return path
+	abs, err := filepath.Abs(path)
+	return evalCanonical(path, abs, err)
 }
 
 // Merge folds layers, lowest precedence first, into one Settings and names
