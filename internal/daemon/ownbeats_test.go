@@ -216,6 +216,9 @@ func TestOwnHeartbeatIsNotAChange(t *testing.T) {
 			return nil
 		}},
 	} {
+		// bd keeps lease times in whole seconds, so a second heartbeat on an
+		// issue within one writes nothing. No case repeats an issue.
+		time.Sleep(1100 * time.Millisecond)
 		s := &muxStore{cfg: cfg}
 		if _, ok := s.observe(cfg.Trackers[0], cycleRegular); !ok {
 			t.Fatal("the store has no fingerprint")
