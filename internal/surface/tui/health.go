@@ -7,17 +7,14 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/andrew-bierman/lambe/internal/daemon"
 )
 
-// Loop-heartbeat thresholds. They are lambe doctor's defaults (control bound of
-// a minute plus three 10s ticks warns, twice the bound plus three ticks fails);
-// shortcut: the TUI has no config, so a tuned supervisor.tick_seconds or
-// silence_timeout is not honoured here. Upgrade by exporting the daemon's
-// thresholds in the snapshot.
-const (
-	staleAfter  = 90 * time.Second
-	wedgedAfter = 150 * time.Second
-)
+// loopLimits judge the heartbeat of a daemon too old to publish its own limits.
+// Run sets them from the configuration once before the program starts; the
+// defaults are for the default tick and the shortest control bound.
+var loopLimits = daemon.LoopLimits{Late: 90 * time.Second, Stuck: 150 * time.Second}
 
 type healthKind int
 
@@ -63,11 +60,12 @@ func (m *Model) health(now time.Time) health {
 		// A zero TickAt is an older daemon without the heartbeat: assume healthy.
 		if age, ok := since(m.snapshot.TickAt); ok {
 			h.age, h.hasAge = age, true
-			switch {
-			case age >= wedgedAfter:
+			switch state, _ := m.snapshot.LoopHealth(now, loopLimits); state {
+			case daemon.LoopStuck:
 				h.kind = healthWedged
-			case age >= staleAfter:
+			case daemon.LoopLate:
 				h.kind = healthStale
+			case daemon.LoopHealthy:
 			}
 		}
 	}

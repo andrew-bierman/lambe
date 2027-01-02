@@ -3,6 +3,10 @@
   "Identity": "test:id",
   "UpdatedAt": "2026-11-24T11:59:59Z",
   "TickAt": "2026-11-24T11:59:57Z",
+  "LoopLimits": {
+    "Late": 330000000000,
+    "Stuck": 630000000000
+  },
   "Runs": [
     {
       "IssueID": "w-1",

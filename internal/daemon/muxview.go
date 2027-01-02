@@ -49,10 +49,10 @@ func (v *muxView) changed(s *muxStore) {
 	v.touch()
 }
 
-// tick stamps the scheduler heartbeat.
-func (v *muxView) tick(now time.Time) {
+// tick stamps the scheduler heartbeat and how old it may become.
+func (v *muxView) tick(now time.Time, limits LoopLimits) {
 	v.mu.Lock()
-	v.snapshot.TickAt = now
+	v.snapshot.TickAt, v.snapshot.LoopLimits = now, limits
 	v.mu.Unlock()
 	v.touch()
 }

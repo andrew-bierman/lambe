@@ -264,7 +264,7 @@ fails. It answers "could my agents be silently stalled right now?":
 | `identity` | the resolved machine and actor; warns on generic hostnames (`localhost`, `macbook`, ...) with a derived actor, and on a bd `node_id` set against a shared server | set `machine:` / `actor:`; unset `node_id` |
 | `disk` | free space behind the state directory and local workspaces: warns below 10% or 2 GiB, fails below 256 MiB; on macOS also warns when the service log passes 256 MiB | free space; truncate the log or add a newsyslog rule |
 | `progress` | each active run's quiet time: warns past `supervisor.stall_after`, fails past `supervisor.silence_timeout` | read `lambe logs -issue ID`; restart a wedged daemon |
-| `loop` | age of the daemon's loop heartbeat (`tick_at`) while its PID is alive; warns when a cycle is slow, fails when the loop is wedged | check the daemon log; restart the daemon |
+| `loop` | age of the daemon's loop heartbeat (`tick_at`) while its PID is alive; warns when a cycle is slow, fails when the loop is wedged. The limits follow `supervisor.tick_seconds` and `supervisor.silence_timeout`; `lambe tui` uses the same ones | check the daemon log; restart the daemon |
 | `service` | launchd/systemd unit installed, running, and pointing at this config | `lambe service install [--force]` |
 | `stateapi` | with `stateapi.enable`, the descriptor's loopback API answers with its token | restart the daemon |
 | `stores` | with `multiplex.enable`, the stores the running daemon reports as down or failing | fix the named store; the daemon keeps retrying |

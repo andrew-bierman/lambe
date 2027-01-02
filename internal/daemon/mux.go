@@ -277,15 +277,20 @@ func (m *Mux) wakePolled() {
 func (m *Mux) schedule(ctx context.Context) {
 	defer m.scans.Wait()
 	var nextTick time.Time
+	var interval time.Duration // what nextTick was set from
 	for ctx.Err() == nil {
 		now := time.Now()
 		boundary := !now.Before(nextTick)
 		if boundary {
-			nextTick = now.Add(m.tickInterval())
-			m.view.tick(now)
+			interval = m.tickInterval()
+			nextTick = now.Add(interval)
+			m.view.tick(now, newLoopLimits(interval, controlTimeout(m.cfg.Load())))
 		}
 		until := nextTick
 		for _, s := range m.stores {
+			if view := s.view(); view != nil {
+				view.setInterval(interval)
+			}
 			if due := s.consider(ctx, now, boundary); !due.IsZero() && due.Before(until) {
 				until = due
 			}
@@ -555,11 +560,12 @@ func (s *muxStore) consider(ctx context.Context, now time.Time, boundary bool) t
 }
 
 // stampIdle refreshes the heartbeat in an idle store's own snapshot, often
-// enough that a viewer of that store does not report a wedged loop.
+// enough that a viewer of that store does not report a wedged loop. The pace
+// follows the limits viewers last saw, which a reload has not changed yet.
 func (s *muxStore) stampIdle(now time.Time) {
-	if now.Sub(s.stamped) >= controlTimeout(s.cfg)/2 {
+	if now.Sub(s.stamped) >= s.daemon.live.publishedBound()/2 {
 		s.stamped = now
-		s.daemon.live.tick()
+		s.daemon.live.tick(controlTimeout(s.cfg))
 	}
 }
 

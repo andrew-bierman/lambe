@@ -29,6 +29,7 @@ func briefFixture(now time.Time, runs int) daemon.LiveSnapshot {
 	}
 	snap := daemon.LiveSnapshot{
 		PID: 4242, Identity: "test:id", UpdatedAt: now.Add(-time.Second), TickAt: now.Add(-3 * time.Second),
+		LoopLimits: daemon.LoopLimits{Late: 330 * time.Second, Stuck: 630 * time.Second},
 		Runs: []daemon.LiveRun{
 			run("w-1", "running", 20*time.Second),
 			run("w-2", "retry", 14*time.Minute),

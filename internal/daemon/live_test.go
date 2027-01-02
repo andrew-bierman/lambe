@@ -134,7 +134,7 @@ func TestLiveSnapshotExposesLoopTickAndAgentActivity(t *testing.T) {
 	v := newLiveView(path, nil)
 	v.progress(symphony.Progress{IssueID: "a", Phase: "running", Attempt: 1})
 	v.event("a", harness.UnknownEvent{Type: "heartbeat"})
-	v.tick()
+	v.tick(time.Minute)
 	if err := v.save(); err != nil {
 		t.Fatal(err)
 	}
