@@ -706,8 +706,11 @@ func (d *Driver) handleRecord(l *eventLoop, rec Record) {
 		if ev.Role == "assistant" {
 			d.mu.Lock()
 			d.failure = ""
-			if ev.StopReason == "error" {
+			switch ev.StopReason {
+			case "error":
 				d.failure = cmp.Or(ev.Text, "no reason given")
+			case "length":
+				d.failure = harness.ReasonOutputLimit
 			}
 			d.mu.Unlock()
 		}
@@ -863,7 +866,7 @@ func (d *Driver) emit(ev harness.Event) {
 
 // settle completes a run: fetch per-turn stats, record them, deliver the
 // outcome to t (nil when no Run is active). The outcome is settled unless the
-// last model request failed. The fetch runs off the
+// last model request failed or its reply was cut off. The fetch runs off the
 // loop: a burst of events ahead of the stats response would otherwise fill the
 // event buffer and keep the response from ever being read.
 func (d *Driver) settle(l *eventLoop, t *turn, aborted bool) {
@@ -897,8 +900,8 @@ func (d *Driver) settle(l *eventLoop, t *turn, aborted bool) {
 	})
 }
 
-// failedTurn is the outcome of a run Pi gave up on after a failed model
-// request.
+// failedTurn is the outcome of a run that ended on a failed model request or
+// a reply that was cut off.
 func (d *Driver) failedTurn(reason string) harness.Outcome {
 	out := harness.Outcome{
 		Kind: harness.OutcomeFailed, Retryable: true, AttemptConsumed: true,

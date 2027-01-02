@@ -242,6 +242,8 @@ func (a *fakeAgent) Prompt(ctx context.Context, p acpsdk.PromptRequest) (acpsdk.
 		return acpsdk.PromptResponse{}, acpsdk.NewInternalError(map[string]string{"error": context.Canceled.Error()})
 	case "error":
 		return acpsdk.PromptResponse{}, acpsdk.NewInternalError(map[string]string{"cause": "boom"})
+	case "max-tokens":
+		return acpsdk.PromptResponse{StopReason: acpsdk.StopReasonMaxTokens}, nil
 	case "rate-limit":
 		return acpsdk.PromptResponse{}, acpsdk.NewInternalError(map[string]string{"error": "HTTP 429 rate_limit_exceeded: too many requests"})
 	case "rate-limit-reset":

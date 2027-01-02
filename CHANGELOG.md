@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A turn whose last reply was cut off at the output token limit fails with that reason and is retried, instead of counting as finished work. This covers Pi, ACP agents and Claude Code.
 - After a restart, a turn that was put off (a provider limit, for example) resumes once its time has passed. It used to stand still with "session recovery blocked", because the tracker had reopened its issue.
 - A shell gate that moves its task itself, for example to needs-human with its own reason, is no longer overwritten by "attempt cap reached" on the last attempt. (#277)
 - On a GitHub Project, releasing a claim no longer moves an issue that was parked or blocked meanwhile back to Todo.

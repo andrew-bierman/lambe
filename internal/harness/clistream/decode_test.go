@@ -245,6 +245,31 @@ func TestResetFromText(t *testing.T) {
 	}
 }
 
+// TestClaudeCutOffReplyIsAFailure pins that a turn whose last reply hit the
+// output token limit fails without being taken for a provider limit.
+func TestClaudeCutOffReplyIsAFailure(t *testing.T) {
+	for _, tt := range []struct {
+		name, frames string
+		failed       bool
+	}{
+		{"stop reason", `{"type":"result","subtype":"success","is_error":false,"stop_reason":"max_tokens"}`, true},
+		{"error category", `{"type":"assistant","error":"max_output_tokens","message":{"content":[]}}
+{"type":"result","subtype":"success","is_error":false,"stop_reason":"stop_sequence"}`, true},
+		{"continued", `{"type":"assistant","message":{"content":[],"stop_reason":"max_tokens"}}
+{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}`, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			res := lastResult(t, decodeAll(t, ProtocolClaude, []byte(tt.frames)))
+			if failed := res.err != nil; failed != tt.failed || res.limit != nil {
+				t.Fatalf("result = %+v, want failed=%t and no provider limit", res, tt.failed)
+			}
+			if tt.failed && !strings.Contains(res.err.Error(), harness.ReasonOutputLimit) {
+				t.Fatalf("error %q does not name the output limit", res.err)
+			}
+		})
+	}
+}
+
 func TestClaudeSubagentTextIsNotTheAnswer(t *testing.T) {
 	ups := decodeAll(t, ProtocolClaude, []byte(`{"type":"assistant","parent_tool_use_id":"t1","message":{"content":[{"type":"text","text":"inner"},{"type":"tool_use","id":"t2","name":"Read"}]}}`))
 	if len(ups[0].events) != 1 || len(ups[0].toolsStarted) != 1 || ups[0].stats != nil {

@@ -259,6 +259,11 @@ func (k OutcomeKind) String() string {
 	}
 }
 
+// ReasonOutputLimit is why a turn failed whose last reply the model could not
+// finish. Such a reply may lack the tool call it was leading up to, so the
+// turn is not finished work.
+const ReasonOutputLimit = "the reply was cut off at the output token limit"
+
 // Outcome is the typed result of one supervised turn.
 type Outcome struct {
 	// Kind says how the turn ended.
