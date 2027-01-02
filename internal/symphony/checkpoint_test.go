@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -64,20 +65,22 @@ func TestRestorePreservesRetryAndInterruptedTurn(t *testing.T) {
 	}
 }
 
-// claimedOnly behaves as bd does: only an issue in progress can be
-// heartbeated, and its own assignee can claim an open one again.
-type claimedOnly struct{ *fakeTracker }
+// strictClaims behaves as bd does: only an issue in progress can be
+// heartbeated, its own assignee can claim an open one again, and blocked work
+// is not offered for dispatch.
+type strictClaims struct {
+	*fakeTracker
+	blocked bool
+}
 
-func (c claimedOnly) Heartbeat(_ context.Context, id string) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if status := c.issues[id].Status; status != tracker.StatusInProgress {
-		return fmt.Errorf("heartbeat %s: %w: issue not claimable: status %s", id, tracker.ErrNotOwner, status)
+func (c *strictClaims) Heartbeat(_ context.Context, id string) error {
+	if issue, _ := c.get(id); issue.Status != tracker.StatusInProgress {
+		return fmt.Errorf("heartbeat %s: %w: issue not claimable: status %s", id, tracker.ErrNotOwner, issue.Status)
 	}
 	return nil
 }
 
-func (c claimedOnly) Claim(_ context.Context, id string) (tracker.Issue, error) {
+func (c *strictClaims) Claim(_ context.Context, id string) (tracker.Issue, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	issue := c.issues[id]
@@ -89,31 +92,44 @@ func (c claimedOnly) Claim(_ context.Context, id string) (tracker.Issue, error) 
 	return issue, nil
 }
 
+func (c *strictClaims) Dispatchable(ctx context.Context, q tracker.DispatchQuery) ([]tracker.Issue, error) {
+	if slices.Contains(q.Statuses, tracker.StatusReady) && !c.blocked {
+		q.Statuses = []tracker.Status{tracker.StatusOpen} // as `bd list --ready` returns it
+	}
+	return c.fakeTracker.Dispatchable(ctx, q)
+}
+
 func TestRestartResumesDeferredTurnOnceItsTimePasses(t *testing.T) {
 	f := newFixture(t, "work {{ issue }}")
 	l := f.loop.Loop
-	l.Tracker = claimedOnly{f.tr}
+	tr := &strictClaims{fakeTracker: f.tr, blocked: true}
+	l.Tracker = tr
 	l.CheckpointDir = filepath.Join(f.dir, "sessions")
 	issue := tracker.Issue{ID: "i-1", Status: tracker.StatusDeferred, Assignee: "lambe"}
 	f.tr.issues[issue.ID] = issue
 	s := &session{issue: issue, wf: f.loader.Current(), key: issue.ID, attempt: 2, turn: 3, thread: "native-thread"}
-	if err := l.saveCheckpoint(s, checkpointRetry, &Retry{IssueID: issue.ID, Kind: RetryContinuation, At: time.Now().Add(time.Hour)}); err != nil {
+	if err := l.saveCheckpoint(s, checkpointRetry, &Retry{IssueID: issue.ID, Kind: RetryContinuation, At: time.Now().Add(-time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
 	if err := l.Restore(t.Context(), "lambe"); err != nil {
 		t.Fatal(err)
 	}
-	if l.sessions[issue.ID] != nil || f.tr.issues[issue.ID].Status != tracker.StatusDeferred {
-		t.Fatal("resumed a turn that is still deferred")
+	tick := func(why string, want int) {
+		t.Helper()
+		if err := f.loop.Tick(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(f.runner.recorded()); got != want {
+			t.Fatalf("%s: %d turns, want %d; blocked by %q", why, got, want, l.recovery[issue.ID].Error)
+		}
 	}
+	tick("still deferred", 0)
 	f.tr.set(issue.ID, tracker.StatusOpen)
-	l.recoverPending(t.Context())
-	got := l.sessions[issue.ID]
-	if got == nil || got.attempt != 2 || got.turn != 3 || got.thread != s.thread {
-		t.Fatalf("deferred turn not resumed: %+v, blocked by %q", got, l.recovery[issue.ID].Error)
-	}
-	if claimed := f.tr.issues[issue.ID]; claimed.Status != tracker.StatusInProgress {
-		t.Fatalf("resumed without a claim: %+v", claimed)
+	tick("open again, but blocked by another issue", 0)
+	tr.blocked = false
+	tick("ready", 1)
+	if got := f.runner.recorded()[0]; got.Attempt != 2 || got.Turn != 4 || got.ThreadID != s.thread {
+		t.Fatalf("did not resume the saved attempt: %+v", got)
 	}
 }
 
