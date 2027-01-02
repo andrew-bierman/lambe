@@ -46,6 +46,7 @@ gitmoji + conventional commits: `✨ feat: ...`, `🐛 fix: ...`, `📝 docs: ..
 - `internal/config` — configuration loading, precedence, env flattening
 - `internal/overrides` — run-setting override layers (files and flags) and their merge
 - `internal/logging` — structured logging
+- `internal/contain` — keeps a panic in one task's work from ending the daemon
 - `internal/proc` — process supervision primitives
 - `internal/testchild` — test-only child process helper
 - `internal/tracker` — Beads tracker integration (hub/repo/in-repo layouts)

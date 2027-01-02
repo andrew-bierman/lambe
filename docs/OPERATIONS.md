@@ -593,6 +593,12 @@ Structured logs go to stdout; the service manager captures them
 - `needs_human` — an item exhausted its attempts or hit a hard gate failure
 - `sync error` — pull→write→push failed; persistent failures usually mean a
   remote conflict (see the sync model) or lost credentials
+- `panic contained; the daemon continues` — a bug in Lambe hit one task, one
+  heartbeat or one reclaim round; please report it with the logged `stack`. The
+  task is retried with backoff as a failed attempt, or only its gate is if the
+  agent had finished; the other tasks go on. A panic in the scheduling loop, in
+  a stage of a multi-stage workflow or in an agent's event stream still ends the
+  daemon, and the service manager restarts it.
 
 ## ghx (optional)
 

@@ -3,9 +3,12 @@ package symphony
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/andrew-bierman/lambe/internal/contain"
 	"github.com/andrew-bierman/lambe/internal/logging"
 	"github.com/andrew-bierman/lambe/internal/tracker"
 )
@@ -80,16 +83,21 @@ func (l *Loop) start(ctx context.Context, s *session, kind RetryKind, host strin
 	}
 	workerCtx, cancel := context.WithCancel(ctx)
 	copySession := *s
+	if kind != RetryGate {
+		// Only a gate retry reads the previous output. Without it, output on
+		// the session means that this run reached its gate; see panicked.
+		copySession.gateOutput = ""
+	}
 	w := &worker{loop: l, host: host, session: &copySession, cancel: cancel, done: make(chan struct{}), state: issueState(s.issue)}
 	l.active[s.issue.ID] = w
+	log := logging.WithIssue(l.Log, s.issue.ID)
 	go func() {
 		defer func() {
 			if l.Budget != nil {
 				if w.retry != nil && w.retry.Kind == RetryFailure {
 					// The agent would otherwise idle through the backoff,
 					// outside the budget; the next attempt restarts it anyway.
-					l.closeRunnerSession(workerCtx, s.issue.ID)
-					w.session.agentLive = false
+					w.closeAgent(workerCtx, log)
 				}
 				defer l.Budget.Release()
 			}
@@ -99,19 +107,53 @@ func (l *Loop) start(ctx context.Context, s *session, kind RetryKind, host strin
 			default:
 			}
 		}()
-		w.run(workerCtx, ctx, kind, logging.WithIssue(l.Log, s.issue.ID))
+		if err := contain.Do(log, "worker", func() { w.run(workerCtx, ctx, kind, log) }); err != nil {
+			w.panicked(workerCtx, err, log)
+		}
 		if workerCtx.Err() != nil {
-			l.closeRunnerSession(workerCtx, s.issue.ID)
-			w.session.agentLive = false
+			w.closeAgent(workerCtx, log)
 			if !w.finished {
 				limit := remoteStopTimeout
 				if ctx.Err() != nil {
 					limit = remoteShutdownStop
 				}
-				l.releaseRemoteAgent(context.WithoutCancel(ctx), w.session, limit)
+				_ = contain.Do(log, "releasing the remote agent", func() {
+					l.releaseRemoteAgent(context.WithoutCancel(ctx), w.session, limit)
+				})
 			}
 		}
 	}()
+}
+
+// closeAgent closes the runner session. A panic there must not keep the worker
+// from reporting its result.
+func (w *worker) closeAgent(ctx context.Context, log *slog.Logger) {
+	_ = contain.Do(log, "closing the agent session", func() { w.loop.closeRunnerSession(ctx, w.session.issue.ID) })
+	w.session.agentLive = false
+}
+
+// panicked schedules the retry of a run that panicked, as for any worker that
+// ends abnormally. A run that had reached its gate repeats only the gate, with
+// a growing delay, because running the agent again would not help.
+func (w *worker) panicked(ctx context.Context, cause error, log *slog.Logger) {
+	s := w.session
+	w.closeAgent(ctx, log)
+	if w.finished || w.retry != nil {
+		return // the outcome was decided before the panic
+	}
+	w.interrupted = ctx.Err() != nil
+	// Stands if scheduling panics too, so that the claim is never stranded.
+	w.retry = &Retry{IssueID: s.issue.ID, Kind: RetryFailure, At: time.Now().Add(DefaultRetryBackoff), Error: "worker panicked"}
+	_ = contain.Do(log, "scheduling the retry", func() {
+		if w.settling.Load() && s.gateOutput != "" {
+			s.gateErrors++
+			reason := cause.Error()
+			reason = strings.ToValidUTF8(reason[:min(len(reason), maxRetryError)], "")
+			w.enqueue(s, Retry{Kind: RetryGate, Error: reason}, FailureBackoff(s.gateErrors, DefaultRetryBackoff))
+			return
+		}
+		w.fail(s, cause.Error())
+	})
 }
 
 func (w *worker) terminal(ctx context.Context, s *session, reason string) {

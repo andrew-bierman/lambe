@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/andrew-bierman/lambe/internal/contain"
 	"github.com/andrew-bierman/lambe/internal/placement"
 	"github.com/andrew-bierman/lambe/internal/proc"
 	"github.com/andrew-bierman/lambe/internal/symphony"
@@ -347,7 +348,11 @@ func RunHeartbeats(ctx context.Context, c HeartbeatConfig) {
 				return
 			case <-time.After(rand.N(tick/10 + 1)): // #nosec G404 -- jitter, not security
 			}
-			if beatRound(ctx, c.Tracker, c.Actor, c.Labels, c.Orphans, log, cmp.Or(c.RoundBound, heartbeatRoundBound)) {
+			saturated := false
+			_ = contain.Do(log, "heartbeat round", func() {
+				saturated = beatRound(ctx, c.Tracker, c.Actor, c.Labels, c.Orphans, log, cmp.Or(c.RoundBound, heartbeatRoundBound))
+			})
+			if saturated {
 				slow = min(slow+1, maxBackoffRounds)
 				skip = backoffSkips(slow)
 			} else {
@@ -405,7 +410,12 @@ func beatRound(ctx context.Context, tr tracker.Tracker, actor string, labels []s
 		go func(id string) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			if err := tr.Heartbeat(roundCtx, id); err != nil {
+			// One bad issue must not cost the other claims their lease.
+			var err error
+			if contain.Do(log.With("issue", id), "heartbeat", func() { err = tr.Heartbeat(roundCtx, id) }) != nil {
+				return
+			}
+			if err != nil {
 				if errors.Is(err, tracker.ErrNotOwner) {
 					log.Info("heartbeat lost claim", "issue", id, "category", CategoryLease)
 					return
@@ -437,9 +447,11 @@ func ReclaimLoop(ctx context.Context, tr tracker.Tracker, interval, grace time.D
 			return
 		case <-ticker.C:
 			roundCtx, cancel := context.WithTimeout(ctx, heartbeatRoundBound)
-			if err := tr.Reclaim(roundCtx, grace, nil); err != nil {
-				log.Warn("reclaim failed", "category", ErrorCategory(err), "error", err)
-			}
+			_ = contain.Do(log, "reclaim", func() {
+				if err := tr.Reclaim(roundCtx, grace, nil); err != nil {
+					log.Warn("reclaim failed", "category", ErrorCategory(err), "error", err)
+				}
+			})
 			cancel()
 		}
 	}
