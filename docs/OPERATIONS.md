@@ -180,6 +180,10 @@ the store when it changes. A new task is therefore noticed within about one
 tick. Busy stores are scanned every tick, and `supervisor.bd_max_concurrency`
 limits `bd` processes across all stores.
 
+With `stateapi.enable`, a changed store also rebuilds its status report at once;
+otherwise a busy store rebuilds it every sixth tick. In an embedded Beads store
+the daemon's own heartbeats do not count as changes.
+
 A `command` store gets the same treatment when its tracker lists the files its
 tasks live in:
 

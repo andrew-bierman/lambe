@@ -566,7 +566,7 @@ func (d *Daemon) recoverOrphans(ctx context.Context, primary tracker.Tracker) {
 // auto-reclaim loop.
 func (d *Daemon) startBackground(runCtx context.Context, primary tracker.Tracker, orphans *symphony.OrphanRegistry) {
 	go RunHeartbeats(runCtx, HeartbeatConfig{
-		Tracker:  primary,
+		Tracker:  d.opts.mux.ownHeartbeats(primary),
 		Actor:    d.opts.Actor,
 		Interval: func() time.Duration { return d.config().Supervisor.HeartbeatInterval },
 		Log:      d.log,
@@ -931,7 +931,7 @@ type cycleKind int
 
 const (
 	cycleRegular   cycleKind = iota
-	cycleImmediate           // requested: always pushes and refreshes the report
+	cycleImmediate           // requested, or the store changed: always pushes and refreshes the report
 	cycleEvent               // only advances the loop's own work
 )
 

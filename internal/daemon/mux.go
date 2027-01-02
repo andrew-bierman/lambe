@@ -99,8 +99,9 @@ type muxStore struct {
 	stamped  time.Time // last heartbeat written to the store's own snapshot
 	scanned  time.Time
 	last     symphony.Activity
-	seen     [sha256.Size]byte
+	seen     [sha256.Size]byte // the store as last reported, plus own heartbeats
 	hasSeen  bool
+	beats    beatWindow
 }
 
 // NewMux assembles a multiplexed daemon. It touches no lock or tracker.
@@ -562,6 +563,27 @@ func (s *muxStore) stampIdle(now time.Time) {
 	}
 }
 
+// observe records the store's fingerprint at the start of a scan and returns
+// the kind of scan to run. signaled is false for a store without a fingerprint.
+//
+// Reading it first makes a write during the scan differ from it and cause
+// another scan, instead of being missed. A regular scan that finds a change the
+// tick did not see yet becomes an immediate one, and an event scan, which
+// leaves the report alone, leaves the change for the next tick to find.
+func (s *muxStore) observe(t config.Tracker, kind cycleKind) (_ cycleKind, signaled bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sum, signaled := storeFingerprint(t)
+	if kind == cycleEvent {
+		return kind, signaled
+	}
+	if kind == cycleRegular && s.hasSeen && signaled && sum != s.seen {
+		kind = cycleImmediate
+	}
+	s.seen, s.hasSeen = sum, signaled
+	return kind, signaled
+}
+
 // scan runs one cycle of the store and schedules the next.
 func (s *muxStore) scan(ctx context.Context, d *Daemon, kind cycleKind) {
 	select {
@@ -569,10 +591,8 @@ func (s *muxStore) scan(ctx context.Context, d *Daemon, kind cycleKind) {
 		defer func() { <-s.mux.scanSlots }()
 	case <-ctx.Done():
 	}
-	// Read the fingerprint first: a write during the scan then differs from
-	// it and causes another scan, instead of being missed.
 	cfg := d.config()
-	sum, signaled := storeFingerprint(cfg.Trackers[0])
+	kind, signaled := s.observe(cfg.Trackers[0], kind)
 	if ctx.Err() == nil {
 		for _, loader := range d.loaders {
 			_ = loader.Reload() // logs, and keeps the last good workflow
@@ -601,7 +621,6 @@ func (s *muxStore) scan(ctx context.Context, d *Daemon, kind cycleKind) {
 	now := time.Now()
 	s.mu.Lock()
 	s.scanning = false
-	s.seen, s.hasSeen = sum, signaled
 	s.scanned, s.stamped, s.last, s.err = now, now, outcome.Activity, outcome.err
 	if kind == cycleImmediate {
 		s.backoff = 0

@@ -32,28 +32,51 @@ func storeFingerprint(t config.Tracker) (sum [sha256.Size]byte, ok bool) {
 	if t.Type == "command" {
 		return watchFingerprint(t.WatchPaths())
 	}
+	manifests, ok := doltManifests(t)
+	if !ok {
+		return sum, false
+	}
+	return manifestSum(manifests), true
+}
+
+// doltManifest is one embedded database's manifest as read at one moment.
+type doltManifest struct {
+	path string
+	data []byte
+}
+
+func manifestSum(manifests []doltManifest) [sha256.Size]byte {
+	h := sha256.New()
+	for _, m := range manifests {
+		_, _ = h.Write([]byte(m.path + "\x00"))
+		_, _ = h.Write(m.data)
+	}
+	return [sha256.Size]byte(h.Sum(nil))
+}
+
+// doltManifests reads the manifest of every database in an embedded Beads
+// store. ok is false for any other store.
+func doltManifests(t config.Tracker) (manifests []doltManifest, ok bool) {
 	beads := filepath.Join(t.Path, ".beads")
 	meta, err := readBounded(filepath.Join(beads, "metadata.json"))
 	if err != nil {
-		return sum, false
+		return nil, false
 	}
 	var mode struct {
 		DoltMode string `json:"dolt_mode"`
 	}
 	if json.Unmarshal(meta, &mode) != nil || mode.DoltMode != "embedded" {
-		return sum, false
+		return nil, false
 	}
 	if _, err := os.Lstat(filepath.Join(beads, "redirect")); err == nil {
-		return sum, false
+		return nil, false
 	}
 	// List the directory instead of globbing: the store's path may itself
 	// contain glob metacharacters.
 	databases, err := os.ReadDir(filepath.Join(beads, "embeddeddolt"))
 	if err != nil {
-		return sum, false
+		return nil, false
 	}
-	h := sha256.New()
-	found := false
 	for _, db := range databases { // ReadDir sorts its results
 		path := filepath.Join(beads, "embeddeddolt", db.Name(), ".dolt", "noms", "manifest")
 		if _, err := os.Lstat(path); err != nil {
@@ -61,16 +84,11 @@ func storeFingerprint(t config.Tracker) (sum [sha256.Size]byte, ok bool) {
 		}
 		data, err := readBounded(path)
 		if err != nil {
-			return sum, false
+			return nil, false
 		}
-		found = true
-		_, _ = h.Write([]byte(path + "\x00"))
-		_, _ = h.Write(data)
+		manifests = append(manifests, doltManifest{path: path, data: data})
 	}
-	if !found {
-		return sum, false
-	}
-	return [sha256.Size]byte(h.Sum(nil)), true
+	return manifests, len(manifests) > 0
 }
 
 // watchFingerprint hashes the path, size, modification time and mode of each

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- With `multiplex.enable`, a running task no longer makes its embedded Beads store rebuild the whole status report every tick. The daemon took its own heartbeat on the claim for a change to the store, which cost six extra `bd` commands a tick. (#286)
 - Resuming a large Pi conversation no longer fails after 30 seconds. Pi compacts it before accepting the prompt, and lambe now waits for that as long as `supervisor.silence_timeout` and `supervisor.turn_timeout` allow. A Pi agent that fails three times in a row before it takes the prompt parks the task as needs-human, like one that cannot start. (#278)
 - A turn whose last reply was cut off at the output token limit fails with that reason and is retried, instead of counting as finished work. This covers Pi, ACP agents and Claude Code.
 - After a restart, a turn that was put off (a provider limit, for example) resumes once its time has passed. It used to stand still with "session recovery blocked", because the tracker had reopened its issue.
