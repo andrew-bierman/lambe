@@ -403,6 +403,13 @@ func (r *harnessRunner) RunTurn(ctx context.Context, req symphony.TurnRequest) (
 	}
 	outcome, err := sd.drv.Run(ctx, req.Prompt)
 	endTurn()
+	if outcome.PromptNotTaken && (sd.remote == nil || !sd.remote.disconnected()) {
+		cause := outcome.Err
+		if cause == nil {
+			cause = errors.New("agent exited")
+		}
+		err = fmt.Errorf("%w: %w", symphony.ErrPromptNotTaken, cause)
+	}
 	if !isPi { // Pi has no turn ids, and reading its stats is a request to the agent.
 		// An unchanged turn means the backend never opened this one.
 		stats, _ := sd.drv.SessionStats(ctx)
