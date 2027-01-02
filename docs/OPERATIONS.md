@@ -565,7 +565,7 @@ log. See [Shared limits](OVERRIDES.md#shared-limits).
 A work item lands in needs-human when:
 
 - it hits the attempt cap (default 8) without passing its gates,
-- its agent fails three times in a row before it takes the prompt, or
+- a Pi agent fails three times in a row before it takes the prompt, or
 - its gates fail in a way lambe knows is not transient (e.g. a `gh:pr` gate
   reporting a review block).
 

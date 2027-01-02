@@ -287,7 +287,7 @@ type Outcome struct {
 	// attempt cap. Limit-suspected turns do not.
 	AttemptConsumed bool
 	// PromptNotTaken reports that the turn failed before the agent accepted
-	// its prompt, so the agent did no work on it.
+	// its prompt, so the agent did no work on it. Only the Pi driver sets it.
 	PromptNotTaken bool
 	// Err carries the failure detail for OutcomeFailed and non-clean
 	// exits.
