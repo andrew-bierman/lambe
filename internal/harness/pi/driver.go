@@ -302,7 +302,9 @@ func (d *Driver) Prompt(ctx context.Context, text string) error {
 	if err != nil {
 		return err
 	}
-	_, err = d.submitPrompt(ctx, client, text)
+	cctx, cancel := context.WithTimeout(ctx, d.opts.CallTimeout)
+	defer cancel()
+	_, err = d.submitPrompt(cctx, client, text)
 	return err
 }
 
@@ -397,6 +399,11 @@ func (d *Driver) SessionStats(ctx context.Context) (harness.SessionStats, error)
 // this run. Every other way for a run to end applies to a held run too. A
 // session that settles on a failed model request did not finish its work: the
 // run is then limit-suspected or failed.
+//
+// Pi compacts a conversation that has outgrown its context before it answers
+// the prompt, which takes a model request and often longer than CallTimeout.
+// The turn's watchdog therefore bounds that wait; CallTimeout does so only when
+// no watchdog is configured.
 func (d *Driver) Run(ctx context.Context, promptText string) (harness.Outcome, error) {
 	d.runMu.Lock()
 	defer d.runMu.Unlock()
@@ -413,18 +420,33 @@ func (d *Driver) Run(ctx context.Context, promptText string) (harness.Outcome, e
 	t := d.beginTurn()
 	defer d.endTurn(t)
 
-	ackRec, err := d.submitPrompt(ctx, client, promptText)
+	sctx, cancel := ctx, func() {}
+	if d.opts.SilenceAfter <= 0 && d.opts.MaxRun <= 0 {
+		sctx, cancel = context.WithTimeout(ctx, d.opts.CallTimeout)
+	}
+	ackRec, err := d.submitPrompt(sctx, client, promptText)
+	cancel()
+	notTaken := err != nil
+	// finish reports how the turn ended, and whether that was before the agent
+	// took the prompt.
+	finish := func(out harness.Outcome) (harness.Outcome, error) {
+		switch out.Kind {
+		case harness.OutcomeFailed, harness.OutcomeProcessExited, harness.OutcomeWatchdogKilled:
+			out.PromptNotTaken = notTaken
+		case harness.OutcomeSettled, harness.OutcomeHandled, harness.OutcomeLimitSuspected:
+		}
+		return out, out.RunError()
+	}
 	if err != nil {
 		select {
 		case out := <-t.result:
-			return out, out.RunError()
+			return finish(out)
 		default:
 		}
 		// A cancelled run or a dead agent is handled below, as it is once the
 		// prompt has been accepted.
 		if ctx.Err() == nil && !client.ended() {
-			out := harness.Outcome{Kind: harness.OutcomeFailed, Err: err}
-			return out, err
+			return finish(harness.Outcome{Kind: harness.OutcomeFailed, Err: err})
 		}
 	}
 	var ack PromptAck
@@ -441,12 +463,12 @@ func (d *Driver) Run(ctx context.Context, promptText string) (harness.Outcome, e
 
 	select {
 	case out := <-t.result:
-		return out, out.RunError()
+		return finish(out)
 	case <-ctx.Done():
 		return d.cancelled(ctx, client, t)
 	case <-client.Done():
 		if out, found := takeResult(ctx, t, loopDone); found {
-			return out, out.RunError()
+			return finish(out)
 		}
 		// The stream can end while the process lives on: it closed stdout,
 		// or wrote a record over the frame limit. Such an agent can no
@@ -473,14 +495,13 @@ func (d *Driver) Run(ctx context.Context, promptText string) (harness.Outcome, e
 		if !clean {
 			outErr = fmt.Errorf("agent exited: %w", waitErr)
 		}
-		out := harness.Outcome{
+		return finish(harness.Outcome{
 			Kind:            harness.OutcomeProcessExited,
 			ExitClean:       clean,
 			Retryable:       true,
 			AttemptConsumed: true,
 			Err:             outErr,
-		}
-		return out, out.RunError()
+		})
 	}
 }
 
@@ -566,18 +587,17 @@ func (d *Driver) ensureStarted(ctx context.Context) (*Client, error) {
 }
 
 // submitPrompt sends prompt or steer depending on the tracked streaming
-// state, so a prompt during streaming never hits the protocol error.
+// state, so a prompt during streaming never hits the protocol error. The
+// caller bounds the wait for the answer.
 func (d *Driver) submitPrompt(ctx context.Context, client *Client, text string) (Record, error) {
 	d.mu.Lock()
 	streaming := d.streaming
 	d.mu.Unlock()
-	cctx, cancel := context.WithTimeout(ctx, d.opts.CallTimeout)
-	defer cancel()
 	if streaming {
 		d.log.Info("agent is streaming; steering instead of prompting")
-		return client.Call(cctx, Command{Type: CmdSteer, Message: text})
+		return client.Call(ctx, Command{Type: CmdSteer, Message: text})
 	}
-	return client.Call(cctx, Command{Type: CmdPrompt, Message: text})
+	return client.Call(ctx, Command{Type: CmdPrompt, Message: text})
 }
 
 // refreshState syncs the tracked streaming state and session id from

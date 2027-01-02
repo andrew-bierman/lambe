@@ -546,7 +546,7 @@ func (p *stagePass) prompt(ctx context.Context, stage Stage, log *slog.Logger) (
 			next = paused
 		case errors.Is(err, ErrHarnessStart) && p.w.startFailed(s, &choice, chain, err):
 			rewind = true
-		case errors.Is(err, ErrHarnessStart) && p.w.startsExhausted(s) && p.parkRefused(ctx, id, turnFailure(res.Exit, err), log):
+		case p.w.startsExhausted(s, err) && p.parkRefused(ctx, id, turnFailure(res.Exit, err), log):
 			next = stageResult{exit: stageExitParked, reason: turnFailure(res.Exit, err)}
 		case res.Exit == TurnDeferred:
 			switched, until, reason := p.w.limitReached(s, &choice, chain, res)

@@ -504,6 +504,9 @@ func TestWatchdogKillDuringPromptSubmission(t *testing.T) {
 	if !out.Retryable {
 		t.Fatal("watchdog kill must be retryable")
 	}
+	if !out.PromptNotTaken {
+		t.Fatal("the prompt was never answered, but the outcome does not say so")
+	}
 }
 
 // TestRunCancelStillKillsGroup covers the cancelled-run path: Run returns

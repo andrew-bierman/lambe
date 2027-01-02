@@ -17,11 +17,46 @@ func TestExitBeforePromptAnswerIsReported(t *testing.T) {
 	t.Parallel()
 	d, _ := startedDriver(t, scriptPromptExit, nil)
 	out, err := d.Run(t.Context(), "go")
-	if out.Kind != harness.OutcomeProcessExited || out.ExitClean || !out.Retryable {
+	if out.Kind != harness.OutcomeProcessExited || out.ExitClean || !out.Retryable || !out.PromptNotTaken {
 		t.Errorf("outcome = %+v, want a retryable, unclean process_exited", out)
 	}
 	if err == nil || !strings.Contains(err.Error(), "exit status 3") {
 		t.Errorf("err = %v, want the exit status", err)
+	}
+}
+
+// TestRunOutwaitsASlowPromptAnswer pins that a run waits for its prompt's
+// answer as long as the watchdog allows: Pi compacts a large conversation first.
+func TestRunOutwaitsASlowPromptAnswer(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		maxRun time.Duration
+		want   harness.OutcomeKind
+	}{
+		"watchdog":    {time.Minute, harness.OutcomeSettled},
+		"no watchdog": {0, harness.OutcomeFailed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d, _ := startedDriver(t, scriptSlowAck, func(o *pi.Options) { o.MaxRun = tc.maxRun })
+			d.SetCallTimeout(50 * time.Millisecond)
+			out, err := d.Run(t.Context(), "go")
+			if out.Kind != tc.want || out.PromptNotTaken != (tc.want == harness.OutcomeFailed) {
+				t.Errorf("outcome = %+v, %v, want %v", out, err, tc.want)
+			}
+		})
+	}
+}
+
+// TestRefusedPromptIsNotTaken pins that a run tells a refused prompt from a
+// turn that failed at work.
+func TestRefusedPromptIsNotTaken(t *testing.T) {
+	t.Parallel()
+	d, _ := startedDriver(t, scriptRefuse, nil)
+	out, err := d.Run(t.Context(), "go")
+	var refused *pi.CommandError
+	if out.Kind != harness.OutcomeFailed || !out.PromptNotTaken || !errors.As(err, &refused) {
+		t.Errorf("outcome = %+v, %v, want a failure before the prompt was taken", out, err)
 	}
 }
 

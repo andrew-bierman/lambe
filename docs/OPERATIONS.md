@@ -533,6 +533,10 @@ running does not count as silence, so a long build or test run is never
 mistaken for a stall; `supervisor.turn_timeout` (default 1h) still bounds the
 whole turn, tool calls included.
 
+Pi compacts a conversation that has outgrown its model's context before it
+accepts the next prompt, which can take minutes. The same two limits apply to
+that wait.
+
 ## Provider limits with Claude Code and Antigravity
 
 A turn that fails on a provider limit is put back to wait without using up an
@@ -560,7 +564,8 @@ log. See [Shared limits](OVERRIDES.md#shared-limits).
 
 A work item lands in needs-human when:
 
-- it hits the attempt cap (default 8) without passing its gates, or
+- it hits the attempt cap (default 8) without passing its gates,
+- a Pi agent fails three times in a row before it takes the prompt, or
 - its gates fail in a way lambe knows is not transient (e.g. a `gh:pr` gate
   reporting a review block).
 

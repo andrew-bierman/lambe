@@ -34,6 +34,11 @@ var ErrRestartFromFullPrompt = errors.New("saved conversation unavailable; resta
 // signed out or broken. Another harness can still do the work.
 var ErrHarnessStart = errors.New("agent could not be started")
 
+// ErrPromptNotTaken marks a turn whose agent started but failed before it
+// accepted the prompt, so it did no work. The saved conversation may be at
+// fault, so unlike ErrHarnessStart it says nothing about other tasks.
+var ErrPromptNotTaken = errors.New("agent did not take the prompt")
+
 // AgentRunner runs one agent turn in a workspace. Implementations own the
 // agent process; the loop only sequences turns, prompts, and gates.
 type AgentRunner interface {
@@ -632,7 +637,7 @@ type session struct {
 	// forever (issue #18).
 	gateErrors int
 	// startFailures counts consecutive turns whose agent could not be
-	// started; see startsExhausted.
+	// started or did not take the prompt; see startsExhausted.
 	startFailures int // guarded by Loop.startMu
 	// failover is the run's position in its harness chain.
 	failover failover
@@ -1618,7 +1623,7 @@ func (w *worker) runTurn(ctx, daemonCtx context.Context, s *session, spaces Work
 	if errors.Is(err, ErrHarnessStart) && w.startFailed(s, &s.failover, wf.harnessChain(), err) {
 		return replay()
 	}
-	if errors.Is(err, ErrHarnessStart) && w.startsExhausted(s) && w.parkRefused(ctx, s, turnFailure(res.Exit, err), log) {
+	if w.startsExhausted(s, err) && w.parkRefused(ctx, s, turnFailure(res.Exit, err), log) {
 		return true
 	}
 
@@ -1781,14 +1786,20 @@ type SessionDiscarder interface {
 // before the run is parked: a broken workspace or install does not heal.
 const maxStartFailures = 3
 
-// startsExhausted counts a start failure that no fallback harness took over
-// and reports whether the run should stop retrying.
-func (w *worker) startsExhausted(s *session) bool {
+// startsExhausted counts a turn that failed before its agent took the prompt,
+// and that no fallback harness took over, and reports whether the run should
+// stop retrying. A turn that ended any other way, with err nil or not, starts
+// the count again.
+func (w *worker) startsExhausted(s *session, err error) bool {
 	if w.interrupted {
 		return false
 	}
 	w.loop.startMu.Lock()
 	defer w.loop.startMu.Unlock()
+	if !errors.Is(err, ErrHarnessStart) && !errors.Is(err, ErrPromptNotTaken) {
+		s.startFailures = 0
+		return false
+	}
 	s.startFailures++
 	return s.startFailures >= maxStartFailures
 }

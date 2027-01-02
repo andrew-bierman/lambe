@@ -1020,3 +1020,31 @@ func TestStartFailureBlamesTheHarness(t *testing.T) {
 		})
 	}
 }
+
+// A turn that never began is reported as such, without blaming the harness,
+// which would hold back every other task.
+func TestPromptNotTakenIsReported(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		outcome harness.Outcome
+		want    bool
+	}{
+		"refused":         {harness.Outcome{Kind: harness.OutcomeFailed, PromptNotTaken: true, Err: errors.New("no")}, true},
+		"clean exit":      {harness.Outcome{Kind: harness.OutcomeProcessExited, PromptNotTaken: true, ExitClean: true}, true},
+		"watchdog":        {harness.Outcome{Kind: harness.OutcomeWatchdogKilled, PromptNotTaken: true, Err: errors.New("silence")}, true},
+		"failed at work":  {harness.Outcome{Kind: harness.OutcomeFailed, Err: errors.New("no")}, false},
+		"timeout at work": {harness.Outcome{Kind: harness.OutcomeWatchdogKilled, Err: errors.New("silence")}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, _ := newTestRunner(t, func(*fakeDriver, string) harness.Outcome { return tc.outcome })
+			_, err := r.RunTurn(t.Context(), symphony.TurnRequest{SessionID: "i-1", Turn: 1, Prompt: "go"})
+			if errors.Is(err, symphony.ErrPromptNotTaken) != tc.want || errors.Is(err, symphony.ErrHarnessStart) {
+				t.Errorf("RunTurn = %v, want ErrPromptNotTaken: %t", err, tc.want)
+			}
+			if tc.outcome.Err != nil && tc.want && !errors.Is(err, tc.outcome.Err) {
+				t.Errorf("RunTurn = %v, want the cause %v", err, tc.outcome.Err)
+			}
+		})
+	}
+}

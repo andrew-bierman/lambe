@@ -252,7 +252,7 @@ func writeRecord(rec map[string]any) {
 // scriptEvents emits the scripted event sequence for one accepted prompt.
 func scriptEvents(script string) {
 	switch script {
-	case scriptHappy, scriptStreaming, scriptStatsBurst:
+	case scriptHappy, scriptStreaming, scriptStatsBurst, scriptSlowAck:
 		event("agent_start", nil)
 		event("message_end", map[string]any{
 			"message": map[string]any{
