@@ -19,9 +19,11 @@ import (
 // server's handler with this middleware once at startup, leaving the route
 // handlers and DTOs untouched behind it.
 func BearerAuth(token, host string) func(http.Handler) http.Handler {
+	normalizedBound := normalizeHost(host)
+	tokenBytes := []byte(token)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !hostMatches(r.Host, host) {
+			if !hostMatchesNormalized(r.Host, normalizedBound) {
 				writeAuthError(w, http.StatusForbidden, "bad_host",
 					"request host does not match the bound loopback address")
 				return
@@ -30,7 +32,7 @@ func BearerAuth(token, host string) func(http.Handler) http.Handler {
 			// presented token compares just like a wrong one, and a never
 			// configured token authorizes nothing.
 			presented := bearerToken(r.Header.Get("Authorization"))
-			if token == "" || subtle.ConstantTimeCompare([]byte(presented), []byte(token)) != 1 {
+			if len(tokenBytes) == 0 || subtle.ConstantTimeCompare([]byte(presented), tokenBytes) != 1 {
 				w.Header().Set("WWW-Authenticate", `Bearer realm="lambe-stateapi"`)
 				writeAuthError(w, http.StatusUnauthorized, "unauthorized",
 					"missing or invalid bearer token")
@@ -64,15 +66,24 @@ func hostMatches(headerHost, boundHost string) bool {
 	if headerHost == "" || boundHost == "" {
 		return false
 	}
-	return strings.EqualFold(normalizeHost(headerHost), normalizeHost(boundHost))
+	return hostMatchesNormalized(headerHost, normalizeHost(boundHost))
+}
+
+func hostMatchesNormalized(headerHost, normalizedBound string) bool {
+	if headerHost == "" || normalizedBound == "" {
+		return false
+	}
+	return strings.EqualFold(normalizeHost(headerHost), normalizedBound)
 }
 
 func normalizeHost(raw string) string {
 	host := raw
-	if h, _, err := net.SplitHostPort(raw); err == nil {
-		host = h
+	if strings.IndexByte(raw, ':') >= 0 {
+		if h, _, err := net.SplitHostPort(raw); err == nil {
+			host = h
+		}
 	}
-	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+	if len(host) >= 2 && host[0] == '[' && host[len(host)-1] == ']' {
 		inner := host[1 : len(host)-1]
 		if addr, err := netip.ParseAddr(inner); err == nil && addr.Is6() {
 			return inner

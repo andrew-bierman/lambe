@@ -324,3 +324,28 @@ func TestGateRejectionLogSurvivesATornRecord(t *testing.T) {
 		t.Fatalf("records = %v, want %v", got, want)
 	}
 }
+
+func TestGroupHistoryCallsKeyOncePerItem(t *testing.T) {
+	t.Parallel()
+	if got := GroupHistory([]AttemptKey(nil), func(k AttemptKey) AttemptKey { return k }); got == nil || len(got) != 0 {
+		t.Fatalf("empty GroupHistory = %#v, want empty non-nil slice", got)
+	}
+	base := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	items := []AttemptKey{
+		{Issue: "A", Attempt: 1, Phase: "interrupted", At: base},
+		{Issue: "A", Attempt: 2, Phase: "stopped: gate green", At: base.Add(time.Minute)},
+		{Issue: "A", Attempt: 2, Phase: "interrupted", At: base.Add(2 * time.Minute)},
+		{Issue: "B", Attempt: 1, Phase: "stopped: gate red", At: base.Add(3 * time.Minute)},
+	}
+	calls := 0
+	groups := GroupHistory(items, func(k AttemptKey) AttemptKey {
+		calls++
+		return k
+	})
+	if calls != len(items) {
+		t.Fatalf("key called %d times for %d items, want 1 per item", calls, len(items))
+	}
+	if len(groups) != 2 || groups[0][0].Issue != "B" || groups[1][0].Issue != "A" || groups[1][0].Phase != "stopped: gate green" {
+		t.Fatalf("unexpected grouped result: %+v", groups)
+	}
+}

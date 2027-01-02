@@ -71,8 +71,9 @@ type RunRegistry struct {
 	phases map[string]string
 	// effects queues Rex effects so badges apply in transition order; one
 	// drain goroutine runs while the queue is not empty.
-	effects  []func()
-	draining bool
+	effects     []func()
+	effectsHead int
+	draining    bool
 	// usage aggregates what every run's agent reports.
 	usage usageTotals
 }
@@ -138,18 +139,26 @@ func (r *RunRegistry) Lookup(handle string) (Run, bool) {
 // find returns the run named by its id, else by its display identifier. Two
 // issues can share an identifier: a live run wins, then the latest one.
 func (r *RunRegistry) find(name string) (Run, bool) {
-	if run, ok := r.Lookup(name); ok {
-		return run, true
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if run, ok := r.runs[name]; ok {
+		return *run, true
 	}
-	var found Run
-	ok := false
-	for _, run := range r.List() {
-		if name == "" || run.Identifier != name || (ok && runLive(found.State) && !runLive(run.State)) {
+	if name == "" {
+		return Run{}, false
+	}
+	var found *Run
+	for _, id := range r.order {
+		run, ok := r.runs[id]
+		if !ok || run.Identifier != name || (found != nil && runLive(found.State) && !runLive(run.State)) {
 			continue
 		}
-		found, ok = run, true
+		found = run
 	}
-	return found, ok
+	if found == nil {
+		return Run{}, false
+	}
+	return *found, true
 }
 
 // List returns every run in registration order.
@@ -266,6 +275,43 @@ func (r *RunRegistry) Touch(handle string) {
 	}
 }
 
+// appendBoundedTail appends text (and an optional trailing newline) to tail,
+// retaining at most the trailing maxRunTail bytes without oversized
+// intermediate allocations or pinning a large backing string.
+func appendBoundedTail(tail, text string, newline bool) string {
+	extra := len(text)
+	if newline {
+		extra++
+	}
+	if extra == 0 {
+		return tail
+	}
+	if len(tail)+extra <= maxRunTail {
+		if newline {
+			return tail + text + "\n"
+		}
+		return tail + text
+	}
+	if extra >= maxRunTail {
+		if newline {
+			return text[len(text)-(maxRunTail-1):] + "\n"
+		}
+		if len(text) == maxRunTail {
+			return text
+		}
+		return strings.Clone(text[len(text)-maxRunTail:])
+	}
+	keep := maxRunTail - extra
+	var b strings.Builder
+	b.Grow(maxRunTail)
+	b.WriteString(tail[len(tail)-keep:])
+	b.WriteString(text)
+	if newline {
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
 // AppendTail appends output to the run's bounded tail.
 func (r *RunRegistry) AppendTail(handle string, text string) {
 	r.mu.Lock()
@@ -274,10 +320,7 @@ func (r *RunRegistry) AppendTail(handle string, text string) {
 	if !ok {
 		return
 	}
-	run.Tail += text
-	if len(run.Tail) > maxRunTail {
-		run.Tail = run.Tail[len(run.Tail)-maxRunTail:]
-	}
+	run.Tail = appendBoundedTail(run.Tail, text, false)
 	run.LastEventAt = time.Now()
 }
 
@@ -330,10 +373,16 @@ func (r *RunRegistry) effect(what, handle string, do func(context.Context) error
 func (r *RunRegistry) enqueue(what, handle string, force bool, do func(context.Context) error) {
 	r.mu.Lock()
 	log := r.log
-	if len(r.effects) >= maxEffects && !force {
+	if len(r.effects)-r.effectsHead >= maxEffects && !force {
 		r.mu.Unlock()
 		log.Warn("rex surface: queue full, dropped "+what, "run", handle)
 		return
+	}
+	if r.effectsHead > 0 && len(r.effects) == cap(r.effects) {
+		n := copy(r.effects, r.effects[r.effectsHead:])
+		clear(r.effects[n:])
+		r.effects = r.effects[:n]
+		r.effectsHead = 0
 	}
 	r.effects = append(r.effects, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -351,13 +400,20 @@ func (r *RunRegistry) enqueue(what, handle string, force bool, do func(context.C
 	go func() {
 		for {
 			r.mu.Lock()
-			if len(r.effects) == 0 {
+			if r.effectsHead >= len(r.effects) {
+				r.effects = nil
+				r.effectsHead = 0
 				r.draining = false
 				r.mu.Unlock()
 				return
 			}
-			f := r.effects[0]
-			r.effects = r.effects[1:]
+			f := r.effects[r.effectsHead]
+			r.effects[r.effectsHead] = nil
+			r.effectsHead++
+			if r.effectsHead == len(r.effects) {
+				r.effects = r.effects[:0]
+				r.effectsHead = 0
+			}
 			r.mu.Unlock()
 			f()
 		}
