@@ -149,6 +149,7 @@ type claudeFrame struct {
 	// result
 	IsError              bool                   `json:"is_error"`
 	Result               string                 `json:"result"`
+	StopReason           string                 `json:"stop_reason"`
 	Errors               []string               `json:"errors"`
 	APIErrorStatus       int                    `json:"api_error_status"`
 	StartupFailureReason string                 `json:"startup_failure_reason"`
@@ -540,6 +541,9 @@ func (c *claude) result(f claudeFrame, now time.Time) update {
 	category := c.category
 	c.category, c.tools = "", nil
 	if !f.IsError {
+		if f.StopReason == "max_tokens" || category == "max_output_tokens" {
+			res.err = fmt.Errorf("claude turn failed: %s", harness.ReasonOutputLimit)
+		}
 		return up
 	}
 	detail := strings.Join(f.Errors, "; ")

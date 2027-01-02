@@ -501,11 +501,13 @@ func TestMatrix(t *testing.T) {
 		behavior  string
 		wantKind  harness.OutcomeKind
 		wantAbort bool
+		wantErr   string // a retryable failure naming this reason
 	}{
 		{behavior: "work", wantKind: harness.OutcomeSettled},
 		{behavior: "stream", wantKind: harness.OutcomeSettled},
 		{behavior: "permission", wantKind: harness.OutcomeSettled},
 		{behavior: "error", wantKind: harness.OutcomeFailed},
+		{behavior: "max-tokens", wantKind: harness.OutcomeFailed, wantErr: harness.ReasonOutputLimit},
 		{behavior: "ignore-interrupt", wantKind: harness.OutcomeSettled},
 	}
 	for _, tt := range tests {
@@ -519,6 +521,9 @@ func TestMatrix(t *testing.T) {
 			}
 			if out.Aborted != tt.wantAbort {
 				t.Fatalf("outcome aborted = %v, want %v", out.Aborted, tt.wantAbort)
+			}
+			if tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr) || !out.Retryable || !out.AttemptConsumed) {
+				t.Fatalf("outcome = %+v (err %v), want a retryable failure naming %q", out, err, tt.wantErr)
 			}
 			stats, serr := drv.SessionStats(ctx)
 			if serr != nil {

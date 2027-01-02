@@ -9,7 +9,8 @@
 //     only via the session/prompt response's stop reason — the protocol's
 //     stop event. The driver maps it to [harness.AgentSettledEvent] (and a
 //     settled Outcome), with stopReason "cancelled" mapping to the aborted
-//     flag. session/update notifications — message chunks, tool-call
+//     flag and "max_tokens" to a retryable failure, because the last reply
+//     was cut off. session/update notifications — message chunks, tool-call
 //     updates, plans — are progress and never settle a run, so a streaming
 //     agent cannot fool the supervisor into an early completion. Likewise
 //     one completed tool call or message chunk is a milestone, not
@@ -793,6 +794,10 @@ func (d *Driver) onStop(turn chan harness.Outcome, resp acpsdk.PromptResponse, e
 		Kind:            harness.OutcomeSettled,
 		Aborted:         aborted,
 		AttemptConsumed: true,
+	}
+	if resp.StopReason == acpsdk.StopReasonMaxTokens {
+		out.Kind, out.Retryable = harness.OutcomeFailed, true
+		out.Err = fmt.Errorf("acp turn failed: %s", harness.ReasonOutputLimit)
 	}
 	d.mu.Lock()
 	stats := d.stats

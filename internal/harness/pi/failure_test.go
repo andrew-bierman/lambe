@@ -71,6 +71,41 @@ func TestProviderErrorIsNotASettledTurn(t *testing.T) {
 	}
 }
 
+// TestCutOffReplyIsNotASettledTurn pins that a run whose last reply stopped at
+// the output token limit fails, unless the agent went on after it.
+func TestCutOffReplyIsNotASettledTurn(t *testing.T) {
+	t.Parallel()
+	const (
+		start   = `{"type":"agent_start"}`
+		settled = `{"type":"agent_settled","aborted":false}`
+		cutOff  = `{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"hmm"}],"stopReason":"length"}}`
+		answer  = `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"stopReason":"stop"}}`
+	)
+	for _, tt := range []struct {
+		name  string
+		steps []string
+		want  harness.OutcomeKind
+	}{
+		{"last reply", []string{start, cutOff, settled}, harness.OutcomeFailed},
+		{"continued", []string{start, cutOff, answer, settled}, harness.OutcomeSettled},
+		{"aborted", []string{start, cutOff, `{"type":"agent_settled","aborted":true}`}, harness.OutcomeSettled},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			opts, _ := testEnv(t, steps(tt.steps), nil)
+			d := pi.New(opts)
+			drainEvents(d)
+			defer func() { _ = d.Close(t.Context()) }()
+			out, err := d.Run(t.Context(), "go")
+			if out.Kind != tt.want || !out.AttemptConsumed {
+				t.Fatalf("outcome = %+v, want %v with the attempt consumed", out, tt.want)
+			}
+			if tt.want == harness.OutcomeFailed && (!out.Retryable || err == nil || !strings.Contains(err.Error(), harness.ReasonOutputLimit)) {
+				t.Errorf("outcome = %+v (err %v), want a retryable failure naming the output limit", out, err)
+			}
+		})
+	}
+}
+
 // TestAgentThatExitedBetweenTurnsIsReplaced pins that a Pi process that ended
 // after a settled turn does not fail the next one: the conversation continues
 // in a new process.
