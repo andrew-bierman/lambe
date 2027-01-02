@@ -194,6 +194,10 @@ lambe act stop ISSUE_ID --apply --idempotency-key stop-1
 lambe act retry ISSUE_ID --host mini --apply --idempotency-key retry-1 --json
 ```
 
+With [many stores](OPERATIONS.md#many-stores), `lambe act` finds the store that
+has the task. If several stores have that ID it refuses; choose one with
+`--store NAME`.
+
 `--host` runs the same command on a configured host over SSH or Rex. See
 `lambe help act`, and [the state API](api/state-api.md#post-apiv1actions) for
 eligibility, errors and the audit log.

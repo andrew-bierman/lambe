@@ -57,7 +57,7 @@ func TestActForwardsToHostThroughNoisyProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	const hostile = `$(touch pwned); 'q' "d" ` + "`id`" + ` \ & ~/x`
-	out, err := act("stop", "p-1", "--host", "mini", "--reason", hostile, "--via", "~/via", "--apply", "--idempotency-key", "k-1", "--expect-state", "in_progress", "--json")
+	out, err := act("stop", "p-1", "--host", "mini", "--reason", hostile, "--via", "~/via", "--store", "web", "--apply", "--idempotency-key", "k-1", "--expect-state", "in_progress", "--json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestActForwardsToHostThroughNoisyProfile(t *testing.T) {
 	}
 	want := strings.Join([]string{
 		"act", "stop", "p-1", "--json", "--state-dir", filepath.Join(server.Home, "state"),
-		"--reason=" + hostile, "--expect-state=in_progress", "--via=~/via",
+		"--reason=" + hostile, "--store=web", "--expect-state=in_progress", "--via=~/via",
 		"--apply", "--idempotency-key=k-1", "--timeout=2m0s",
 	}, "\n") + "\n"
 	if string(args) != want {
@@ -116,11 +116,17 @@ func (cliActions) Act(_ context.Context, req httpstate.ActionRequest, key string
 	if req.Issue == "parked" {
 		return httpstate.ActionResponse{}, httpstate.NewActionError(httpstate.CodeNotStoppable, "nothing to stop")
 	}
-	return httpstate.ActionResponse{Schema: httpstate.ActionSchema, Action: req.Action, Issue: req.Issue, Applied: req.Apply(), ReceiptID: key, Effects: []string{"park"}}, nil
+	return httpstate.ActionResponse{Schema: httpstate.ActionSchema, Action: req.Action, Issue: req.Issue, Store: req.Store, Applied: req.Apply(), ReceiptID: key, Effects: []string{"park"}}, nil
 }
 
 // serveActions publishes a descriptor for a state API that takes actions.
 func serveActions(t *testing.T, stateDir, instance string) {
+	t.Helper()
+	describeDaemon(t, stateDir, instance, "", listenActions(t))
+}
+
+// listenActions serves a state API that takes actions and returns its address.
+func listenActions(t *testing.T) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -132,12 +138,12 @@ func serveActions(t *testing.T, stateDir, instance string) {
 	srv.Listener = ln
 	srv.Start()
 	t.Cleanup(srv.Close)
-	describeDaemon(t, stateDir, instance, ln.Addr().String())
+	return ln.Addr().String()
 }
 
-func describeDaemon(t *testing.T, stateDir, instance, addr string) {
+func describeDaemon(t *testing.T, stateDir, instance, store, addr string) {
 	t.Helper()
-	body, err := json.Marshal(stateapi.Descriptor{SchemaVersion: 1, Instance: instance, Addr: addr, BearerToken: "secret"}) //nolint:gosec // G117: fixture token
+	body, err := json.Marshal(stateapi.Descriptor{SchemaVersion: 1, Instance: instance, Store: store, Addr: addr, BearerToken: "secret"}) //nolint:gosec // G117: fixture token
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,6 +181,48 @@ func TestActLocal(t *testing.T) {
 	}
 }
 
+// The stores of one multiplexed daemon are one daemon to act on. Without a
+// choice it is asked to find the task; an instance's token is a choice.
+func TestActLocalMultiplexed(t *testing.T) {
+	useHosts(t, "")
+	dir := t.TempDir()
+	addr := listenActions(t)
+	describeDaemon(t, dir, "lambe-a", "api", addr)
+	describeDaemon(t, dir, "lambe-b", "web", addr)
+	sent := func(args ...string) string {
+		t.Helper()
+		out, err := act(append([]string{"retry", "p-1", "--state-dir", dir, "--json"}, args...)...)
+		var got httpstate.ActionResponse
+		if err != nil || json.Unmarshal([]byte(out), &got) != nil {
+			t.Fatalf("act %v = %s, %v", args, out, err)
+		}
+		return got.Store
+	}
+	for want, args := range map[string][]string{
+		httpstate.AnyStore: nil,
+		"web":              {"--store", "web"},
+		"down":             {"--store", "down"}, // has no endpoint; the daemon refuses
+		"":                 {"--instance", "lambe-b"},
+	} {
+		if got := sent(args...); got != want {
+			t.Errorf("act %v asked for store %q, want %q", args, got, want)
+		}
+	}
+	out, err := act("retry", "p-1", "--state-dir", dir, "--store", "web")
+	if err != nil || !strings.Contains(out, "retry p-1 in web on") {
+		t.Errorf("text = %q, %v", out, err)
+	}
+
+	serveActions(t, dir, "lambe-c")
+	out, err = act("retry", "p-1", "--state-dir", dir, "--json")
+	if got := actRefusal(t, out, err); got.Code != httpstate.CodeBadRequest {
+		t.Errorf("two daemons: %+v", got)
+	}
+	if got := sent("--store", "api"); got != "api" {
+		t.Errorf("a store only one daemon has: asked for %q", got)
+	}
+}
+
 func TestActUsage(t *testing.T) {
 	useHosts(t, "")
 	for _, args := range [][]string{
@@ -185,6 +233,7 @@ func TestActUsage(t *testing.T) {
 		{"retry", "p-1", "--idempotency-key", "k"},
 		{"retry", "p-1", "--reason", "x"},
 		{"retry", "~root"},
+		{"retry", "p-1", "--store", "a", "--instance", "b"},
 		{"stop", "p-1", "--reason", "two\nlines"},
 		{"retry", "p-1", "--host", "nowhere"},
 	} {
@@ -210,7 +259,7 @@ func TestActServerErrorIsUnknown(t *testing.T) {
 	srv.Listener = ln
 	srv.Start()
 	t.Cleanup(srv.Close)
-	describeDaemon(t, dir, "lambe-a", ln.Addr().String())
+	describeDaemon(t, dir, "lambe-a", "", ln.Addr().String())
 	out, err := act("stop", "p-1", "--state-dir", dir, "--apply", "--idempotency-key", "k", "--json")
 	if got := actRefusal(t, out, err); got.Code != httpstate.CodeUnknownOutcome || got.Outcome != httpstate.OutcomeUnknown {
 		t.Fatalf("got %+v", got)

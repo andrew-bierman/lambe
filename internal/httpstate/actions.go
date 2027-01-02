@@ -13,6 +13,9 @@ import (
 // ActionSchema names the operator action format, which abacus owns.
 const ActionSchema = "abacus.action.v1"
 
+// AnyStore as an action's store means the one that holds the task.
+const AnyStore = "*"
+
 // The operator actions.
 const (
 	ActionAdd   = "add"
@@ -55,11 +58,13 @@ const (
 )
 
 // ActionRequest is the body of POST /api/v1/actions. An absent DryRun
-// previews.
+// previews. Store names a store of a multiplexed daemon, or is AnyStore; empty
+// means the store the bearer token belongs to.
 type ActionRequest struct {
 	Schema      string `json:"schema"`
 	Action      string `json:"action"`
 	Issue       string `json:"issue"`
+	Store       string `json:"store,omitempty"`
 	Workflow    string `json:"workflow"`
 	Reason      string `json:"reason"`
 	DryRun      *bool  `json:"dry_run,omitempty"`
@@ -80,6 +85,8 @@ func (r ActionRequest) Validate(key string) error {
 		return errors.New("action must be add, retry or stop")
 	case !validEnqueueField(r.Issue, false) || strings.HasPrefix(r.Issue, "-"):
 		return errors.New("provide a valid issue ID")
+	case r.Store != "" && !validActionText(r.Store, maxActionLabel):
+		return errors.New("store is not a task store name")
 	case r.Action == ActionAdd && !validEnqueueField(r.Workflow, true):
 		return errors.New("add requires a configured workflow name")
 	case r.Action != ActionAdd && r.Workflow != "":
@@ -102,11 +109,13 @@ func validActionText(value string, limit int) bool {
 	return len(value) <= limit && value == strings.TrimSpace(value) && !strings.ContainsFunc(value, isControl)
 }
 
-// ActionResponse is a preview or an applied action.
+// ActionResponse is a preview or an applied action. Store is set by a
+// multiplexed daemon.
 type ActionResponse struct {
 	Schema      string   `json:"schema"`
 	Action      string   `json:"action"`
 	Issue       string   `json:"issue"`
+	Store       string   `json:"store,omitempty"`
 	Instance    string   `json:"instance"`
 	Machine     string   `json:"machine"`
 	DryRun      bool     `json:"dry_run"`

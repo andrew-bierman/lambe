@@ -467,6 +467,8 @@ type StateAPIDescriptor struct {
 	// Instance is the daemon instance name: the lock name without its
 	// .lock suffix.
 	Instance string `json:"instance"`
+	// Store is the store's name in a multiplexed daemon; empty otherwise.
+	Store string `json:"store,omitempty"`
 	// Addr is the bound host:port the state API answers on.
 	Addr string `json:"addr"`
 	// BearerToken authenticates every request to the state API. It lives

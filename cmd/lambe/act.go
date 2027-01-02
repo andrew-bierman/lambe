@@ -24,7 +24,7 @@ import (
 	"github.com/andrew-bierman/lambe/internal/stateapi"
 )
 
-const actUsage = "usage: lambe act add|retry|stop ID [--workflow NAME] [--reason TEXT] [--apply --idempotency-key KEY]"
+const actUsage = "usage: lambe act add|retry|stop ID [--store NAME] [--workflow NAME] [--reason TEXT] [--apply --idempotency-key KEY]"
 
 // errActFailed marks a refused or failed action that is already reported.
 var errActFailed = errors.New("action failed")
@@ -77,6 +77,7 @@ func parseAct(args []string) (actCall, error) {
 	flags.StringVar(&call.req.Reason, "reason", "", "why the task is stopped")
 	flags.StringVar(&call.host, "host", "", "configured host to act on")
 	flags.StringVar(&call.instance, "instance", "", "daemon instance")
+	flags.StringVar(&call.req.Store, "store", "", storeFlagHelp)
 	flags.Func("state-dir", "state directory (repeatable)", func(dir string) error {
 		if dir == "" {
 			return errors.New("state directory must not be empty")
@@ -113,6 +114,8 @@ func parseAct(args []string) (actCall, error) {
 	switch {
 	case call.key != "" && !*apply:
 		return call, usageError{errors.New("--idempotency-key requires --apply")}
+	case call.req.Store != "" && call.instance != "":
+		return call, usageError{errors.New("use --store or --instance, not both")}
 	case call.timeout <= 0:
 		return call, usageError{fmt.Errorf("--timeout must be positive, got %s", call.timeout)}
 	// A remote shell would expand these.
@@ -163,6 +166,7 @@ func (c actCall) local() (httpstate.ActionResponse, error) {
 			}
 		}
 	}
+	live = oneEndpointPerDaemon(live, c.req.Store)
 	switch {
 	case len(live) == 0:
 		return empty, c.failed(httpstate.CodeDaemonUnavailable, false, "no live daemon with the state API under %s; start one with stateapi.enable", strings.Join(dirs, ", "))
@@ -171,7 +175,11 @@ func (c actCall) local() (httpstate.ActionResponse, error) {
 		for i, ep := range live {
 			names[i] = ep.Instance
 		}
-		return empty, c.failed(httpstate.CodeBadRequest, false, "several daemons are live; choose one with --instance: %s", strings.Join(names, ", "))
+		return empty, c.failed(httpstate.CodeBadRequest, false, "several daemons are live; choose one with --instance or --config: %s", strings.Join(names, ", "))
+	}
+	// --instance already names the store: its token does.
+	if live[0].Store != "" && c.req.Store == "" && c.instance == "" {
+		c.req.Store = httpstate.AnyStore
 	}
 	client, err := stateapi.NewClient(live[0], stateapi.WithTimeout(c.timeout))
 	if err != nil {
@@ -198,6 +206,23 @@ func (c actCall) local() (httpstate.ActionResponse, error) {
 	}
 }
 
+// oneEndpointPerDaemon keeps one endpoint of each multiplexed daemon, whose
+// stores share an address. If some daemons say they have the named store, only
+// those count; a store that is down has no endpoint to say so.
+func oneEndpointPerDaemon(live []stateapi.Endpoint, store string) []stateapi.Endpoint {
+	hasStore := func(ep stateapi.Endpoint) bool { return ep.Store == store }
+	if store != "" && slices.ContainsFunc(live, hasStore) {
+		live = slices.DeleteFunc(live, func(ep stateapi.Endpoint) bool { return !hasStore(ep) })
+	}
+	var out []stateapi.Endpoint
+	for _, ep := range live {
+		if ep.Store == "" || !slices.ContainsFunc(out, func(o stateapi.Endpoint) bool { return o.Addr == ep.Addr }) {
+			out = append(out, ep)
+		}
+	}
+	return out
+}
+
 // remoteArgs is the act command run on host. It never passes --host, so a
 // host cannot chain to another. Free text travels as --flag=value, which the
 // remote shell never expands.
@@ -214,6 +239,7 @@ func (c actCall) remoteArgs(host config.Host) []string {
 		{"--workflow", c.req.Workflow},
 		{"--reason", c.req.Reason},
 		{"--instance", c.instance},
+		{"--store", c.req.Store},
 		{"--expect-state", c.req.ExpectState},
 		{"--via", c.req.Via},
 	} {
@@ -302,8 +328,12 @@ func printAction(out io.Writer, resp httpstate.ActionResponse) error {
 	case resp.Applied:
 		state = "Applied (receipt " + terminalText(resp.ReceiptID) + ")."
 	}
-	_, err := fmt.Fprintf(out, "%s %s on %s: %s -> %s\n  %s\n%s\n",
-		terminalText(resp.Action), terminalText(resp.Issue), terminalText(resp.Machine),
+	where := "on " + terminalText(resp.Machine)
+	if resp.Store != "" {
+		where = "in " + terminalText(resp.Store) + " " + where
+	}
+	_, err := fmt.Fprintf(out, "%s %s %s: %s -> %s\n  %s\n%s\n",
+		terminalText(resp.Action), terminalText(resp.Issue), where,
 		terminalText(resp.StateBefore), terminalText(resp.StateAfter), strings.Join(effects, "\n  "), state)
 	return err
 }

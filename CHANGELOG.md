@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `lambe act` and `POST /api/v1/actions` work when one daemon supervises several stores (`multiplex.enable`). `lambe act` finds the store that has the task; `--store NAME`, or `store` in the request, chooses one when several have the same ID. (#284)
 - A workflow stage can have a `when` shell command that decides, just before the stage starts, whether it runs or is skipped. It can send hard tasks to another model. See [Order and concurrency](docs/REFERENCE.md#order-and-concurrency).
 - `stateapi.actions` turns operator actions on separately from read access. It is off by default, so enabling the state API no longer lets a client add, retry or stop tasks.
 - `lambe global --json` lists the tasks waiting for a person in `needs_human` per queue, and state API `needs_human` items carry a `title`.

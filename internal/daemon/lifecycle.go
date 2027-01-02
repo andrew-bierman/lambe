@@ -227,6 +227,9 @@ func (d *Daemon) stateSourceAdapter() *StateSourceAdapter {
 	src := NewStateSource(d.asm.Registry, d.asm.Reports, d.poke)
 	src.enqueue = d.enqueue
 	src.actFn = d.act
+	if d.opts.mux != nil {
+		src.actFn = d.opts.mux.act
+	}
 	src.configFn = d.configSummary
 	src.claimsFn = d.listClaims
 	src.releaseClaimFn = d.releaseClaim
@@ -742,6 +745,7 @@ func (d *Daemon) startStateAPI() *stateAPISurface {
 		SchemaVersion: StateAPIDescriptorSchemaVersion,
 		Instance:      strings.TrimSuffix(InstanceLockName(cfg), ".lock"),
 		Addr:          ln.Addr().String(),
+		Store:         cfg.Store,
 		BearerToken:   token,
 		PID:           os.Getpid(),
 		Version:       d.opts.Version,

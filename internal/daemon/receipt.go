@@ -11,9 +11,14 @@ import (
 
 // receipt names the durable record of one keyed request of this instance.
 func (d *Daemon) receipt(kind, key string) (id, path string) {
-	sum := sha256.Sum256([]byte(InstanceLockName(d.opts.Config) + "\x00" + key))
+	return receiptPath(d.opts.StateDir, InstanceLockName(d.opts.Config), kind, key)
+}
+
+// receiptPath is receipt for the instance that holds lockName.
+func receiptPath(stateDir, lockName, kind, key string) (id, path string) {
+	sum := sha256.Sum256([]byte(lockName + "\x00" + key))
 	id = hex.EncodeToString(sum[:])
-	return id, filepath.Join(d.opts.StateDir, kind+"-receipt-"+id+".json")
+	return id, filepath.Join(stateDir, kind+"-receipt-"+id+".json")
 }
 
 // readReceipt decodes a saved receipt into record; found is false when there

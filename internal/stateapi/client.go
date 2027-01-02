@@ -84,6 +84,8 @@ type Descriptor struct {
 	// Instance is the daemon instance name: the lock name without its
 	// .lock suffix.
 	Instance string `json:"instance"`
+	// Store is the store's name in a multiplexed daemon; empty otherwise.
+	Store string `json:"store,omitempty"`
 	// Addr is the bound host:port the state API answers on.
 	Addr string `json:"addr"`
 	// BearerToken authenticates every request. It is carried only in
@@ -107,6 +109,9 @@ type Descriptor struct {
 type Endpoint struct {
 	// Instance is the daemon instance name the descriptor carries.
 	Instance string
+	// Store is the store's name in a multiplexed daemon, whose endpoints
+	// share one address; empty otherwise.
+	Store string
 	// Addr is the validated literal-127.0.0.1 host:port.
 	Addr string
 	// Token is the per-start bearer token. Treat as a secret.
@@ -377,6 +382,7 @@ func readDescriptor(path string) (Endpoint, bool) {
 	}
 	return Endpoint{
 		Instance:   d.Instance,
+		Store:      d.Store,
 		Addr:       d.Addr,
 		Token:      d.BearerToken,
 		PID:        d.PID,

@@ -68,7 +68,8 @@ instance lock, and removes it during shutdown before the lock is released.
   one descriptor per open store. They share `addr` and `pid` but each has its
   own `instance` and `bearer_token`, and the token selects the store a request
   is about. Clients need no special handling: treat each descriptor as a
-  separate daemon. There is no combined endpoint.
+  separate daemon. There is no combined endpoint, but an
+  [action](#post-apiv1actions) can name another store in its `store` field.
 
 ### Descriptor schema (version 1)
 
@@ -93,6 +94,7 @@ Example (committed as [`descriptor.json`](../../testdata/contract/v1/descriptor.
 | --- | --- | --- | --- |
 | `schema_version` | number | always | Descriptor schema version. Skip entries with an unknown value. |
 | `instance` | string | always | Instance name, as in the file name. |
+| `store` | string | optional | Name of the store in a daemon that supervises several; absent otherwise. |
 | `addr` | string | always | Bound `host:port` the API answers on. |
 | `bearer_token` | string | always | Bearer token for every route (below). Secret: never log or embed it. |
 | `pid` | number | always | Daemon process id. |
@@ -515,7 +517,21 @@ by abacus; lambe's copies are
 
 `action`, `issue` and `schema` are required. `workflow` is required by `add`
 and empty otherwise, `reason` belongs to `stop`, and `via` is a label for the
-audit line, not an identity.
+audit line, not an identity. `store` is for a daemon that supervises
+[many stores](../OPERATIONS.md#many-stores):
+
+| `store` | Acts on |
+| --- | --- |
+| absent or empty | The store the bearer token belongs to. |
+| a tracker name | That store, with any store's token. A name the daemon does not supervise answers `not_found`. |
+| `"*"` | The one store that has the task. If several have it, the answer is `bad_request` and the message names them. |
+
+With `"*"` the daemon reads the task in every open store. If none has it the
+answer is `not_found`, or `daemon_unavailable` when some store is not open and
+might. An open store that cannot be read answers `tracker_unavailable`, because
+it might have the same ID. Naming the store avoids both. A store that is not
+open does not stop an action on a task another store has; an action on that
+store itself answers `daemon_unavailable`.
 
 | Action | Allowed from | Effect |
 | --- | --- | --- |
@@ -532,13 +548,15 @@ Pass `state_before` back as `expect_state` so a stale preview fails with
 receipt is saved under the state directory before the tracker write. The same
 key with the same action, issue and workflow returns the original result with
 `replayed: true`, also after a restart; anything else returns
-`idempotency_conflict`. `stop` answers once the park is written; the next read
-confirms the run stopped. A `retry` right after a `stop` answers
-`not_retryable` until the agent has exited.
+`idempotency_conflict`. Each store remembers its own keys; a key sent with
+`"*"` goes to the store that already used it. `stop` answers once the park is
+written; the next read confirms the run stopped. A `retry` right after a `stop`
+answers `not_retryable` until the agent has exited.
 
 The response has `schema`, `action`, `issue`, `instance`, `machine`,
 `dry_run`, `applied`, `replayed`, `state_before`, `state_after`, `effects`,
-`receipt_id` (when applied) and `at`. Errors are
+`receipt_id` (when applied) and `at`, and `store` from a daemon that
+supervises several. Errors are
 `{"schema", "error", "message", "outcome"}`, where `outcome` is `not_applied`
 or `unknown`; `unknown_workflow` adds `workflows`.
 
@@ -556,12 +574,13 @@ Authentication failures keep the `ErrorResponse` envelope every route uses.
 Every applied or refused apply is appended to `<state-dir>/actions.jsonl`
 (mode 0600) as an `attempt` line followed by `ok`, `error` or `unknown`. Each
 line carries the action, issue, receipt id, idempotency key and, for `stop`,
-the recorded stop reason; `via` is copied when supplied. A replay of a
-completed key returns the saved result without appending another line pair. If
-the attempt line cannot be written, the action is not performed.
+the recorded stop reason; `store` is added when the daemon supervises several
+and the request reached or named one, and `via` is copied when supplied. A
+replay of a completed key returns the saved result without appending another
+line pair. If the attempt line cannot be written, the action is not performed.
 
-`retry` and `stop` need a Beads or GitHub Project task store. Command stores,
-multiplexed daemons and `--symphony` answer `unsupported`.
+`retry` and `stop` need a Beads or GitHub Project task store. Command stores
+and `--symphony` answer `unsupported`.
 
 ### `ConfigResponse` — `GET /api/v1/config`
 
