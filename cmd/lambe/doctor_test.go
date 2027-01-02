@@ -442,6 +442,30 @@ func TestDoctorWarnsOnNodeIDAgainstSharedServer(t *testing.T) {
 	}
 }
 
+// The daemon's own limits win over the config file, which may have been edited
+// without a reload.
+func TestDoctorLoopUsesTheDaemonsLimits(t *testing.T) {
+	t.Parallel()
+	f := newDoctorFixture(t, "supervisor:\n  silence_timeout: 1m\n")
+	slow := *f.cfg
+	slow.Supervisor.TickSeconds = 180
+	for _, tc := range []struct {
+		name   string
+		age    time.Duration
+		limits daemon.LoopLimits
+		want   string
+	}{
+		{"slow tick", 180 * time.Second, daemon.ConfigLoopLimits(&slow), statusOK},
+		{"slow tick, stopped", 20 * time.Minute, daemon.ConfigLoopLimits(&slow), statusFail},
+		{"older daemon", 180 * time.Second, daemon.LoopLimits{}, statusFail},
+	} {
+		snap := daemon.LiveSnapshot{TickAt: f.env.now().Add(-tc.age), LoopLimits: tc.limits}
+		if r := checkLoop(f.env, f.cfg, snap); r.Status != tc.want {
+			t.Errorf("%s: loop = %+v, want %s", tc.name, r, tc.want)
+		}
+	}
+}
+
 func TestDoctorFlagsStaleLoopTickOnLiveDaemon(t *testing.T) {
 	t.Parallel()
 	f := newDoctorFixture(t, "") // tick 10s, silence 10m => cycle bound 5m

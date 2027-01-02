@@ -613,21 +613,36 @@ func (d *Daemon) startTicks(runCtx context.Context) <-chan struct{} {
 		}
 		if d.opts.SymphonyProfile {
 			retries, _ := d.loop.(symphonyRetrySchedule)
-			runSymphonyTicks(runCtx, func() time.Duration {
+			runSymphonyTicks(runCtx, d.published(func() time.Duration {
 				return d.workflow.Current().PollInterval
-			}, retries, d.tickCycle)
+			}), retries, d.tickCycle)
 		} else {
 			events := tickEvents{nextAt: d.nextEvent, cycle: d.eventCycle}
 			if loop, ok := d.loop.(*symphony.Loop); ok {
 				events.wakeups = loop.Wakeups()
 			}
-			runEventTicks(runCtx, func() time.Duration {
+			runEventTicks(runCtx, d.published(func() time.Duration {
 				return time.Duration(d.config().Supervisor.TickSeconds) * time.Second
-			}, d.tickCycle, events)
+			}), d.tickCycle, events)
 		}
 		wake.Wait()
 	}()
 	return ticksDone
+}
+
+// published returns interval with each value the tick loop reads also recorded
+// in the live view, whose heartbeat limits follow the wait the loop is in.
+func (d *Daemon) published(interval func() time.Duration) func() time.Duration {
+	if d.live == nil {
+		return interval
+	}
+	read := func() time.Duration {
+		tick := interval()
+		d.live.setInterval(tick)
+		return tick
+	}
+	read() // the first cycle runs before the loop reads the interval
+	return read
 }
 
 type symphonyRetrySchedule interface {
@@ -966,11 +981,12 @@ func (d *Daemon) runCycle(ctx context.Context, prefix string, kind cycleKind) {
 	if ctx.Err() != nil {
 		return
 	}
+	bound := d.cycleBound() // one value for the whole cycle, as published
 	if d.live != nil {
-		d.live.tick()
-		defer d.live.tick()
+		d.live.tick(bound)
+		defer d.live.tick(bound)
 	}
-	cctx, cancel := context.WithTimeout(ctx, d.cycleBound())
+	cctx, cancel := context.WithTimeout(ctx, bound)
 	if err := d.asm.Sync.Pull(cctx); err != nil {
 		d.log.Warn(prefix+": hub pull failed, continuing on local state",
 			"category", ErrorCategory(err), "error", err)
@@ -999,7 +1015,7 @@ func (d *Daemon) runCycle(ctx context.Context, prefix string, kind cycleKind) {
 			d.outcome.Store(&tickOutcome{Activity: loop.Activity(), started: started, err: err})
 		}
 	}
-	wctx, wcancel := context.WithTimeout(cycleCtx, d.cycleBound())
+	wctx, wcancel := context.WithTimeout(cycleCtx, bound)
 	defer wcancel()
 	ctx = wctx
 	hasWrites := immediate
@@ -1075,10 +1091,8 @@ func (d *Daemon) holdsNoClaims() bool {
 // uses the minute floor.
 func (d *Daemon) cycleBound() time.Duration { return controlTimeout(d.config()) }
 
-// ControlTimeout is the bound on control operations (hub pull, write flush):
+// controlTimeout is the bound on control operations (hub pull, write flush):
 // half the silence timeout, never below a minute.
-func ControlTimeout(cfg *config.Config) time.Duration { return controlTimeout(cfg) }
-
 func controlTimeout(cfg *config.Config) time.Duration {
 	bound := time.Duration(0)
 	if cfg != nil {

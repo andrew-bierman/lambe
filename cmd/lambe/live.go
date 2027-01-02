@@ -169,7 +169,7 @@ func runLive(args []string, useTUI bool, in io.Reader, out io.Writer) error {
 				})
 			}
 		}
-		return tui.Run(ctx, path, cfg.Supervisor.StallAfter, trackerPath, queue, readiness, rename, taskActions, workflows...)
+		return tui.Run(ctx, path, cfg.Supervisor.StallAfter, daemon.ConfigLoopLimits(cfg), trackerPath, queue, readiness, rename, taskActions, workflows...)
 	}
 
 	return runLogsFollow(path, cfg.Supervisor.StallAfter, issue, follow, asJSON, brief, out)
@@ -209,7 +209,8 @@ type liveBrief struct {
 	PID          int
 	Identity     string
 	UpdatedAt    time.Time
-	TickAt       time.Time `json:",omitempty"`
+	TickAt       time.Time         `json:",omitempty"`
+	LoopLimits   daemon.LoopLimits `json:",omitzero"`
 	Runs         []briefRun
 	History      []briefRun `json:",omitempty"`
 	Alive        bool
@@ -252,7 +253,7 @@ func newLiveBrief(s daemon.LiveSnapshot, alive bool, machine, version string, no
 		return out
 	}
 	return liveBrief{
-		PID: s.PID, Identity: s.Identity, UpdatedAt: s.UpdatedAt, TickAt: s.TickAt,
+		PID: s.PID, Identity: s.Identity, UpdatedAt: s.UpdatedAt, TickAt: s.TickAt, LoopLimits: s.LoopLimits,
 		Runs: convert(s.Runs), History: convert(s.History),
 		Alive: alive, Machine: machine, LambeVersion: version, Stores: s.Stores,
 	}

@@ -40,9 +40,12 @@ type LiveSnapshot struct {
 	// TickAt is the loop heartbeat, stamped at the start and end of every
 	// daemon cycle. A viewer treats a stale TickAt on a live PID as a wedged
 	// loop. Additive: zero from older daemons.
-	TickAt  time.Time `json:",omitempty"`
-	Runs    []LiveRun
-	History []LiveRun `json:",omitempty"`
+	TickAt time.Time `json:",omitempty"`
+	// LoopLimits says how old TickAt may become. Additive: zero from older
+	// daemons.
+	LoopLimits LoopLimits `json:",omitzero"`
+	Runs       []LiveRun
+	History    []LiveRun `json:",omitempty"`
 	// Stores is set only in a multiplexed daemon's combined snapshot: one
 	// entry per configured store. Runs and History there carry
 	// "<store>/<issue>" ids.
@@ -204,6 +207,8 @@ type liveView struct {
 	mu       sync.Mutex
 	path     string
 	snapshot LiveSnapshot
+	interval time.Duration // the tick interval the loop is waiting on
+	bound    time.Duration // the control bound of the last stamped cycle
 	logError func(error)
 }
 
@@ -280,12 +285,38 @@ func (v *liveView) event(id string, event harness.Event) {
 }
 
 // tick stamps the loop heartbeat so the projection proves the loop is turning.
-func (v *liveView) tick() {
+// bound is the control bound the cycle runs under.
+func (v *liveView) tick(bound time.Duration) {
 	v.mu.Lock()
+	v.bound = bound
+	v.snapshot.LoopLimits = newLoopLimits(v.interval, bound)
 	v.snapshot.TickAt = time.Now()
 	v.snapshot.UpdatedAt = v.snapshot.TickAt
 	v.mu.Unlock()
 	v.touch()
+}
+
+// setInterval records the tick interval the scheduler is waiting on. Only the
+// scheduler calls it: after a reload the new interval does not count until the
+// scheduler waits on it.
+func (v *liveView) setInterval(interval time.Duration) {
+	v.mu.Lock()
+	changed := v.interval != interval
+	v.interval = interval
+	if changed && !v.snapshot.TickAt.IsZero() {
+		v.snapshot.LoopLimits = newLoopLimits(interval, v.bound)
+	}
+	v.mu.Unlock()
+	if changed {
+		v.touch()
+	}
+}
+
+// publishedBound is the control bound the published limits allow for.
+func (v *liveView) publishedBound() time.Duration {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.bound
 }
 
 // touch marks the view for the next flush.

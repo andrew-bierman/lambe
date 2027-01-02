@@ -739,23 +739,20 @@ func checkLoop(e doctorEnv, cfg *config.Config, snap daemon.LiveSnapshot) checkR
 		r.Status, r.Detail = statusSkip, "daemon predates the loop heartbeat (no tick_at in its snapshot)"
 		return r
 	}
-	tick := time.Duration(cfg.Supervisor.TickSeconds) * time.Second
-	// One cycle can legitimately spend a bounded pull and a bounded flush
-	// before it stamps again.
-	bound := daemon.ControlTimeout(cfg)
-	warnAt, failAt := bound+3*tick, 2*bound+3*tick
-	age := e.now().Sub(snap.TickAt)
+	now := e.now()
+	health, limits := snap.LoopHealth(now, daemon.ConfigLoopLimits(cfg))
+	age := now.Sub(snap.TickAt)
 	r.Detail = fmt.Sprintf("last loop tick %s ago", age.Round(time.Second))
-	switch {
-	case age > failAt:
+	switch health {
+	case daemon.LoopStuck:
 		r.Status = statusFail
-		r.Detail += fmt.Sprintf(", past %s: the daemon is alive but its loop is wedged", failAt)
+		r.Detail += fmt.Sprintf(", past %s: the daemon is alive but its loop is wedged", limits.Stuck)
 		r.Fix = "check the daemon log, then restart it (`lambe service install --force` or restart `lambe run`)"
-	case age > warnAt:
+	case daemon.LoopLate:
 		r.Status = statusWarn
-		r.Detail += fmt.Sprintf(", past %s: a cycle is slow or hung", warnAt)
+		r.Detail += fmt.Sprintf(", past %s: a cycle is slow or hung", limits.Late)
 		r.Fix = "check the daemon log for hub sync or gate timeouts"
-	default:
+	case daemon.LoopHealthy:
 		r.Status = statusOK
 	}
 	return r

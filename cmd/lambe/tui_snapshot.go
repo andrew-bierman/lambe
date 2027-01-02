@@ -28,12 +28,13 @@ func readTUISnapshot(r io.Reader) (daemon.LiveSnapshot, bool, error) {
 		return daemon.LiveSnapshot{}, false, errors.New("snapshot is larger than 4 MiB")
 	}
 	var input struct {
-		Runs      json.RawMessage
-		History   json.RawMessage
-		UpdatedAt time.Time
-		TickAt    time.Time
-		Alive     *bool
-		Stores    []daemon.LiveStore
+		Runs       json.RawMessage
+		History    json.RawMessage
+		UpdatedAt  time.Time
+		TickAt     time.Time
+		LoopLimits daemon.LoopLimits
+		Alive      *bool
+		Stores     []daemon.LiveStore
 	}
 	if err := json.Unmarshal(data, &input); err != nil {
 		return daemon.LiveSnapshot{}, false, fmt.Errorf("decode snapshot: %w", err)
@@ -49,7 +50,7 @@ func readTUISnapshot(r io.Reader) (daemon.LiveSnapshot, bool, error) {
 	if err != nil {
 		return daemon.LiveSnapshot{}, false, fmt.Errorf("decode snapshot History: %w", err)
 	}
-	return daemon.LiveSnapshot{Runs: runs, History: history, UpdatedAt: input.UpdatedAt, TickAt: input.TickAt, Stores: input.Stores}, input.Alive == nil || *input.Alive, nil
+	return daemon.LiveSnapshot{Runs: runs, History: history, UpdatedAt: input.UpdatedAt, TickAt: input.TickAt, LoopLimits: input.LoopLimits, Stores: input.Stores}, input.Alive == nil || *input.Alive, nil
 }
 
 func readTUISnapshotRuns(raw json.RawMessage, remaining int) ([]daemon.LiveRun, error) {

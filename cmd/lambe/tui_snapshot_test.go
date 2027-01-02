@@ -2,9 +2,13 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/andrew-bierman/lambe/internal/daemon"
 )
 
 func TestReadTUISnapshot(t *testing.T) {
@@ -36,6 +40,19 @@ func TestReadTUISnapshot(t *testing.T) {
 				t.Fatalf("got %+v, alive %v, error %v", snapshot, alive, err)
 			}
 		})
+	}
+}
+
+func TestTUISnapshotKeepsTheLoopLimits(t *testing.T) {
+	t.Parallel()
+	want := daemon.LoopLimits{Late: 10 * time.Minute, Stuck: 11 * time.Minute}
+	data, err := json.Marshal(liveJSON{LiveSnapshot: daemon.LiveSnapshot{Runs: []daemon.LiveRun{}, LoopLimits: want}, Alive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, _, err := readTUISnapshot(bytes.NewReader(data))
+	if err != nil || snap.LoopLimits != want {
+		t.Fatalf("limits = %+v, error %v, want %+v", snap.LoopLimits, err, want)
 	}
 }
 

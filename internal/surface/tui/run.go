@@ -22,11 +22,13 @@ type TaskActions struct {
 	RemoveLabel string
 }
 
-// Run starts the dashboard and blocks until the user quits.
-func Run(ctx context.Context, path string, stall time.Duration, trackerPath string, queue func(string) (string, error), readiness func() ([]tracker.ReadinessRow, error), rename func(id, title string) error, taskActions TaskActions, workflows ...QueueWorkflow) error {
+// Run starts the dashboard and blocks until the user quits. loop judges the
+// heartbeat of a daemon that does not publish its own limits.
+func Run(ctx context.Context, path string, stall time.Duration, loop daemon.LoopLimits, trackerPath string, queue func(string) (string, error), readiness func() ([]tracker.ReadinessRow, error), rename func(id, title string) error, taskActions TaskActions, workflows ...QueueWorkflow) error {
 	if stall > 0 {
 		stallAfter = stall
 	}
+	loopLimits = loop
 	model := New(path)
 	model.trackerPath = trackerPath
 	model.queueTask = queue

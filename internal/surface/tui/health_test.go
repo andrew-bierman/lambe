@@ -13,6 +13,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/andrew-bierman/lambe/internal/config"
 	"github.com/andrew-bierman/lambe/internal/daemon"
 	"github.com/andrew-bierman/lambe/internal/symphony"
 )
@@ -183,6 +184,29 @@ func TestHealthFollowsTimeWithoutNewSnapshots(t *testing.T) {
 	m.Update(snapshotMsg{snapshot: snap, alive: true})
 	if m.bannerH != 0 || m.bodyH != bodyBefore {
 		t.Fatalf("recovery must remove the banner, bannerH=%d", m.bannerH)
+	}
+}
+
+// The daemon says how old its heartbeat may become, so a slow tick is healthy
+// for all of its length and a stopped loop is still reported.
+func TestHealthUsesTheDaemonsLimits(t *testing.T) {
+	now := frozenClock(t)
+	m := at(New("/state/live.json"), now)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	snap := demoSnapshot(now)
+	snap.TickAt = now
+	snap.LoopLimits = daemon.ConfigLoopLimits(&config.Config{Supervisor: config.Supervisor{TickSeconds: 180, SilenceTimeout: time.Minute}})
+	m.Update(snapshotMsg{snapshot: snap, alive: true})
+	for age := time.Duration(0); age <= 180*time.Second; age += time.Second {
+		if got := m.health(now.Add(age)).kind; got != healthRunning {
+			t.Fatalf("kind %s into a 180s tick = %v, want running", age, got)
+		}
+	}
+	if got := m.health(now.Add(630 * time.Second)).kind; got != healthStale {
+		t.Errorf("kind past the late limit = %v, want stale", got)
+	}
+	if got := m.health(now.Add(20 * time.Minute)).kind; got != healthWedged {
+		t.Errorf("kind of a stopped loop = %v, want wedged", got)
 	}
 }
 
