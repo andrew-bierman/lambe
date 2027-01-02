@@ -238,11 +238,19 @@ func (b *loopBuilder) applyTimeouts() {
 	}
 }
 
-// restore replays saved session checkpoints. A changed workspace root is
+// limitsPath is where the daemon holding lockName saves known provider limits.
+func limitsPath(stateDir, lockName string) string {
+	return filepath.Join(stateDir, "limits", strings.TrimSuffix(lockName, ".lock")+".json")
+}
+
+// restore loads known provider limits and replays saved session checkpoints. A changed workspace root is
 // fatal; any other failure is logged and healthy sessions continue.
 func (b *loopBuilder) restore() error {
 	d, l := b.d, b.loop
 	l.CheckpointDir = filepath.Join(d.opts.StateDir, "sessions", strings.TrimSuffix(b.lockName, ".lock"))
+	if d.opts.mux == nil { // the stores of a Mux share its limits
+		l.Limits.Persist(limitsPath(d.opts.StateDir, b.lockName), d.log)
+	}
 	if err := l.Restore(b.runCtx, d.opts.Actor); err != nil {
 		if errors.Is(err, symphony.ErrWorkspaceRootChanged) {
 			return err

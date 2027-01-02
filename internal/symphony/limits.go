@@ -1,6 +1,9 @@
 package symphony
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -23,19 +26,22 @@ const (
 //
 // It is a circuit breaker: a reported limit closes the harness to new work
 // until its reset time, except for a single probing run now and then, and a turn
-// that starts after the report and succeeds reopens it. It is kept in memory only,
-// so a restarted daemon learns afresh. The zero value is ready to use.
+// that starts after the report and succeeds reopens it. The zero value is ready to
+// use and is kept in memory only; Persist carries it over restarts.
 type HarnessLimits struct {
 	mu     sync.Mutex
 	limits map[limitKey]*harnessLimit
+	path   string // where changes are saved; empty keeps them in memory
+	log    *slog.Logger
 }
 
 // limitKey names what a provider limit applies to. Worker hosts and agent
 // environments can hold different accounts, so neither shares a limit with
 // another.
 type limitKey struct {
-	host, env string
-	choice    HarnessChoice
+	host   string
+	env    string // digest of the environment settings; empty without any
+	choice HarnessChoice
 }
 
 type harnessLimit struct {
@@ -47,8 +53,9 @@ type harnessLimit struct {
 
 func newLimitKey(host string, run *RunSettings, choice HarnessChoice) limitKey {
 	key := limitKey{host: host, choice: choice}
-	if run != nil {
-		key.env = strings.Join(slices.Sorted(slices.Values(run.Env)), "\x00")
+	if run != nil && len(run.Env) > 0 {
+		sum := sha256.Sum256([]byte(strings.Join(slices.Sorted(slices.Values(run.Env)), "\x00")))
+		key.env = hex.EncodeToString(sum[:])
 	}
 	return key
 }
@@ -63,11 +70,13 @@ func (h *HarnessLimits) report(key limitKey, until, now time.Time) bool {
 			h.limits = map[limitKey]*harnessLimit{}
 		}
 		h.limits[key] = &harnessLimit{since: now, until: until, probeAt: now.Add(firstLimitProbe), step: firstLimitProbe}
+		h.save(now)
 		return true
 	}
 	limit.since = now
 	if until.After(limit.until) {
 		limit.until = until
+		h.save(now)
 	}
 	// Runs that were already going when the limit hit report it together; only
 	// a probe's own report says that more patience is needed.
@@ -89,6 +98,7 @@ func (h *HarnessLimits) succeeded(key limitKey, started time.Time) bool {
 		return false
 	}
 	delete(h.limits, key)
+	h.save(time.Now())
 	return true
 }
 

@@ -238,8 +238,10 @@ stores. This also covers a daemon with a single harness and no fallback.
 
 Worker hosts are limited separately, as are tasks with different `env`
 settings, because they may use other accounts. Multi-stage workflows skip
-limited harnesses that have a fallback, but are always claimed. Shared limits
-are not saved, so restarting the daemon clears them.
+limited harnesses that have a fallback, but are always claimed. Known
+limits are kept over a restart, under `limits/` in the state directory. The new
+daemon lets one task try each limited harness right away. To forget the limits
+instead, stop the daemon and delete that directory.
 
 The log lines are `harness limited; new tasks will not start on it`, `trying a
 limited or failing harness with one task` and `harness works again; resuming dispatch to
