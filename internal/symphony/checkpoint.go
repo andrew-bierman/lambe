@@ -536,6 +536,12 @@ func (l *Loop) resumeCheckpoint(ctx context.Context, saved checkpoint, look look
 	if saved.Phase == checkpointLegacy {
 		return false, ErrNoContinuation
 	}
+	if issue.Status == tracker.StatusOpen {
+		// A deferred turn whose time has passed: the tracker reopened the issue,
+		// still assigned to us but no longer claimed. Dispatch claims it like any
+		// other ready issue and resumes the saved attempt.
+		return true, nil
+	}
 	if err := l.Tracker.Heartbeat(ctx, issue.ID); err != nil {
 		return false, err
 	}
