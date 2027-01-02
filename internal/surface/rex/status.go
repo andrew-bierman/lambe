@@ -163,6 +163,10 @@ const (
 	recordHashBytes = 4
 )
 
+func isLegalRecordByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '+' || c == '-'
+}
+
 // recordID returns the protocol id for a run: "lambe/<segment>", with every
 // byte outside [A-Za-z0-9_.+-] replaced and the segment capped at 32 bytes.
 // A run id that had to be altered or shortened ends in a hash of the
@@ -171,47 +175,98 @@ func recordID(run string) string {
 	if run == "" {
 		return ""
 	}
-	seg := []byte(run)
-	altered := false
-	for i, c := range seg {
-		ok := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '.' || c == '+' || c == '-'
-		if !ok {
-			seg[i] = '-'
-			altered = true
+	clean := len(run) <= maxSegment
+	if clean {
+		for i := range len(run) {
+			if !isLegalRecordByte(run[i]) {
+				clean = false
+				break
+			}
+		}
+		if clean {
+			return "lambe/" + run
 		}
 	}
-	if altered || len(seg) > maxSegment {
-		sum := sha256.Sum256([]byte(run))
-		suffix := "-" + hex.EncodeToString(sum[:recordHashBytes])
-		seg = append(seg[:min(len(seg), maxSegment-len(suffix))], suffix...)
+	seg := []byte(run)
+	for i, c := range seg {
+		if !isLegalRecordByte(c) {
+			seg[i] = '-'
+		}
 	}
+	sum := sha256.Sum256([]byte(run))
+	var suffix [1 + recordHashBytes*2]byte
+	suffix[0] = '-'
+	hex.Encode(suffix[1:], sum[:recordHashBytes])
+	seg = append(seg[:min(len(seg), maxSegment-len(suffix))], suffix[:]...)
 	return "lambe/" + string(seg)
 }
 
-// capText trims text on a rune boundary to at most max bytes.
+// capText trims text on a rune boundary to at most limit bytes in O(1).
 func capText(text string, limit int) string {
-	for len(text) > limit {
-		_, size := utf8.DecodeLastRuneInString(text)
-		text = text[:len(text)-size]
+	if len(text) <= limit {
+		return text
 	}
-	return text
+	if limit <= 0 {
+		return ""
+	}
+	i := limit
+	for i > 0 && !utf8.RuneStart(text[i]) {
+		i--
+	}
+	if _, size := utf8.DecodeRuneInString(text[i:]); i+size > limit {
+		return text[:i]
+	}
+	return text[:limit]
+}
+
+func writeBase64(b *strings.Builder, s string) {
+	if s == "" {
+		return
+	}
+	encLen := base64.StdEncoding.EncodedLen(len(s))
+	var stack [512]byte
+	var dst []byte
+	if encLen <= len(stack) {
+		dst = stack[:encLen]
+	} else {
+		dst = make([]byte, encLen)
+	}
+	base64.StdEncoding.Encode(dst, []byte(s))
+	b.Write(dst)
 }
 
 // Emit writes one OSC 7501 report. Control bytes that would terminate or
 // corrupt the sequence (ESC, BEL, CR, newline) are stripped or flattened so
 // every free-text field stays a single line.
 func Emit(w io.Writer, r Report) error {
-	var b strings.Builder
-	b.WriteString("\x1b]7501;state=" + r.Status.String())
-	if r.Status == StatusWaitingOnUser && r.Block.kind() != "" {
-		b.WriteString(":kind=" + r.Block.kind())
-	}
-	if id := recordID(r.ID); id != "" {
-		b.WriteString(":id=" + id)
-	}
-	b.WriteString(":app=lambe:msg=" + base64.StdEncoding.EncodeToString([]byte(capText(sanitizeText(r.Msg), maxMsgBytes))))
+	msg := capText(sanitizeText(r.Msg), maxMsgBytes)
+	var title string
 	if r.Title != "" {
-		b.WriteString(":title=" + base64.StdEncoding.EncodeToString([]byte(capText(sanitizeText(r.Title), maxTitleBytes))))
+		title = capText(sanitizeText(r.Title), maxTitleBytes)
+	}
+	id := recordID(r.ID)
+	kind := ""
+	if r.Status == StatusWaitingOnUser {
+		kind = r.Block.kind()
+	}
+
+	var b strings.Builder
+	b.Grow(48 + len(id) + len(kind) + base64.StdEncoding.EncodedLen(len(msg)) + base64.StdEncoding.EncodedLen(len(title)))
+	b.WriteString("\x1b]7501;state=")
+	b.WriteString(r.Status.String())
+	if kind != "" {
+		b.WriteString(":kind=")
+		b.WriteString(kind)
+	}
+	if id != "" {
+		b.WriteString(":id=")
+		b.WriteString(id)
+	}
+	b.WriteString(":app=lambe:msg=")
+	writeBase64(&b, msg)
+	if r.Title != "" {
+		b.WriteString(":title=")
+		writeBase64(&b, title)
 	}
 	b.WriteString("\x1b\\")
 	_, err := io.WriteString(w, b.String())
@@ -236,6 +291,16 @@ func Clear(w io.Writer, run string) error {
 
 // sanitizeText makes arbitrary text safe to embed in an OSC payload.
 func sanitizeText(text string) string {
+	clean := true
+	for i := range len(text) {
+		if text[i] < 0x20 || text[i] >= 0x7f {
+			clean = false
+			break
+		}
+	}
+	if clean {
+		return text
+	}
 	return strings.Map(func(r rune) rune {
 		if r == '\n' {
 			return ' '

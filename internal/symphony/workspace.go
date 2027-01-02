@@ -14,13 +14,33 @@ import (
 	"github.com/andrew-bierman/lambe/internal/proc"
 )
 
+func isWorkspaceKeyByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'
+}
+
+func isCleanWorkspaceKey(key string) bool {
+	if key == "" || key == "." || key == ".." || key[0] == '-' || key[len(key)-1] == '-' {
+		return false
+	}
+	for i := range len(key) {
+		if !isWorkspaceKeyByte(key[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 // SanitizeKey reduces an arbitrary issue identifier to a workspace-safe key
 // over [A-Za-z0-9._-]: disallowed runes become '-' and runs collapse to one
 // dash. When sanitization changed the identifier, a 64-bit hash suffix of
 // the original key is appended so two different identifiers that sanitize
 // identically never share a workspace.
 func SanitizeKey(key string) string {
+	if isCleanWorkspaceKey(key) {
+		return key
+	}
 	var b strings.Builder
+	b.Grow(len(key))
 	lastDash := false
 	changed := false
 	for _, r := range key {
@@ -54,17 +74,22 @@ func SanitizeKey(key string) string {
 }
 
 func symphonyWorkspaceKey(identifier, issueID string) string {
-	key := strings.Trim(strings.Map(func(r rune) rune {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
-			r == '.', r == '_', r == '-':
-			return r
-		default:
-			return '_'
+	var key string
+	if isCleanWorkspaceKey(identifier) {
+		key = identifier
+	} else {
+		key = strings.Trim(strings.Map(func(r rune) rune {
+			switch {
+			case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
+				r == '.', r == '_', r == '-':
+				return r
+			default:
+				return '_'
+			}
+		}, identifier), "-")
+		if key == "" || key == "." || key == ".." {
+			key = "issue"
 		}
-	}, identifier), "-")
-	if key == "" || key == "." || key == ".." {
-		key = "issue"
 	}
 	// Leave room for the hash suffixes under the usual 255-byte name limit.
 	key = key[:min(len(key), 200)]

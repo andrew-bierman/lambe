@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -47,9 +46,27 @@ type Stage struct {
 	GateCheckTimeout time.Duration `json:"gate_check_timeout,omitempty"`
 }
 
-// stageID is the accepted form of a stage id. It is used in template paths and
-// session names, so it has no dots, slashes, or blanks.
-var stageID = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]{0,63}$`)
+func isStageIDStart(c byte) bool {
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'
+}
+
+func isStageIDChar(c byte) bool {
+	return isStageIDStart(c) || (c >= '0' && c <= '9') || c == '-'
+}
+
+// validStageID checks the accepted form of a stage id: 1..64 ASCII characters,
+// starting with a letter or '_', followed by letters, digits, '-' or '_'.
+func validStageID(id string) bool {
+	if len(id) == 0 || len(id) > 64 || !isStageIDStart(id[0]) {
+		return false
+	}
+	for i := 1; i < len(id); i++ {
+		if !isStageIDChar(id[i]) {
+			return false
+		}
+	}
+	return true
+}
 
 // maxStages bounds a graph, so that a malformed file cannot stall the loader.
 const maxStages = 100
@@ -192,41 +209,104 @@ func parseStage(at string, item any, env EnvLookup, trackerSecrets []string) (St
 // every stage follows all of its dependencies, and stages that do not depend on
 // each other keep the order they are declared in.
 func StageOrder(stages []Stage) ([]string, error) {
-	byID := make(map[string]Stage, len(stages))
+	if len(stages) == 0 {
+		return []string{}, nil
+	}
+	idxByID := make(map[string]int, len(stages))
 	for i, stage := range stages {
-		switch _, seen := byID[stage.ID]; {
+		switch _, seen := idxByID[stage.ID]; {
 		case stage.ID == "":
 			return nil, fmt.Errorf("%w: stage %d has no id", ErrStageID, i+1)
-		case !stageID.MatchString(stage.ID):
+		case !validStageID(stage.ID):
 			return nil, fmt.Errorf("%w %q: use up to 64 letters, digits, '-' and '_', starting with a letter or '_'", ErrStageID, stage.ID)
 		case seen:
 			return nil, fmt.Errorf("%w %q: used by more than one stage", ErrStageID, stage.ID)
 		}
-		byID[stage.ID] = stage
+		idxByID[stage.ID] = i
 	}
-	for _, stage := range stages {
-		for i, dep := range stage.DependsOn {
-			switch _, known := byID[dep]; {
+	inDegree := make([]int, len(stages))
+	dependents := make([][]int, len(stages))
+	for i, stage := range stages {
+		for j, dep := range stage.DependsOn {
+			depIdx, known := idxByID[dep]
+			switch {
 			case !known:
 				return nil, fmt.Errorf("%w: stage %q depends on %q, which does not exist", ErrStageDependency, stage.ID, dep)
-			case slices.Contains(stage.DependsOn[:i], dep):
+			case slices.Contains(stage.DependsOn[:j], dep):
 				return nil, fmt.Errorf("%w: stage %q lists %q more than once", ErrStageDependency, stage.ID, dep)
 			}
+			inDegree[i]++
+			dependents[depIdx] = append(dependents[depIdx], i)
+		}
+	}
+	ready := make([]int, 0, len(stages))
+	for i, deg := range inDegree {
+		if deg == 0 {
+			ready = pushMinIndex(ready, i)
 		}
 	}
 	order := make([]string, 0, len(stages))
-	placed := make(map[string]bool, len(stages))
-	for len(order) < len(stages) {
-		next := slices.IndexFunc(stages, func(stage Stage) bool {
-			return !placed[stage.ID] && !slices.ContainsFunc(stage.DependsOn, func(dep string) bool { return !placed[dep] })
-		})
-		if next < 0 {
-			return nil, fmt.Errorf("%w: %s (each depends on the next)", ErrStageCycle, strings.Join(findStageCycle(stages, byID, placed), " -> "))
+	placedIdx := make([]bool, len(stages))
+	for len(ready) > 0 {
+		var u int
+		ready, u = popMinIndex(ready)
+		placedIdx[u] = true
+		order = append(order, stages[u].ID)
+		for _, v := range dependents[u] {
+			inDegree[v]--
+			if inDegree[v] == 0 {
+				ready = pushMinIndex(ready, v)
+			}
 		}
-		placed[stages[next].ID] = true
-		order = append(order, stages[next].ID)
+	}
+	if len(order) < len(stages) {
+		byID := make(map[string]Stage, len(stages))
+		placed := make(map[string]bool, len(order))
+		for i, stage := range stages {
+			byID[stage.ID] = stage
+			if placedIdx[i] {
+				placed[stage.ID] = true
+			}
+		}
+		return nil, fmt.Errorf("%w: %s (each depends on the next)", ErrStageCycle, strings.Join(findStageCycle(stages, byID, placed), " -> "))
 	}
 	return order, nil
+}
+
+func pushMinIndex(h []int, v int) []int {
+	h = append(h, v)
+	for i := len(h) - 1; i > 0; {
+		p := (i - 1) / 2
+		if h[p] <= h[i] {
+			break
+		}
+		h[p], h[i] = h[i], h[p]
+		i = p
+	}
+	return h
+}
+
+func popMinIndex(h []int) ([]int, int) {
+	top := h[0]
+	last := len(h) - 1
+	h[0] = h[last]
+	h = h[:last]
+	for i := 0; ; {
+		left := 2*i + 1
+		if left >= len(h) {
+			break
+		}
+		smallest := left
+		if right := left + 1; right < len(h) && h[right] < h[left] {
+			smallest = right
+		}
+		if h[i] <= h[smallest] {
+			break
+		}
+		h[i], h[smallest] = h[smallest], h[i]
+		i = smallest
+	}
+	return h, top
 }
 
 // findStageCycle returns one cycle among the stages that could not be placed.
@@ -249,11 +329,10 @@ func stageAncestors(stages []Stage, id string) map[string]bool {
 	for _, stage := range stages {
 		byID[stage.ID] = stage
 	}
-	found := map[string]bool{}
+	found := make(map[string]bool, len(byID[id].DependsOn))
 	pending := slices.Clone(byID[id].DependsOn)
-	for len(pending) > 0 {
-		dep := pending[0]
-		pending = pending[1:]
+	for head := 0; head < len(pending); head++ {
+		dep := pending[head]
 		if !found[dep] {
 			found[dep] = true
 			pending = append(pending, byID[dep].DependsOn...)
