@@ -224,6 +224,7 @@ affected.
 | `lambe logs` | output from every store, as `STORE/ISSUE` | that store, with plain issue IDs |
 | `lambe tui` | combined dashboard with store health; it cannot create or change tasks | that store, with its queue and task actions |
 | `lambe claims`, `enqueue`, `mcp` | usage error: they act on one store | that store |
+| `lambe act` | the store that has the task; refuses when several have that ID | that store |
 | `lambe doctor` | checks every store and groups the results | not available |
 
 `lambe status` reads every tracker with several `bd` calls each, so it takes a

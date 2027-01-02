@@ -651,6 +651,9 @@ as needs-human and cancels its agent. The daemon records every applied or
 refused action in <state-dir>/actions.jsonl. With no daemon running, act
 refuses: it never writes to the tracker itself.
 
+With multiplex.enable, act finds the store that has the task. It refuses when
+several stores have that ID; choose one with --store.
+
 Exit status is 1 when the action is refused or fails; with --json the error is
 on stdout with its code and whether it was applied ("not_applied" or
 "unknown"). After "unknown", resend with the same key.
@@ -659,7 +662,9 @@ flags:
   --workflow NAME         workflow to run (add only)
   --reason TEXT           why the task is stopped (stop only)
   --host NAME             act on this configured host, over ssh or rex
-  --instance NAME         daemon instance, when more than one is live
+  --store NAME            ` + storeFlagHelp + `
+  --instance NAME         daemon instance, when more than one is live; with
+                          multiplex.enable each store is one
   --state-dir DIR         state directory to search (repeatable)
   --apply                 perform the action
   --idempotency-key KEY   required with --apply; reuse it to resend
@@ -672,6 +677,7 @@ flags:
 examples:
   lambe act stop proj-42 --reason "wrong branch"
   lambe act stop proj-42 --apply --idempotency-key k-1 --expect-state in_progress
+  lambe act retry proj-42 --store api
   lambe act retry proj-42 --host mini --apply --idempotency-key k-2 --json
 `},
 	{"enqueue", "queue a task onto a named workflow", `usage:

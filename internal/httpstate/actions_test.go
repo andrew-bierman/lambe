@@ -35,6 +35,8 @@ func TestActionRoute(t *testing.T) {
 		"wrong schema":       {body: `{"schema":"v0","action":"stop","issue":"p-1"}`, status: http.StatusBadRequest, code: CodeBadRequest},
 		"flag as issue":      {body: `{"schema":"abacus.action.v1","action":"stop","issue":"-x"}`, status: http.StatusBadRequest, code: CodeBadRequest},
 		"add needs workflow": {body: `{"schema":"abacus.action.v1","action":"add","issue":"p-1"}`, status: http.StatusBadRequest, code: CodeBadRequest},
+		"store":              {body: `{"schema":"abacus.action.v1","action":"stop","issue":"p-1","store":"api"}`, status: http.StatusOK},
+		"bad store":          {body: `{"schema":"abacus.action.v1","action":"stop","issue":"p-1","store":"a\nb"}`, status: http.StatusBadRequest, code: CodeBadRequest},
 		"unknown field":      {body: `{"schema":"abacus.action.v1","action":"stop","issue":"p-1","x":1}`, status: http.StatusBadRequest, code: CodeBadRequest},
 		"not found":          {body: ok, keys: []string{"k"}, err: NewActionError(CodeNotFound, "no"), status: http.StatusNotFound, code: CodeNotFound},
 		"conflict":           {body: ok, keys: []string{"k"}, err: NewActionError(CodeStateChanged, "no"), status: http.StatusConflict, code: CodeStateChanged},

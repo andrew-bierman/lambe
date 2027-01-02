@@ -50,6 +50,10 @@ multiplex:
   idle_poll: 30m
 supervisor:
   tick_seconds: 1
+stateapi:
+  enable: true
+  addr: 127.0.0.1:0
+  actions: true
 trackers:
 `, agentBin, workflow)
 	stores := map[string]*tracker.Local{}
@@ -198,6 +202,12 @@ trackers:
 			t.Errorf("status --json exit %d, %v:\n%s", code, err, out)
 		}
 	})
+	// Every store has the same task ID, and broken cannot say what it has.
+	expect("act stop "+issueID+" --json", 1, `"bad_request"`, "alpha, beta, gamma")
+	expect("act stop "+issueID+" --store beta --json", 1, `"not_stoppable"`, "closed")
+	expect("act stop sup-none --store beta --json", 1, `"not_found"`)
+	expect("act stop sup-none --json", 1, `"daemon_unavailable"`, "broken")
+	expect("act stop "+issueID+" --store broken --json", 1, `"daemon_unavailable"`, "could not be opened")
 	reads.Wait()
 	stopDaemon(t, run)
 

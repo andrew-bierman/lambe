@@ -92,6 +92,7 @@ type actionRig struct {
 	t        *testing.T
 	cfg      *config.Config
 	opts     Options
+	mux      *MuxOptions // set for a multiplexed daemon; desc is its first store
 	started  chan symphony.TurnRequest
 	canceled chan string
 	cancel   context.CancelFunc
@@ -100,6 +101,14 @@ type actionRig struct {
 }
 
 func newActionRig(t *testing.T, tr tracker.Tracker, trackerDir string) *actionRig {
+	t.Helper()
+	r := buildActionRig(t, tr, trackerDir)
+	r.start()
+	return r
+}
+
+// buildActionRig is newActionRig without the start.
+func buildActionRig(t *testing.T, tr tracker.Tracker, trackerDir string) *actionRig {
 	t.Helper()
 	stateDir, gateDir := t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(gateDir, "g.formula.toml"), []byte("[gate]\ntype = \"shell\"\ncommand = \"exit 0\"\n"), 0o600); err != nil {
@@ -126,14 +135,19 @@ func newActionRig(t *testing.T, tr tracker.Tracker, trackerDir string) *actionRi
 		})
 		return nil
 	}
-	r.start()
 	return r
 }
 
 func (r *actionRig) start() {
 	r.t.Helper()
-	r.cancel, r.done = startTestDaemon(r.t, r.opts)
-	r.desc = waitForDescriptor(r.t, StateAPIPath(r.opts.StateDir, r.cfg), time.Minute)
+	cfg := r.cfg
+	if r.mux != nil {
+		r.cancel, r.done = startTestMux(r.t, *r.mux)
+		cfg = cfg.Stores(os.Hostname)[0]
+	} else {
+		r.cancel, r.done = startTestDaemon(r.t, r.opts)
+	}
+	r.desc = waitForDescriptor(r.t, StateAPIPath(r.opts.StateDir, cfg), time.Minute)
 }
 
 func (r *actionRig) stop() {

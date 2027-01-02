@@ -32,6 +32,7 @@ const (
 type auditLine struct {
 	Time           string `json:"time"`
 	Action         string `json:"action"`
+	Store          string `json:"store,omitempty"` // of a multiplexed daemon
 	Issue          string `json:"issue"`
 	Workflow       string `json:"workflow,omitempty"`
 	Via            string `json:"via,omitempty"`
@@ -44,6 +45,34 @@ type auditLine struct {
 	Error          string `json:"error,omitempty"`
 }
 
+// newAuditLine is the attempt line of req.
+func newAuditLine(req httpstate.ActionRequest, key string) auditLine {
+	line := auditLine{
+		Action: req.Action, Store: req.Store, Issue: req.Issue, Workflow: req.Workflow, Via: req.Via,
+		IdempotencyKey: key, Phase: auditAttempt,
+	}
+	if req.Action == httpstate.ActionStop {
+		line.StopReason = req.Reason
+		if line.StopReason == "" {
+			line.StopReason = defaultStopReason
+		}
+	}
+	return line
+}
+
+// finish turns the attempt line into the outcome line for err.
+func (l *auditLine) finish(err error) {
+	l.Phase = auditOK
+	if err == nil {
+		return
+	}
+	l.Phase, l.Error = auditError, err.Error()
+	var refused *httpstate.ActionError
+	if errors.As(err, &refused) && refused.Outcome == httpstate.OutcomeUnknown {
+		l.Phase = auditUnknown
+	}
+}
+
 // actionReceipt is reserved before the tracker write and completed after it.
 type actionReceipt struct {
 	Action   string                   `json:"action"`
@@ -52,6 +81,11 @@ type actionReceipt struct {
 	Tracker  string                   `json:"tracker"`
 	Done     bool                     `json:"done"`
 	Response httpstate.ActionResponse `json:"response"`
+}
+
+// matches reports whether the receipt is for the same action as req.
+func (r actionReceipt) matches(req httpstate.ActionRequest) bool {
+	return r.Action == req.Action && r.Issue == req.Issue && r.Workflow == req.Workflow
 }
 
 // loopControl is the part of the loop an action steers.
@@ -65,7 +99,14 @@ type loopControl interface {
 func (d *Daemon) act(ctx context.Context, req httpstate.ActionRequest, key string) (httpstate.ActionResponse, error) {
 	var empty httpstate.ActionResponse
 	if !d.config().StateAPI.Actions {
-		return empty, httpstate.NewActionError(httpstate.CodeUnsupported, "operator actions are off; set stateapi.actions: true")
+		return empty, actionsOff()
+	}
+	// A multiplexed store tags its responses and audit lines with its name.
+	switch named := req.Store; {
+	case named == "" || named == httpstate.AnyStore || d.supervises(named):
+		req.Store = d.config().Store
+	default:
+		return empty, unknownStore(named)
 	}
 	if !d.awaitCycleLock(ctx) {
 		return empty, httpstate.NewActionError(httpstate.CodeDaemonUnavailable, "the daemon is busy; nothing was written")
@@ -92,37 +133,22 @@ func (d *Daemon) act(ctx context.Context, req httpstate.ActionRequest, key strin
 	var saved actionReceipt
 	if found, err := readReceipt(path, &saved); err != nil {
 		return empty, unknownOutcome("read the action receipt", err)
-	} else if found && saved.Done && saved.Action == req.Action && saved.Issue == req.Issue && saved.Workflow == req.Workflow {
+	} else if found && saved.Done && saved.matches(req) {
 		saved.Response.Replayed = true
 		d.log.Info("operator action applied", "action", req.Action, "issue", req.Issue, "receipt", receiptID, "replayed", true)
 		d.scheduleDispatch()
 		return saved.Response, nil
 	}
-	stopReason := ""
-	if req.Action == httpstate.ActionStop {
-		stopReason = req.Reason
-		if stopReason == "" {
-			stopReason = defaultStopReason
-		}
-	}
-	line := auditLine{
-		Action: req.Action, Issue: req.Issue, Workflow: req.Workflow, Via: req.Via,
-		Receipt: receiptID, IdempotencyKey: key, StopReason: stopReason, Phase: auditAttempt,
-	}
-	if err := d.audit(line); err != nil {
+	line := newAuditLine(req, key)
+	line.Receipt = receiptID
+	if err := appendAudit(d.opts.StateDir, line); err != nil {
 		d.log.Error("action blocked: audit log is not writable", "error", err)
 		return empty, httpstate.NewActionError(httpstate.CodeDaemonUnavailable, "the audit log is not writable; nothing was written")
 	}
 	resp, err := d.apply(wctx, req, key, receiptID, path)
-	line.Phase, line.StateBefore, line.StateAfter = auditOK, resp.StateBefore, resp.StateAfter
-	if err != nil {
-		line.Phase, line.Error = auditError, err.Error()
-		var refused *httpstate.ActionError
-		if errors.As(err, &refused) && refused.Outcome == httpstate.OutcomeUnknown {
-			line.Phase = auditUnknown
-		}
-	}
-	if auditErr := d.audit(line); auditErr != nil {
+	line.StateBefore, line.StateAfter = resp.StateBefore, resp.StateAfter
+	line.finish(err)
+	if auditErr := appendAudit(d.opts.StateDir, line); auditErr != nil {
 		d.log.Error("action outcome not audited", "receipt", receiptID, "error", auditErr)
 	}
 	if err != nil {
@@ -141,7 +167,7 @@ func (d *Daemon) apply(ctx context.Context, req httpstate.ActionRequest, key, re
 		return empty, unknownOutcome("read the action receipt", err)
 	}
 	if found {
-		if saved.Action != req.Action || saved.Issue != req.Issue || saved.Workflow != req.Workflow {
+		if !saved.matches(req) {
 			return empty, httpstate.NewActionError(httpstate.CodeIdempotencyConflict, "this key was used for a different action")
 		}
 		if len(d.config().Trackers) == 0 || d.config().Trackers[0].Path != saved.Tracker {
@@ -257,8 +283,7 @@ func (d *Daemon) plan(ctx context.Context, req httpstate.ActionRequest) (httpsta
 	refuse := func(code, message string) (httpstate.ActionResponse, error) {
 		return empty, httpstate.NewActionError(code, message)
 	}
-	// Only the single-store daemon owns one tracker and one loop to steer.
-	if d.opts.mux != nil || d.opts.SymphonyProfile || d.primary == nil || len(d.config().Trackers) == 0 {
+	if d.opts.SymphonyProfile || d.primary == nil || len(d.config().Trackers) == 0 {
 		return empty, unsupported()
 	}
 	cfg := d.config()
@@ -287,7 +312,7 @@ func (d *Daemon) plan(ctx context.Context, req httpstate.ActionRequest) (httpsta
 		return refuse(httpstate.CodeStateChanged, fmt.Sprintf("issue is %s, not %s", state, req.ExpectState))
 	}
 	resp := httpstate.ActionResponse{
-		Schema: httpstate.ActionSchema, Action: req.Action, Issue: req.Issue,
+		Schema: httpstate.ActionSchema, Action: req.Action, Store: req.Store, Issue: req.Issue,
 		Instance: strings.TrimSuffix(InstanceLockName(d.opts.Config), ".lock"), Machine: d.opts.Machine,
 		DryRun: true, StateBefore: state, At: time.Now().UTC().Format(time.RFC3339),
 	}
@@ -400,6 +425,20 @@ func (d *Daemon) parker() (tracker.Parker, bool) {
 	return p, ok
 }
 
+// supervises reports whether name is the configured name of d's task store.
+func (d *Daemon) supervises(name string) bool {
+	trackers := d.config().Trackers
+	return len(trackers) > 0 && trackers[0].Name == name
+}
+
+func actionsOff() *httpstate.ActionError {
+	return httpstate.NewActionError(httpstate.CodeUnsupported, "operator actions are off; set stateapi.actions: true")
+}
+
+func unknownStore(name string) *httpstate.ActionError {
+	return httpstate.NewActionError(httpstate.CodeNotFound, fmt.Sprintf("this daemon supervises no store named %q", name))
+}
+
 func unsupported() *httpstate.ActionError {
 	return httpstate.NewActionError(httpstate.CodeUnsupported, "this tracker or daemon mode cannot do that")
 }
@@ -410,14 +449,14 @@ func unknownOutcome(doing string, err error) *httpstate.ActionError {
 	return e
 }
 
-// audit appends one line durably to the state directory's action log.
-func (d *Daemon) audit(line auditLine) error {
+// appendAudit appends one line durably to the state directory's action log.
+func appendAudit(stateDir string, line auditLine) error {
 	line.Time = time.Now().UTC().Format(time.RFC3339Nano)
 	data, err := json.Marshal(line)
 	if err != nil {
 		return err
 	}
-	file, err := os.OpenFile(filepath.Join(d.opts.StateDir, actionsLog), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) // #nosec G304 -- daemon state directory
+	file, err := os.OpenFile(filepath.Join(stateDir, actionsLog), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) // #nosec G304 -- daemon state directory
 	if err != nil {
 		return err
 	}
