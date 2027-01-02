@@ -1,6 +1,7 @@
 package gate
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -143,10 +145,14 @@ var (
 	ErrReviewOutput = errors.New("review gate: reviewer output is not valid structured findings")
 )
 
-// LoadHeadContracts reads each contract path from committed HEAD using
-// `git show HEAD:<path>` in repoDir. Working-tree edits, staged changes, and
-// untracked files are ignored, so an agent cannot weaken its own gate by
-// editing REVIEW.md or WORKFLOW.md mid-run.
+// maxContractFileBytes bounds one HEAD contract file read via git cat-file
+// so an oversized committed blob cannot exhaust memory.
+const maxContractFileBytes = 16 << 20
+
+// LoadHeadContracts reads each contract path from committed HEAD in repoDir
+// using a single batched `git cat-file --batch` invocation. Working-tree edits,
+// staged changes, and untracked files are ignored, so an agent cannot weaken
+// its own gate by editing REVIEW.md or WORKFLOW.md mid-run.
 func LoadHeadContracts(ctx context.Context, repoDir string, paths []string) (ContractSet, error) {
 	if strings.TrimSpace(repoDir) == "" {
 		return ContractSet{}, fmt.Errorf("load contracts: repository directory is required")
@@ -157,12 +163,8 @@ func LoadHeadContracts(ctx context.Context, repoDir string, paths []string) (Con
 	if len(paths) == 0 {
 		paths = DefaultReviewContractFiles
 	}
-	commit, err := gitHeadCommit(ctx, repoDir)
-	if err != nil {
-		return ContractSet{}, err
-	}
 	seen := make(map[string]bool, len(paths))
-	files := make([]ContractFile, 0, len(paths))
+	cleanPaths := make([]string, 0, len(paths))
 	for _, requested := range paths {
 		path, err := cleanContractPath(requested)
 		if err != nil {
@@ -172,11 +174,16 @@ func LoadHeadContracts(ctx context.Context, repoDir string, paths []string) (Con
 			continue
 		}
 		seen[path] = true
-		content, err := gitShowHeadFile(ctx, repoDir, commit, path)
-		if err != nil {
-			return ContractSet{}, err
-		}
-		files = append(files, ContractFile{Path: path, Content: content})
+		cleanPaths = append(cleanPaths, path)
+	}
+	gitEnv := sanitizedGitRepoEnv(os.Environ())
+	commit, err := gitHeadCommit(ctx, repoDir, gitEnv)
+	if err != nil {
+		return ContractSet{}, err
+	}
+	files, err := gitBatchHeadFiles(ctx, repoDir, gitEnv, commit, cleanPaths)
+	if err != nil {
+		return ContractSet{}, err
 	}
 	return ContractSet{Commit: commit, Files: files}, nil
 }
@@ -235,28 +242,74 @@ func sanitizedGitRepoEnv(env []string) []string {
 }
 
 // gitHeadCommit resolves HEAD to its full SHA.
-func gitHeadCommit(ctx context.Context, repoDir string) (string, error) {
+func gitHeadCommit(ctx context.Context, repoDir string, gitEnv []string) (string, error) {
 	var stdout, stderr bytes.Buffer
-	err := runProcessEnv(ctx, repoDir, sanitizedGitRepoEnv(os.Environ()), &stdout, &stderr, []string{"git", "rev-parse", "--verify", "HEAD"})
+	err := runProcessEnv(ctx, repoDir, gitEnv, &stdout, &stderr, []string{"git", "rev-parse", "--verify", "HEAD"})
 	if err != nil {
 		return "", fmt.Errorf("load contracts: resolve HEAD in %s: %w: %s", repoDir, err, strings.TrimSpace(stderr.String()))
 	}
 	return strings.TrimSpace(stdout.String()), nil
 }
 
-// gitShowHeadFile reads one path from the resolved HEAD commit with
-// `git show <commit>:<path>`. stderr is kept out of the returned content.
-func gitShowHeadFile(ctx context.Context, repoDir, commit, path string) (string, error) {
+// gitBatchHeadFiles reads all requested paths from the resolved HEAD commit in
+// one `git cat-file --batch` invocation. stderr is kept out of the returned content.
+func gitBatchHeadFiles(ctx context.Context, repoDir string, gitEnv []string, commit string, paths []string) ([]ContractFile, error) {
+	var req bytes.Buffer
+	for _, p := range paths {
+		req.WriteString(commit)
+		req.WriteByte(':')
+		req.WriteString(p)
+		req.WriteByte('\n')
+	}
 	var stdout, stderr bytes.Buffer
-	err := runProcessEnv(ctx, repoDir, sanitizedGitRepoEnv(os.Environ()), &stdout, &stderr, []string{"git", "show", commit + ":" + path})
-	if err != nil {
+	if err := runProcessEnvStdin(ctx, repoDir, gitEnv, &req, &stdout, &stderr, []string{"git", "cat-file", "--batch"}); err != nil {
 		detail := strings.TrimSpace(stderr.String())
 		if detail != "" {
-			return "", fmt.Errorf("%w: %s (%s)", ErrReviewContractMissing, path, detail)
+			return nil, fmt.Errorf("load contracts at %s: %w (%s)", commit, err, detail)
 		}
-		return "", fmt.Errorf("%w: %s: %w", ErrReviewContractMissing, path, err)
+		return nil, fmt.Errorf("load contracts at %s: %w", commit, err)
 	}
-	return stdout.String(), nil
+	r := bufio.NewReader(&stdout)
+	files := make([]ContractFile, 0, len(paths))
+	for _, p := range paths {
+		header, err := r.ReadString('\n')
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s (unexpected EOF from git cat-file)", ErrReviewContractMissing, p)
+		}
+		header = strings.TrimRight(header, "\r\n")
+		if strings.HasSuffix(header, " missing") || strings.HasSuffix(header, " ambiguous") {
+			return nil, fmt.Errorf("%w: %s (not committed at HEAD %s)", ErrReviewContractMissing, p, commit)
+		}
+		fields := strings.Fields(header)
+		if len(fields) != 3 {
+			return nil, fmt.Errorf("%w: %s (unexpected git cat-file header %q)", ErrReviewContractMissing, p, header)
+		}
+		objType := fields[1]
+		size, err := strconv.ParseInt(fields[2], 10, 64)
+		if err != nil || size < 0 {
+			return nil, fmt.Errorf("%w: %s (invalid object size in %q)", ErrReviewContractMissing, p, header)
+		}
+		if size > maxContractFileBytes {
+			return nil, fmt.Errorf("load contracts: %s exceeds %d bytes (%d bytes)", p, maxContractFileBytes, size)
+		}
+		buf := make([]byte, size)
+		if _, err := io.ReadFull(r, buf); err != nil {
+			return nil, fmt.Errorf("load contracts: read %s: %w", p, err)
+		}
+		// git cat-file --batch appends a single '\n' delimiter after each payload.
+		nl, err := r.ReadByte()
+		if err != nil {
+			return nil, fmt.Errorf("load contracts: read delimiter for %s: %w", p, err)
+		}
+		if nl != '\n' {
+			return nil, fmt.Errorf("load contracts: unexpected delimiter byte %q for %s", nl, p)
+		}
+		if objType != "blob" {
+			return nil, fmt.Errorf("%w: %s is a %s, not a file at HEAD %s", ErrReviewContractMissing, p, objType, commit)
+		}
+		files = append(files, ContractFile{Path: p, Content: string(buf)})
+	}
+	return files, nil
 }
 
 // ReviewWire is the JSON object the review prompt requires the reviewer to
@@ -436,28 +489,15 @@ func fencedBlocks(s string) []string {
 	}
 }
 
-// balancedBraceSpans returns every `{...}` span respecting JSON strings and
-// escapes.
+// balancedBraceSpans returns every balanced `{...}` span in a single O(N) pass,
+// respecting JSON strings and escapes without quadratic rescanning on large
+// outputs or unclosed prose braces.
 func balancedBraceSpans(s string) []string {
 	var spans []string
-	for i := 0; i < len(s); i++ {
-		if s[i] != '{' {
-			continue
-		}
-		end, ok := balancedJSONEnd(s, i)
-		if ok {
-			spans = append(spans, s[i:end])
-		}
-	}
-	return spans
-}
-
-// balancedJSONEnd finds the matching closing brace starting at open.
-func balancedJSONEnd(s string, open int) (int, bool) {
-	depth := 0
+	var stack []int
 	inString := false
 	escaped := false
-	for i := open; i < len(s); i++ {
+	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if inString {
 			switch {
@@ -467,26 +507,38 @@ func balancedJSONEnd(s string, open int) (int, bool) {
 				escaped = true
 			case c == '"':
 				inString = false
+			case c == '\n':
+				// Valid JSON strings cannot contain raw unescaped newlines
+				// (RFC 8259 §7); reset so a stray quote in prose after an
+				// unclosed '{' cannot swallow a JSON object on a later line.
+				inString = false
+				escaped = false
 			}
 			continue
 		}
 		switch c {
 		case '"':
-			inString = true
+			if len(stack) > 0 {
+				inString = true
+			}
 		case '{':
-			depth++
+			stack = append(stack, i)
 		case '}':
-			depth--
-			if depth == 0 {
-				return i + 1, true
+			if len(stack) > 0 {
+				start := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				spans = append(spans, s[start:i+1])
 			}
 		}
 	}
-	return 0, false
+	return spans
 }
 
 // dedupeCandidates preserves order while removing duplicates.
 func dedupeCandidates(in []string) []string {
+	if len(in) <= 1 {
+		return in
+	}
 	seen := make(map[string]bool, len(in))
 	out := make([]string, 0, len(in))
 	for _, c := range in {
@@ -767,7 +819,7 @@ func reviewProcessEnv(extra []string, fixed [][2]string) []string {
 	appendFiltered := func(entries []string) {
 		for _, entry := range entries {
 			key, _, _ := strings.Cut(entry, "=")
-			if strings.HasPrefix(key, "LAMBE_REVIEW_") {
+			if strings.HasPrefix(key, "LAMBE_REVIEW_") || owned[key] {
 				continue
 			}
 			out = append(out, entry)
