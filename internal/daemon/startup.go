@@ -167,7 +167,7 @@ func (b *loopBuilder) newLoop() error {
 		workspaceRoot = filepath.Join(workspaceRoot, strings.TrimSuffix(b.lockName, ".lock"))
 	}
 	spaces := symphony.NewWorkspaceManager(workspaceRoot, d.log)
-	b.loop = symphony.NewLoop(filtered, b.loader, d.asm.Runner, d.asm.Gates, spaces, d.log)
+	b.loop = symphony.NewLoop(d.opts.mux.ownHeartbeats(filtered), b.loader, d.asm.Runner, d.asm.Gates, spaces, d.log)
 	return b.wireHosts(filtered)
 }
 
